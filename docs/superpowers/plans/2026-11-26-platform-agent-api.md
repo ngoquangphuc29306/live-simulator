@@ -23,7 +23,7 @@
 - Giới hạn grant mặc định: `maxOrdersPerDay = 5`, `allowedPaymentMethods = ["COD"]`, `maxCommentsPerLivePerMinute = 2`; comment cắt ở 300 ký tự.
 - Mã kết nối hết hạn 5 phút, dùng một lần. Idempotency key giữ 24 giờ. Bộ đệm event giữ 1 giờ.
 - Scope đúng 5 giá trị: `live.read`, `live.comment`, `cart.write`, `order`, `voucher.claim`.
-- `senderType` đúng 4 giá trị: `Viewer`, `Shop`, `Moderator`, `Agent`. `Shop` chỉ khi người gửi thuộc đúng shop của live.
+- Chat không phân biệt vai người gửi. Chỉ comment của Agent có cờ Agent và huy hiệu 🤖.
 - Sửa nghiệp vụ (giá, tồn, voucher, huỷ) áp cho **mọi người mua**, không chỉ Agent.
 - Theo quyết định của nhóm: không bắt buộc bộ test bất biến tiền/quyền riêng; mỗi task vẫn có kiểm tra nghiệm thu của nó.
 
@@ -31,7 +31,7 @@
 
 1. Hai người cùng đặt sản phẩm còn 1 chiếc → đúng một đơn thành công, đơn kia nhận `OUT_OF_STOCK` (Task A5 có test).
 2. Người bán đổi giá giữa lúc Agent quote và đặt → đơn bị từ chối `PRICE_CHANGED`, không tạo đơn giá mới (Task A10 có test).
-3. Tài khoản seller của shop khác chat trong live → `senderType=Viewer`, không phải `Shop` (Task A2 có test).
+3. Token nghe của Agent dùng để publish âm thanh hoặc gửi data → LiveKit từ chối; Agent không hiện trong danh sách người xem (Task A9b có kiểm).
 4. Gửi lại cùng `Idempotency-Key` sau khi mất phản hồi → trả lại đúng kết quả cũ, không có đơn thứ hai (Task A10 có test).
 5. Grant bị thu hồi khi SSE đang mở → SSE phát `GRANT_REVOKED` rồi đóng, request tiếp theo 401 (Task A9 có test).
 
@@ -88,33 +88,31 @@ git commit -m "chore(be): run the platform locally with compose and migrations"
 - [ ] **Step 2:** Nghiệm thu: `DEMO_MODE=true`, đăng ký tài khoản mới → đăng nhập ngay được; tạo shop → trạng thái Approved; tạo live → xem được từ tài khoản khác. `DEMO_MODE` trống → hành vi cũ.
 - [ ] **Step 3:** Commit `feat(be): demo mode skips email verification and approvals`.
 
-### Task A2: Chat live được lưu, có vai, có trả lời (B6)
+### Task A0b: Upload ảnh chạy được
+
+**Files:** `BE/.env` (không commit), `BE/.env.example`, `README.md`
+
+**Interfaces:** `POST /api/image/upload` (AccountService `ImageController`, đang dùng Appwrite) trả `{ imageUrl }` như hiện tại; FE không đổi.
+
+- [ ] **Step 1:** Tạo project Appwrite Cloud (gói miễn phí) và một bucket cho phép đọc công khai; điền `APPWRITE_ENDPOINT`, `APPWRITE_PROJECT_ID`, `APPWRITE_BUCKET_ID`, `APPWRITE_API_KEY` vào `.env`. Không viết code.
+- [ ] **Step 2:** Nghiệm thu trên trình duyệt: tạo shop có logo và ảnh bìa, tạo sản phẩm có ảnh, ảnh hiện ở trang xem live.
+- [ ] **Step 3:** Ghi vào `README.md` cách tạo project Appwrite; commit `docs: image upload setup`.
+
+Nếu không dùng được Appwrite: lưu ảnh vào thư mục volume của AccountService và phục vụ qua Gateway (`/api/image/files/{name}`), giữ nguyên response `{ imageUrl }`.
+
+### Task A2: Comment của Agent trong chat live (B6)
 
 **Files:**
-- Modify: `LivestreamService.Infrastructure/Hubs/SignalRChatHub.cs` (`SendMessageToLivestream`), `LivestreamService.Application/Handlers/Chat/SendLivestreamMessageHandler.cs` (dòng gán `senderType`), command `SendLivestreamMessageCommand` (thêm `ReplyToMessageId`, `AsAgent`)
-- Modify: `FE/src/services/signalr/chatHub.ts`, component chat của màn hình xem live (`FE/src/app/(root)/live/components/LiveLayout.tsx`) và màn hình seller (`FE/src/app/shop/livestream/[livestreamId]/…` — grep `ReceiveLivestreamMessage`)
-- Test: `BE/src/LivestreamService/LivestreamService.Tests/SenderTypeRuleTests.cs` (project test mới, xUnit)
+- Modify: LivestreamService thêm endpoint nội bộ `POST /api/livestream-chat/internal/agent-message` (chỉ nhận JWT nội bộ có claim `agent=true`)
+- Modify FE: component chat của màn hình xem live và màn hình seller (grep `ReceiveLivestreamMessage`)
 
 **Interfaces:**
-- Produces (hub method): `SendMessageToLivestream(string livestreamId, string message, string? replyToMessageId = null)`.
-- Produces (event `ReceiveLivestreamMessage` payload): `{ messageId, livestreamId, senderId, senderName, senderType, message, replyToMessageId, sentAt }`.
-- Produces: `static string SenderTypeRule.Resolve(Guid? senderShopId, Guid liveShopId, bool isModerator, bool asAgent)` trong `LivestreamService.Application/Handlers/Chat/SenderTypeRule.cs`.
+- Produces: endpoint nhận `{ livestreamId, senderId, displayName, text }`, phát `ReceiveLivestreamMessage` tới group `livestream_{id}` như chat thường, thêm trường `isAgent: true`. Không lưu, không phân biệt vai người gửi khác.
+- FE: tin có `isAgent` hiện huy hiệu 🤖 và màu riêng.
 
-- [ ] **Step 1: Test**
-
-```csharp
-[Fact] public void OwnShop_IsShop() => Assert.Equal("Shop", SenderTypeRule.Resolve(shopA, shopA, false, false));
-[Fact] public void OtherShop_IsViewer() => Assert.Equal("Viewer", SenderTypeRule.Resolve(shopB, shopA, false, false));
-[Fact] public void NoShop_IsViewer() => Assert.Equal("Viewer", SenderTypeRule.Resolve(null, shopA, false, false));
-[Fact] public void Agent_WinsOverShop() => Assert.Equal("Agent", SenderTypeRule.Resolve(shopA, shopA, false, true));
-[Fact] public void Moderator() => Assert.Equal("Moderator", SenderTypeRule.Resolve(null, shopA, true, false));
-```
-
-- [ ] **Step 2:** `dotnet test BE/src/LivestreamService/LivestreamService.Tests` → FAIL (chưa có `SenderTypeRule`).
-- [ ] **Step 3:** Viết `SenderTypeRule`; handler dùng nó với `livestream.ShopId`; hub `SendMessageToLivestream` gửi command qua MediatR (lưu Mongo) rồi phát payload đầy đủ ở trên. `AsAgent` chỉ set được từ endpoint nội bộ của Task A8, không từ hub.
-- [ ] **Step 4:** Test PASS.
-- [ ] **Step 5:** FE: `chatHub.ts` gửi thêm `replyToMessageId`; khung chat hiển thị nhãn **Shop** cho chủ live, huy hiệu 🤖 cho `Agent`; màn hình seller có nút **Trả lời** trên mỗi tin, điền `replyToMessageId`. Nghiệm thu bằng tay: hai tab, seller trả lời một tin → tab người xem thấy tin trả lời có nhãn Shop; F5 → lịch sử chat còn (đọc từ `GET /api/livestream-chat/livestream/{id}`).
-- [ ] **Step 6:** Commit `feat(chat): persist live chat with sender role and replies`.
+- [ ] **Step 1:** Cài đặt endpoint + FE.
+- [ ] **Step 2:** Nghiệm thu: gọi endpoint bằng JWT nội bộ → tab người xem và tab seller thấy tin có 🤖; gọi bằng JWT người dùng thường → 403.
+- [ ] **Step 3:** Commit `feat(chat): agent comments in live chat`.
 
 ### Task A3: Version cho sản phẩm của live (B10) + giữ/nhả tồn có điều kiện
 
@@ -232,16 +230,16 @@ git commit -m "chore(be): run the platform locally with compose and migrations"
 
 **Files:**
 - Create: `AgentApiService.Api/Controllers/LivesController.cs`, `LinksController.cs`; client nội bộ tới Livestream, Product, Shop trong `.Infrastructure/Clients`
-- Modify: LivestreamService thêm endpoint nội bộ `POST /api/livestream-chat/internal/agent-message` (chỉ nhận JWT nội bộ có claim `agent=true`) để lưu tin `AsAgent=true` và phát hub
+- Consumes: endpoint nội bộ `POST /api/livestream-chat/internal/agent-message` của Task A2
 
-**Interfaces:** đúng các dòng `/links/resolve`, `GET /lives/{liveId}`, `/cart`, `/products/{liveProductId}`, `/chat?after=`, `POST /comments`, `GET /lives/{liveId}/vouchers` của spec mục 6.4. Bổ sung:
+**Interfaces:** đúng các dòng `/links/resolve`, `GET /lives/{liveId}`, `/cart`, `/products/{liveProductId}`, `POST /comments`, `GET /lives/{liveId}/vouchers` của spec mục 6.4. Bổ sung:
 - `/links/resolve` body `{ url }`; nhận `…/live/{guid}`, `…/store/{guid}` hoặc guid trần → `{ type: "live"|"shop", liveId?, shopId, status? }`; khác → 400 `UNSUPPORTED_LINK`.
 - `/cart` trả `items[]` với `attributes` = thuộc tính có cấu trúc của sản phẩm/biến thể từ ProductService (key/value), `version` từ Task A3.
 - `POST /comments`: cắt 300 ký tự; rate limit `maxCommentsPerLivePerMinute` theo `(grantId, liveId)` trong Redis → 429 `RATE_LIMITED`; tên hiển thị `"🤖 {displayName} (Agent)"`.
 
 - [ ] **Step 1: Test** `Resolve_LiveUrl`, `Resolve_StoreUrl`, `Resolve_Garbage_Is400`, `Comment_Truncatedto300`, `Comment_ThirdInAMinute_Is429` (với giới hạn 2).
 - [ ] **Step 2:** FAIL → **Step 3:** cài đặt → **Step 4:** PASS.
-- [ ] **Step 5:** Nghiệm thu: gọi `POST /comments` bằng grant thật → tab người xem thấy tin có huy hiệu 🤖, `senderType=Agent`.
+- [ ] **Step 5:** Nghiệm thu: gọi `POST /comments` bằng grant thật → tab người xem thấy tin có huy hiệu 🤖.
 - [ ] **Step 6:** Commit `feat(agent-api): read live, resolve links, agent comments`.
 
 ### Task A9: Agent API — luồng event SSE
@@ -259,8 +257,22 @@ git commit -m "chore(be): run the platform locally with compose and migrations"
 
 - [ ] **Step 1: Test** `Replay_FromCursor_SendsOnlyNewer`, `Revoke_DuringStream_EmitsGrantRevokedAndCloses`, `Poller_DoesNotDuplicateHubEventWithSameVersion`.
 - [ ] **Step 2:** FAIL → **Step 3:** cài đặt → **Step 4:** PASS.
-- [ ] **Step 5:** Nghiệm thu: `curl -N` SSE, seller đổi giá, ghim, chat, tung mã → thấy đủ 4 loại event trong ≤ 3 giây.
+- [ ] **Step 5:** Nghiệm thu: `curl -N` SSE, seller đổi giá, ghim, tung mã, đặt đơn → thấy đủ 4 loại event trong ≤ 3 giây.
 - [ ] **Step 6:** Commit `feat(agent-api): live event stream over SSE`.
+
+### Task A9b: Token nghe live cho Agent (B6b)
+
+**Files:**
+- Modify: `LivestreamService.Infrastructure/Services/LivekitService.cs` (thêm hàm tạo token chỉ-subscribe), `LivestreamService.Api` thêm endpoint nội bộ
+- Create: `AgentApiService.Api/Controllers/MediaController.cs`
+
+**Interfaces:**
+- Produces (LivestreamService, nội bộ): `GET /api/livestreams/{id}/internal/listen-token?identity=agent-{grantId}` → `{ url, token, hostIdentity }`. Token: `canSubscribe=true`, `canPublish=false`, `canPublishData=false`, `hidden=true`, hết hạn 2 giờ. `hostIdentity` = danh tính LiveKit của `LivestreamHostId`. Live chưa bắt đầu → 409 `LIVE_NOT_STARTED`.
+- Produces (AgentApi): `GET /agent-api/v1/lives/{liveId}/media-token` (scope `live.read`) gọi endpoint trên với `identity = agent-{grantId}`; `url` là địa chỉ LiveKit công khai (`LIVEKIT_PUBLIC_URL`).
+
+- [ ] **Step 1:** Cài đặt hai endpoint.
+- [ ] **Step 2:** Nghiệm thu bằng script Python (`livekit` SDK) dùng token: subscribe được track âm thanh của host và nhận được khung âm thanh; thử publish một track → bị từ chối; tab người xem không thấy Agent trong danh sách người xem.
+- [ ] **Step 3:** Commit `feat(agent-api): listen-only LiveKit token for the agent`.
 
 ### Task A10: Agent API — giỏ, quote, đặt và huỷ đơn, voucher, địa chỉ
 
@@ -311,5 +323,5 @@ git commit -m "chore(be): run the platform locally with compose and migrations"
 
 ## Thứ tự và phụ thuộc
 
-A0 → A1 → (A2, A3, A4 song song được) → A5 (cần A3, A4) → A6 (cần A5) → A7 → A8 (cần A2) → A9 (cần A3, A4, A8) → A10 (cần A5, A6, A7) → A11 → A12.
-Lịch theo spec mục 12: A0–A1 ngày 27/11; A7–A8 + A2 + A3 ngày 28/11; A4, A5, A11 ngày 29/11; A6, A9, A10 ngày 30/11; A12 ngày 01/12.
+A0 → A1 → A0b → (A2, A3, A4 song song được) → A5 (cần A3, A4) → A6 (cần A5) → A7 → A8 (cần A2) → A9 (cần A3, A4, A8) → A9b (cần A7) → A10 (cần A5, A6, A7) → A11 → A12.
+Lịch theo spec mục 12: A0b, A2, A7 ngày 27/11; A8, A9, A9b ngày 28/11; A3, A4, A5 ngày 29/11; A6, A10, A11 ngày 30/11; A12 ngày 01/12.
