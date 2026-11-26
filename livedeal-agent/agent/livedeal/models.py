@@ -125,3 +125,24 @@ class Question(Wire):
     comment_id: str | None = None
     asked_at: datetime
     status: Literal["waiting", "answered", "timeout"] = "waiting"
+
+
+class ResolvedLink(Wire):
+    type: Literal["live", "shop"]
+    live_id: str | None = None
+    shop_id: str
+    status: str | None = None
+
+
+class Order(Wire):
+    order_id: str
+    status: str
+    total: int
+
+
+class GrantInfo(Wire):
+    grant_token: str
+    account_id: str
+    scopes: list[str]
+    limits: dict[str, Any] = {}
+    expires_at: datetime
