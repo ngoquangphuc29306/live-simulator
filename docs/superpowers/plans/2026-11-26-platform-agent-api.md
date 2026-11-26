@@ -99,9 +99,9 @@ git commit -m "chore(be): run the platform locally with compose and migrations"
 
 **Interfaces:** một object; mỗi khoá là một endpoint trong spec mục 6.4 (`"GET /lives/{liveId}/cart"`, …) với `request` và `response` mẫu đầy đủ (camelCase, envelope `{ success, data, error }`), cùng một khoá `"events"` chứa một mẫu cho mỗi loại event ở spec 6.5 và mẫu lỗi `CURSOR_EXPIRED`, `PRICE_CHANGED`, `GRANT_REVOKED`.
 
-- [ ] **Step 1:** Viết file từ spec 6.4–6.5.
+- [x] **Step 1:** Viết file từ spec 6.4–6.5 (bản 1.0.0, 26/11).
 - [ ] **Step 2:** Người làm Plan B và người làm AgentApi đọc và đồng ý.
-- [ ] **Step 3:** Commit `docs(contract): freeze agent api examples`.
+- [x] **Step 3:** Commit `docs(contract): freeze agent api examples`.
 
 ### Task A0b: Upload ảnh chạy được
 
@@ -187,7 +187,7 @@ Nếu không dùng được Appwrite: lưu ảnh vào thư mục volume của Ac
 - Produces: `POST /api/orders/livestream/{livestreamId}/quote` (Customer) body `{ items: [{ livestreamProductId, quantity }], voucherCode? }` → `LiveQuoteResult`.
 - Produces (nội bộ, claim `agent=true`): `POST /internal/orders/livestream/{livestreamId}/checkout` body `{ operationId, accountId, items[], voucherCode?, paymentMethod, expectedTotal }` → `{ orderId, status, total }`. Địa chỉ = địa chỉ mặc định của `accountId` (không có → 409 `NO_DEFAULT_ADDRESS`). Các bước:
   1. Đơn có `OperationId` này đã tồn tại và đã xong → trả nó. Đang dở (`Pending`) → làm tiếp từ bước 3.
-  2. Tạo đơn `Pending` có `OperationId` (chỉ mục duy nhất: hai request cùng mã thì một cái lỗi trùng → đọc lại đơn và đi tiếp như bước 1).
+  2. Tạo đơn `Pending` có `OperationId` (thêm giá trị `Failed` vào enum `OrderStatus` cho đơn nháp thất bại; Agent không bao giờ thấy trạng thái này) (chỉ mục duy nhất: hai request cùng mã thì một cái lỗi trùng → đọc lại đơn và đi tiếp như bước 1).
   3. `QuoteAsync`; voucher được yêu cầu mà không hợp lệ → đơn `Failed`, 400 `VOUCHER_INVALID`; `Total != expectedTotal` → đơn `Failed`, 409 `PRICE_CHANGED` kèm quote mới.
   4. Reserve từng dòng (Task A3) với `operationId` và `Version` trong quote; lỗi → release theo mã, đơn `Failed`, 409 `OUT_OF_STOCK`/`PRICE_CHANGED`.
   5. Áp voucher: sửa handler apply thành `UPDATE … SET UsedQuantity = UsedQuantity + 1 WHERE Id = @id AND UsedQuantity < AvailableQuantity`, ghi `(operationId, voucherId)` để gọi lặp không trừ thêm; lỗi → release, đơn `Failed`, 409 `VOUCHER_EXHAUSTED`.
