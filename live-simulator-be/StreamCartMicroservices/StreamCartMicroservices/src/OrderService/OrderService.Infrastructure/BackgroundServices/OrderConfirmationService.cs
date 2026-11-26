@@ -65,7 +65,7 @@ namespace OrderService.Infrastructure.BackgroundServices
                 var completedOrdersQuery = @"
                     SELECT shop_id as ""ShopId"", COUNT(*) as ""OrderCount""
                     FROM orders 
-                    WHERE order_status = 'Delivered'::order_status 
+                    WHERE order_status = 'Delivered' 
                       AND NOT is_deleted 
                     GROUP BY shop_id";
 

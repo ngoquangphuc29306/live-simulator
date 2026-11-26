@@ -29,7 +29,7 @@ namespace ShopService.Application.Services
                 // Gắn token (nếu API yêu cầu xác thực)
                 _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-                var response = await _httpClient.PostAsJsonAsync("http://localhost:8000/api/addresses", dto);
+                var response = await _httpClient.PostAsJsonAsync("http://api-gateway/api/addresses", dto);
 
                 var content = await response.Content.ReadAsStringAsync();
 
@@ -57,7 +57,7 @@ namespace ShopService.Application.Services
             {
                 _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-                var response = await _httpClient.PutAsJsonAsync($"http://localhost:8000/api/addresses/{id}", dto);
+                var response = await _httpClient.PutAsJsonAsync($"http://api-gateway/api/addresses/{id}", dto);
 
                 var content = await response.Content.ReadAsStringAsync();
 
@@ -84,7 +84,7 @@ namespace ShopService.Application.Services
             {
                 _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-                var response = await _httpClient.GetAsync($"http://localhost:8000/api/addresses/{id}");
+                var response = await _httpClient.GetAsync($"http://api-gateway/api/addresses/{id}");
                 var content = await response.Content.ReadAsStringAsync();
 
                 if (response.IsSuccessStatusCode)
@@ -113,7 +113,7 @@ namespace ShopService.Application.Services
         {
             try
             {
-                var response = await _httpClient.GetAsync($"http://localhost:8000/api/addresses/shops/{shopId}");
+                var response = await _httpClient.GetAsync($"http://api-gateway/api/addresses/shops/{shopId}");
                 var content = await response.Content.ReadAsStringAsync();
 
                 if (response.IsSuccessStatusCode)

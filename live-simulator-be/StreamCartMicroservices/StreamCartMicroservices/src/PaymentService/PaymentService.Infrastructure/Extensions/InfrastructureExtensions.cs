@@ -54,7 +54,7 @@ namespace PaymentService.Infrastructure.Extensions
             services.AddScoped<IQrCodeService, QrCodeService>();
             services.AddHttpClient<IWalletServiceClient, WalletServiceClient>(client =>
             {
-                client.BaseAddress = new Uri("http://localhost:8000/");
+                client.BaseAddress = new Uri("http://api-gateway/");
                 client.Timeout = TimeSpan.FromSeconds(30);
             });
             services.AddSingleton<IHttpContextAccessor, HttpContextAccessor>();

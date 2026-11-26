@@ -36,7 +36,7 @@ namespace OrderService.Infrastructure.Clients
         {
             try
             {
-                var response = await _httpClient.PostAsJsonAsync($"http://localhost:8000/api/wallets/shop-payment", paymentRequest);
+                var response = await _httpClient.PostAsJsonAsync($"http://api-gateway/api/wallets/shop-payment", paymentRequest);
                 response.EnsureSuccessStatusCode();
 
                 _logger.LogInformation("Thanh toán cho shop thành công: Đơn hàng {OrderId}, Shop {ShopId}, Số tiền {Amount}",

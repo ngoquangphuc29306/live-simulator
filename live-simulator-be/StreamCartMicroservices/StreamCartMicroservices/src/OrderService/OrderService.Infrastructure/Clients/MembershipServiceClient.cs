@@ -39,7 +39,7 @@ namespace OrderService.Infrastructure.Clients
             query["Status"] = "Ongoing";
             try
             {
-                var url = $"http://localhost:8000/api/shopmembership/filter?{query}";
+                var url = $"http://api-gateway/api/shopmembership/filter?{query}";
 
                 var response = await _httpClient.GetAsync(url);
                 if (!response.IsSuccessStatusCode)

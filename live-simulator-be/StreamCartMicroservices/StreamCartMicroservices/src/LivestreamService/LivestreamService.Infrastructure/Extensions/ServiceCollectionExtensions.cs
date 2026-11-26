@@ -128,10 +128,10 @@ namespace LivestreamService.Infrastructure.Extensions
 
                 x.UsingRabbitMq((context, cfg) =>
                 {
-                    cfg.Host(configuration.GetConnectionString("RabbitMQ") ?? "rabbitmq", h =>
+                    cfg.Host(configuration.GetConnectionString("RabbitMQ") ?? configuration["RabbitMQ:Host"] ?? "rabbitmq", h =>
                     {
-                        h.Username("guest");
-                        h.Password("guest");
+                        h.Username(configuration["RabbitMQ:Username"] ?? "guest");
+                        h.Password(configuration["RabbitMQ:Password"] ?? "guest");
                     });
 
                     cfg.ReceiveEndpoint("livestream-order-stats-updated", e =>

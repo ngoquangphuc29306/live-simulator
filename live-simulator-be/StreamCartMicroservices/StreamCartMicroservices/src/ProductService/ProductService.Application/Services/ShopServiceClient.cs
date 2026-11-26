@@ -58,7 +58,7 @@ namespace ProductService.Application.Services
         {
             try
             {
-                var shop = await _httpClient.GetFromJsonAsync<ShopDetailDto>($"http://localhost:8000/api/shops/{shopId}");
+                var shop = await _httpClient.GetFromJsonAsync<ShopDetailDto>($"http://api-gateway/api/shops/{shopId}");
                 return shop ?? new ShopDetailDto
                 {
                     Id = shopId,

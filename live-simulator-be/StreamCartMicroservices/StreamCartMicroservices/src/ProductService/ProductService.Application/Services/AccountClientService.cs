@@ -27,7 +27,7 @@ namespace ProductService.Application.Services
         {
             try
             {
-                var response = await _httpClient.GetAsync($"http://localhost:8000/api/accounts/{accountId}");
+                var response = await _httpClient.GetAsync($"http://api-gateway/api/accounts/{accountId}");
 
                 if (!response.IsSuccessStatusCode)
                 {

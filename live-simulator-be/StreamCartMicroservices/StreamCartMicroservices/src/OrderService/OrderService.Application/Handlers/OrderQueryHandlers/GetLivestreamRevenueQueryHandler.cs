@@ -268,7 +268,7 @@ namespace OrderService.Application.Handlers.OrderQueryHandlers
             try
             {
                 using var httpClient = _httpClientFactory.CreateClient();
-                var response = await httpClient.GetAsync($"http://localhost:8000/api/order-items/by-order/{orderId}");
+                var response = await httpClient.GetAsync($"http://api-gateway/api/order-items/by-order/{orderId}");
 
                 if (response.IsSuccessStatusCode)
                 {
@@ -304,7 +304,7 @@ namespace OrderService.Application.Handlers.OrderQueryHandlers
             try
             {
                 using var httpClient = _httpClientFactory.CreateClient();
-                var response = await httpClient.GetAsync($"http://localhost:8000/api/products/{productId}");
+                var response = await httpClient.GetAsync($"http://api-gateway/api/products/{productId}");
 
                 if (response.IsSuccessStatusCode)
                 {
@@ -337,7 +337,7 @@ namespace OrderService.Application.Handlers.OrderQueryHandlers
             try
             {
                 using var httpClient = _httpClientFactory.CreateClient();
-                var response = await httpClient.GetAsync($"http://localhost:8000/api/product-variants/{variantId}");
+                var response = await httpClient.GetAsync($"http://api-gateway/api/product-variants/{variantId}");
 
                 if (response.IsSuccessStatusCode)
                 {

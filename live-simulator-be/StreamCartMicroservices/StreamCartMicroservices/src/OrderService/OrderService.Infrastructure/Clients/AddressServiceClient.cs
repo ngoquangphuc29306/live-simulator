@@ -34,7 +34,7 @@ namespace OrderService.Infrastructure.Clients
         {
             try
             {
-                var url = $"http://localhost:8000/api/addresses/{id}";
+                var url = $"http://api-gateway/api/addresses/{id}";
 
                 var request = new HttpRequestMessage(HttpMethod.Get, url);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);

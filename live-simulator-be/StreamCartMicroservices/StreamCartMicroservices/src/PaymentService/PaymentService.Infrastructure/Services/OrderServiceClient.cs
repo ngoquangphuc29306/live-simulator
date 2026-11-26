@@ -200,7 +200,7 @@ namespace PaymentService.Infrastructure.Services
 
               //  ForwardUserToken();
 
-                var response = await _httpClient.GetAsync($"http://localhost:8000/api/refunds/{refundRequestId}");
+                var response = await _httpClient.GetAsync($"http://api-gateway/api/refunds/{refundRequestId}");
 
                 if (response.StatusCode == HttpStatusCode.NotFound)
                 {

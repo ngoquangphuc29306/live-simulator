@@ -12,7 +12,7 @@ namespace OrderService.Infrastructure.Services
     {
         private readonly HttpClient _httpClient;
         private readonly ILogger<DeliveryApiClient> _logger;
-        private const string BaseUrl = "http://localhost:8000/api/deliveries";
+        private const string BaseUrl = "http://api-gateway/api/deliveries";
 
         public DeliveryApiClient(HttpClient httpClient, ILogger<DeliveryApiClient> logger)
         {

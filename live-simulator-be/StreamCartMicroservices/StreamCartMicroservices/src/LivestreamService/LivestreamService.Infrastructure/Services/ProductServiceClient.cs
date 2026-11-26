@@ -40,7 +40,7 @@ namespace LivestreamService.Infrastructure.Services
         {
             try
             {
-                var resp = await _httpClient.GetAsync($"http://localhost:8000/api/product-combinations/{variantId}");
+                var resp = await _httpClient.GetAsync($"http://api-gateway/api/product-combinations/{variantId}");
                 var content = await resp.Content.ReadAsStringAsync();
 
                 if (!resp.IsSuccessStatusCode)
@@ -76,7 +76,7 @@ namespace LivestreamService.Infrastructure.Services
             {
                 _logger.LogInformation("Getting product by ID: {ProductId}", productId);
 
-                var response = await _httpClient.GetAsync($"http://localhost:8000/api/products/{productId}");
+                var response = await _httpClient.GetAsync($"http://api-gateway/api/products/{productId}");
 
                 if (!response.IsSuccessStatusCode)
                 {
@@ -107,7 +107,7 @@ namespace LivestreamService.Infrastructure.Services
                 _logger.LogInformation("Getting product variant: ProductId={ProductId}, VariantId={VariantId}",
                     productId, variantId);
 
-                var response = await _httpClient.GetAsync($"http://localhost:8000/api/product-variants/{variantId}");
+                var response = await _httpClient.GetAsync($"http://api-gateway/api/product-variants/{variantId}");
 
                 if (!response.IsSuccessStatusCode)
                 {
@@ -395,7 +395,7 @@ namespace LivestreamService.Infrastructure.Services
         {
             try
             {
-                var response = await _httpClient.GetAsync($"http://localhost:8000/api/product-combinations/{variantId}");
+                var response = await _httpClient.GetAsync($"http://api-gateway/api/product-combinations/{variantId}");
 
                 if (!response.IsSuccessStatusCode)
                 {
@@ -433,7 +433,7 @@ namespace LivestreamService.Infrastructure.Services
                 _logger.LogInformation("Getting product variant with dimensions: ProductId={ProductId}, VariantId={VariantId}",
                     productId, variantId);
 
-                var response = await _httpClient.GetAsync($"http://localhost:8000/api/product-variants/{variantId}/dimensions");
+                var response = await _httpClient.GetAsync($"http://api-gateway/api/product-variants/{variantId}/dimensions");
                 if (!response.IsSuccessStatusCode)
                 {
                     _logger.LogWarning("Failed to get product variant with dimensions {ProductId}/{VariantId}. Status: {StatusCode}",

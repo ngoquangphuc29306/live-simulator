@@ -671,7 +671,7 @@ namespace ProductService.Application.Services
             try
             {
                 var httpClient = _httpClientFactory.CreateClient();
-                var response = await httpClient.GetAsync($"http://localhost:8000/api/product-combinations/{variantId}");
+                var response = await httpClient.GetAsync($"http://api-gateway/api/product-combinations/{variantId}");
 
                 if (!response.IsSuccessStatusCode)
                 {

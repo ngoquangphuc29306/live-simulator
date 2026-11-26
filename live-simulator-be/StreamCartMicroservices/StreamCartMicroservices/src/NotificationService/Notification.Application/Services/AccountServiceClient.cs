@@ -27,7 +27,7 @@ namespace Notification.Application.Services
             {
                 _logger.LogInformation("Fetching account for shop ID: {ShopId}", shopId);
 
-                var response = await _httpClient.GetAsync($"http://localhost:8000/api/accounts/by-shop/{shopId}");
+                var response = await _httpClient.GetAsync($"http://api-gateway/api/accounts/by-shop/{shopId}");
                 response.EnsureSuccessStatusCode();
 
                 var result = await response.Content.ReadFromJsonAsync<ApiResponse<IEnumerable<ShopAccountDto>>>();

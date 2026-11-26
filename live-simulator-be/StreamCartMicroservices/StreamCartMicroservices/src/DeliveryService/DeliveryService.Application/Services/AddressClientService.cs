@@ -33,7 +33,7 @@ namespace DeliveryService.Application.Services
         {
             try
             {
-                var url = $"http://localhost:8000/api/addresses/shops/{shopId}";
+                var url = $"http://api-gateway/api/addresses/shops/{shopId}";
                 var response = await _httpClient.GetAsync(url);
 
                 if (!response.IsSuccessStatusCode)

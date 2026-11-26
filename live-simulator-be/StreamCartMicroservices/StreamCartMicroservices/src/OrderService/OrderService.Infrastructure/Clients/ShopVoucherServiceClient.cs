@@ -36,7 +36,7 @@ namespace OrderService.Infrastructure.Clients
         {
             try
             {
-                var url = $"http://localhost:8000/api/vouchers/{code}/apply";
+                var url = $"http://api-gateway/api/vouchers/{code}/apply";
 
                 var requestBody = new
                 {
@@ -127,7 +127,7 @@ namespace OrderService.Infrastructure.Clients
         {
             try
             {
-                var baseUrl = "http://localhost:8000";
+                var baseUrl = "http://api-gateway";
                 var url = $"{baseUrl}/api/vouchers/{code}/validate?orderAmount={orderAmount}";
 
                 if (shopId.HasValue)

@@ -31,7 +31,7 @@ namespace PaymentService.Infrastructure.Services
             _configuration = configuration;
             _logger = logger;
             _walletServiceBaseUrl = _configuration["Services:WalletService:BaseUrl"]
-                ?? "http://localhost:8000";
+                ?? "http://api-gateway";
             _httpContextAccessor = httpContextAccessor;
 
             // ✅ Khởi tạo _jsonOptions

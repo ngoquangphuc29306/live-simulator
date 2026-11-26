@@ -39,7 +39,7 @@ namespace OrderService.Infrastructure.Clients
             {
                 _logger.LogInformation("Getting product details for ID: {ProductId}", productId);
                 
-                var response = await _httpClient.GetAsync($"http://localhost:8000/api/products/{productId}");
+                var response = await _httpClient.GetAsync($"http://api-gateway/api/products/{productId}");
                 
                 if (!response.IsSuccessStatusCode)
                 {
@@ -69,7 +69,7 @@ namespace OrderService.Infrastructure.Clients
             {
                 _logger.LogInformation("Getting variant details for ID: {VariantId}", variantId);
                 
-                var response = await _httpClient.GetAsync($"http://localhost:8000/api/product-variants/{variantId}");
+                var response = await _httpClient.GetAsync($"http://api-gateway/api/product-variants/{variantId}");
                 
                 if (!response.IsSuccessStatusCode)
                 {
@@ -141,7 +141,7 @@ namespace OrderService.Infrastructure.Clients
                     Quantity = quantity
                 };
 
-                var response = await _httpClient.PatchAsJsonAsync($"http://localhost:8000/api/product-variants/{variantId}/stock", updateStockData);
+                var response = await _httpClient.PatchAsJsonAsync($"http://api-gateway/api/product-variants/{variantId}/stock", updateStockData);
 
                 if (!response.IsSuccessStatusCode)
                 {
@@ -170,7 +170,7 @@ namespace OrderService.Infrastructure.Clients
                 };
 
                 var response = await _httpClient.PutAsJsonAsync(
-                    $"http://localhost:8000/api/products/{productId}/quantity-sold",
+                    $"http://api-gateway/api/products/{productId}/quantity-sold",
                     request);
 
                 if (response.IsSuccessStatusCode)
@@ -198,7 +198,7 @@ namespace OrderService.Infrastructure.Clients
             {
                 _logger.LogInformation("Getting current flash sales...");
 
-                var resp = await _httpClient.GetAsync("http://localhost:8000/api/flashsales/current");
+                var resp = await _httpClient.GetAsync("http://api-gateway/api/flashsales/current");
                 if (!resp.IsSuccessStatusCode)
                 {
                     _logger.LogWarning("Failed to get current flash sales. Status: {StatusCode}", resp.StatusCode);
@@ -238,7 +238,7 @@ namespace OrderService.Infrastructure.Clients
 
                 // Body là số nguyên (JSON number)
                 var resp = await _httpClient.PatchAsJsonAsync(
-                    $"http://localhost:8000/api/flashsales/{flashSaleId}/sold",
+                    $"http://api-gateway/api/flashsales/{flashSaleId}/sold",
                     quantity
                 );
 

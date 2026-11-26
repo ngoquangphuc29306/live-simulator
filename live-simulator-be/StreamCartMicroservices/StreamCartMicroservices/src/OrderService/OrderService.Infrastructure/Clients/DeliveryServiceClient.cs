@@ -27,7 +27,7 @@ namespace OrderService.Infrastructure.Clients
         {
             try
             {
-                var url = "http://localhost:8000/api/delivery/cancel";
+                var url = "http://api-gateway/api/delivery/cancel";
 
                 var content = new StringContent(JsonSerializer.Serialize(deliveryCode), Encoding.UTF8, "application/json");
 
@@ -60,7 +60,7 @@ namespace OrderService.Infrastructure.Clients
         {
             try
             {
-                var url = "http://localhost:8000/api/deliveries/create-ghn-order";
+                var url = "http://api-gateway/api/deliveries/create-ghn-order";
 
                 // ✅ Log request payload để debug
                 _logger.LogInformation("Creating GHN order with request: {@Request}", request);

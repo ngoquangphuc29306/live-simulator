@@ -206,7 +206,7 @@ namespace OrderService.Infrastructure.Clients
         {
             try
             {
-                var response = await _httpClient.GetAsync($"http://localhost:8000/api/livestream-products/livestream/{livestreamId}");
+                var response = await _httpClient.GetAsync($"http://api-gateway/api/livestream-products/livestream/{livestreamId}");
 
                 if (!response.IsSuccessStatusCode)
                 {
