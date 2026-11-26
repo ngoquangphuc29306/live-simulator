@@ -80,7 +80,7 @@ Phần lớn vấn đề nằm ở **thiết kế chưa code** (A2–A12, B3–B
 | I18 | Hai fact mâu thuẫn và người bán đính chính | CONFIRMED | `constraints.py:58` mọi khác biệt → UNKNOWN; người bán nói "à nhầm, 6 lít" → kẹt UNKNOWN mãi | 🟠 | Với `seller_speech`: câu sau thay câu trước (đánh dấu fact cũ `stale`). Chỉ mâu thuẫn giữa thuộc tính catalog và lời nói mới là UNKNOWN + hỏi lại |
 | I19 | `verified` không phân biệt người bán xác nhận và kiểm chứng độc lập | CONFIRMED (tên gọi) | `models.py` `status` | 🟢 | Đổi nhãn hiển thị: "theo catalog" / "người bán nói"; không đổi logic |
 | I20 | Prompt injection từ lời người bán, mô tả, tên sản phẩm | PARTIAL | Lời nói và mô tả chỉ đi vào schema thông số, không có trường hành động (Spec 8.7). Tên sản phẩm đi vào prompt soạn câu hỏi (PB B6) | 🟠 | I21 bỏ LLM khỏi soạn câu hỏi |
-| I21 | Thay Question Composer bằng mẫu cố định | CONFIRMED (nên làm) | PB B6 đã có mẫu dự phòng `ATTRIBUTE_LABEL` | 🟠 | P0 chỉ dùng mẫu; bỏ LLM soạn câu |
+| I21 | Thay Question Composer bằng mẫu cố định | **Nhóm chọn giữ AI viết** (26/11) — dùng kiểm tra đầu ra + câu dự phòng theo mẫu (spec 8.7). Đề xuất gốc: CONFIRMED (nên làm) | PB B6 đã có mẫu dự phòng `ATTRIBUTE_LABEL` | 🟠 | P0 chỉ dùng mẫu; bỏ LLM soạn câu |
 | I22 | Bộ lọc câu hỏi có chặn lộ ngân sách, SĐT | PARTIAL | Regex trong PB B6; với I21 câu hỏi không chứa dữ liệu người dùng | 🟢 | Hết vấn đề khi dùng mẫu |
 | I23 | Đếm `max_llm_calls` và giữ sau restart | CONFIRMED | PB B4 đếm trong `LlmGateway` (bộ nhớ) | 🟢 | Đếm trong state graph |
 | I24 | Timeout, retry, fallback khi LLM lỗi | PARTIAL | PB B4: lỗi → `None`; không có timeout | 🟠 | Timeout 20 giây, thử lại 1 lần; `None` → không fact, ghi trace |

@@ -4,7 +4,7 @@
 
 **Goal:** Agent đại diện người mua: nhận task (yêu cầu + link live + số lượng + giá tối đa + quyền), theo dõi live qua Agent API, hỏi shop, tính giá qua quote, rồi tự đặt đơn hoặc xin xác nhận.
 
-**Architecture:** Một service Python (FastAPI) chứa Console API, Console (trang tĩnh) và Agent Runtime. Mỗi task có **một hàng đợi và một `TaskWorker`**; mọi thứ (event SSE, lời người bán, timer, nút bấm của người dùng) vào hàng đợi, worker lấy từng mục và gọi một `StateGraph` LangGraph (`thread_id = task_id`: perceive → evaluate → decide → act). **Checkpoint là nguồn sự thật duy nhất** của task. Không dùng `interrupt()`: chờ người dùng là một trạng thái, câu trả lời đến như event. Bên trong node, quyết định là code thuần; LLM (chat model LangChain, `with_structured_output`) chỉ trích điều kiện và trích thông số từ lời người bán. Câu hỏi gửi người bán theo mẫu cố định. Agent chỉ nói chuyện với nền tảng qua `/agent-api/v1`.
+**Architecture:** Một service Python (FastAPI) chứa Console API, Console (trang tĩnh) và Agent Runtime. Mỗi task có **một hàng đợi và một `TaskWorker`**; mọi thứ (event SSE, lời người bán, timer, nút bấm của người dùng) vào hàng đợi, worker lấy từng mục và gọi một `StateGraph` LangGraph (`thread_id = task_id`: perceive → evaluate → decide → act). **Checkpoint là nguồn sự thật duy nhất** của task. Không dùng `interrupt()`: chờ người dùng là một trạng thái, câu trả lời đến như event. Bên trong node, quyết định là code thuần; LLM (chat model LangChain, `with_structured_output`) chỉ trích điều kiện và trích thông số từ lời người bán. Câu hỏi gửi người bán do LLM viết, code kiểm trước khi gửi, sai thì dùng câu dự phòng theo mẫu. Agent chỉ nói chuyện với nền tảng qua `/agent-api/v1`.
 
 **Tech Stack:** Python 3.12, **LangGraph** (`langgraph`, `langgraph-checkpoint-postgres` — `AsyncPostgresSaver`), **LangChain** chat models (`langchain-google-genai` / `langchain-openai`, chọn bằng env), LangSmith tracing tuỳ chọn (`LANGSMITH_API_KEY`), FastAPI, uvicorn, httpx (+ `httpx-sse`), SQLAlchemy 2 + **PostgreSQL** riêng của Agent (`asyncpg`; checkpointer dùng `psycopg`), pydantic v2, pytest + pytest-asyncio + respx; Console: Next.js 15 + Tailwind 4 (tông Momo `#a50064`).
 
@@ -22,7 +22,7 @@
 - Chỉ hai nguồn được làm điều kiện cứng `verified`: thuộc tính có cấu trúc trong giỏ live (`attributes`), và lời **người bán nói** (track âm thanh của đúng host, câu trích khớp nguyên văn bản chép lời). Chat (của bất kỳ ai) không bao giờ là bằng chứng. Mô tả tự do chỉ `observed`. Giá chỉ từ `cart`/`quote`.
 - LLM không gọi tool (không `create_react_agent`, không `bind_tools`). Mọi output LLM qua `with_structured_output(<pydantic schema>)`; sai schema → bỏ, ghi trace.
 - LangGraph: `thread_id = task_id`; checkpointer `AsyncPostgresSaver` trên PostgreSQL riêng của Agent (container `agent-db`, cổng 5433). **Chỉ `TaskWorker` gọi graph.** Không `interrupt()`, không `aupdate_state()`, không `Command(resume=…)`. Phụ thuộc (client, LLM, gateway) truyền bằng closure khi build graph, không qua `config`. Tracing LangSmith tắt mặc định.
-- Câu gửi người bán theo mẫu cố định, có tên sản phẩm; không chứa số tiền, số điện thoại, địa chỉ.
+- Câu gửi người bán do LLM viết, chỉ từ tên món + thông số cần hỏi + 1–2 câu người bán vừa nói; qua `question_allowed` mới được gửi, không thì dùng `fallback_question`. Không chứa số tiền, số điện thoại, địa chỉ, link.
 - Mọi thứ của một sản phẩm (fact, câu hỏi, đánh giá, offer, thẻ) khoá theo `live_product_id` (một dòng giỏ live = sản phẩm + biến thể).
 - Đặt đơn: `operationId = order:{task_id}`, mỗi task tối đa một đơn; mất kết nối khi đặt → gửi lại cùng mã.
 
@@ -209,19 +209,21 @@ livedeal-agent/scenarios/*.yaml
 - [ ] **Step 5:** Nghiệm thu với nền tảng thật (sau A9b): nói vào mic ở tab seller "nồi AF-500 dung tích năm phẩy năm lít" → trace có fact `capacity_liter=5.5` kèm câu gốc trong ≤ 3 giây.
 - [ ] **Step 6:** Commit `feat(agent): listen to the seller and extract grounded facts`.
 
-### Task B6: Tool gateway + câu hỏi theo mẫu
+### Task B6: Tool gateway + AI viết câu hỏi
 
 **Files:** Create `livedeal/gateway.py`, `tests/test_gateway.py`
 
 **Interfaces (Produces):**
 - `class ToolGateway(client)`: hàm nhận `state` hiện tại, trả `(ActionResult, state_patch)`; không giữ trạng thái riêng. `async ask_seller(state, item, attribute)`, `async add_to_cart(state, item)`, `async remove_from_cart(state, item_id)`, `async place_order(state, offer)`, `async cancel_order(state, order_id)`. Mỗi hàm kiểm theo thứ tự: task chưa dừng (cờ `stopped` trong state, kiểm **ngay trước** khi gọi nền tảng) → quyền task → giới hạn → chống trùng → gọi client → ghi trace. `ActionResult(status:"SUCCESS"|"REJECTED"|"TRANSIENT_ERROR"|"UNSUPPORTED", code:str|None, data)`.
-- `question_text(item, attribute) -> str`: mẫu cố định `"Shop ơi, {item.name} {ATTRIBUTE_LABEL[attribute]} ạ?"` với `ATTRIBUTE_LABEL = {"capacity_liter":"dung tích bao nhiêu lít","warranty_months":"bảo hành mấy tháng","power_w":"công suất bao nhiêu W","color":"có màu gì","size":"có size nào","storage_gb":"dung lượng bao nhiêu GB","weight_kg":"nặng bao nhiêu kg"}`. Không gọi LLM.
+- `async compose_question(llm, item, attribute, recent_speech: list[str]) -> tuple[str, str]` (trả `(câu, nguồn)` với nguồn `model` hoặc `fallback`): gọi `llm.json("ask_seller_v1", …, schema={question: str})` với **chỉ** `item.name`, nhãn thông số và tối đa 2 câu người bán gần nhất; không truyền ngân sách hay dữ liệu người dùng. Kết quả phải qua `question_allowed(text, item, attribute)`; không qua, LLM lỗi, hoặc hết `max_llm_calls` → `fallback_question(item, attribute)`. Ghi nguồn vào trace.
+- `question_allowed(text, item, attribute) -> bool`: có tên món (hoặc tên rút gọn trong catalog); có từ khoá của thông số (bảng `ATTRIBUTE_KEYWORDS`, ví dụ dung tích → "lít"/"dung tích"); không có chữ số kèm `k|nghìn|ngàn|triệu|tr|đ|vnd|đồng`; không có chuỗi 9–11 chữ số; không có `http`/`www`; không có "mua", "đặt hàng", "chốt", "chuyển khoản"; dài 10–150 ký tự.
+- `fallback_question(item, attribute) -> str`: mẫu `"Shop ơi, {item.name} {ATTRIBUTE_LABEL[attribute]} ạ?"` với `ATTRIBUTE_LABEL = {"capacity_liter":"dung tích bao nhiêu lít","warranty_months":"bảo hành mấy tháng","power_w":"công suất bao nhiêu W","color":"có màu gì","size":"có size nào","storage_gb":"dung lượng bao nhiêu GB","weight_kg":"nặng bao nhiêu kg"}`. Không gọi LLM.
 - `ask_seller`: từ chối khi thông số này của món này đã hỏi 2 lần, đã đủ `max_questions`, chưa hết `question_cooldown_s`, hoặc món không phải món đang ghim. Mã chống trùng `ask:{task_id}:{live_product_id}:{attribute}:{n}`.
 - `add_to_cart`: chỉ ở `confirm_first`; món đã có trong giỏ người dùng → không thêm. `remove_from_cart` chỉ bỏ món chính Agent đã thêm (id lưu trong state).
 - `place_order`: `operation_id = f"order:{task_id}"`, `expected_total = offer.quote.total`.
 
-- [ ] **Step 1: Test** `test_third_question_same_attribute_rejected`, `test_cooldown_rejected`, `test_permission_off_rejected`, `test_question_only_for_pinned_item`, `test_question_text_has_no_money_or_contact`, `test_order_operation_id_is_per_task`, `test_stopped_task_calls_nothing`.
-- [ ] **Step 2:** FAIL → **Step 3** → **Step 4:** PASS. **Step 5:** Commit `feat(agent): tool gateway with templates, permissions and dedupe`.
+- [ ] **Step 1: Test** `test_third_question_same_attribute_rejected`, `test_cooldown_rejected`, `test_permission_off_rejected`, `test_question_only_for_pinned_item`, `test_model_question_used_when_allowed`, `test_question_with_money_falls_back`, `test_question_without_product_name_falls_back`, `test_question_about_other_attribute_falls_back`, `test_llm_error_falls_back`, `test_llm_prompt_has_no_budget` (kiểm nội dung gửi cho FakeLlm), `test_order_operation_id_is_per_task`, `test_stopped_task_calls_nothing`.
+- [ ] **Step 2:** FAIL → **Step 3** → **Step 4:** PASS. **Step 5:** Commit `feat(agent): tool gateway, AI-written questions with checks`.
 
 ### Task B7: Decision policy + LangGraph + hàng đợi một task
 

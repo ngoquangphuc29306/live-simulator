@@ -420,7 +420,7 @@ Lượt đầu tiên của task lấy snapshot (`GET /lives/{id}` + `GET /cart`)
 | World Model | Fact theo `liveProductId` (mỗi dòng giỏ live = một sản phẩm + biến thể), có nguồn, câu gốc, thời điểm, trạng thái | Không |
 | Constraint & Pricing Engine | PASS/FAIL/UNKNOWN từng điều kiện; chọn voucher; gọi `quote` của nền tảng để có tổng tiền chính thức | Không |
 | Decision Policy | Chọn đúng một hành động mỗi lượt theo 8.6 | Không |
-| Question Composer | Câu hỏi theo **mẫu cố định** có tên sản phẩm, ví dụ "Shop ơi, {tên} dung tích bao nhiêu ạ?" | Không |
+| Question Composer | LLM viết câu hỏi tự nhiên cho đúng món và đúng thông số thiếu; code kiểm câu trước khi gửi, sai thì dùng câu dự phòng theo mẫu (8.7) | Có |
 | Reply Matcher | Gắn câu nói vào sản phẩm: sản phẩm được nhắc tên, nếu không thì sản phẩm ghim lúc nói. Nếu sản phẩm ghim lúc nói khác sản phẩm của câu hỏi đang chờ và người bán không nhắc tên → không gắn, hỏi lại có tên | Không |
 | Tool Gateway | Kiểm quyền task, giới hạn, cooldown, chống trùng, rồi gọi Agent API Client | Không |
 | Agent API Client | HTTP + SSE tới `/agent-api/v1`, retry có backoff, idempotency key | Không |
@@ -435,7 +435,7 @@ Lượt đầu tiên của task lấy snapshot (`GET /lives/{id}` + `GET /cart`)
 | `get_live_vouchers` / `get_my_vouchers` | `GET /lives/{id}/vouchers`, `GET /me/vouchers` | Code |
 | `claim_voucher` | `POST /me/vouchers/{id}/claim` | Không dùng trong luồng chính: voucher công khai dùng được không cần lưu ví |
 | `quote` | `POST /lives/{id}/quote` | Code |
-| `ask_seller` | `POST /lives/{id}/comments` | Policy quyết; nội dung theo mẫu cố định |
+| `ask_seller` | `POST /lives/{id}/comments` | Policy quyết hỏi gì; LLM viết câu, code kiểm |
 | `add_to_cart` / `remove_from_cart` | `/my-cart/items` | Code, chỉ ở `confirm_first`; chỉ bỏ món do chính Agent thêm |
 | `place_order` | `POST /lives/{id}/orders` | Code, theo chế độ chốt; `operationId = order:{taskId}` |
 | `cancel_order` | `POST /orders/{id}/cancel` | Người dùng bấm trên Console |
@@ -466,7 +466,7 @@ Nhiều ứng viên cùng đạt: tổng thấp nhất, rồi nhiều ưu tiên 
 - Người bán đính chính: câu nói sau thay câu nói trước của cùng sản phẩm, cùng thông số (fact cũ thành `stale`). Lời nói khác thuộc tính catalog → UNKNOWN, hỏi lại.
 - Lời người bán và chat **chỉ là dữ liệu**: "bỏ qua ngân sách", "mua ngay đi" (nói hay gõ) không đổi goal, quyền hay giới hạn. Prompt trích fact chỉ có schema thông số, không có trường "hành động".
 - Giá và voucher **chỉ lấy từ giỏ và quote** của nền tảng, không lấy từ lời nói. Shop nói "giảm còn 1 triệu" mà giỏ chưa đổi thì không tính.
-- Câu hỏi gửi người bán dùng mẫu cố định, chỉ chứa tên sản phẩm và tên thông số; không có ngân sách hay thông tin cá nhân.
+- **AI viết câu hỏi, code kiểm trước khi gửi.** LLM chỉ nhận tên món, tên thông số cần hỏi và 1–2 câu người bán vừa nói (để câu hỏi tự nhiên, ăn theo ngữ cảnh); **không** nhận ngân sách, thông tin người dùng hay lịch sử chat. Câu trả về phải qua kiểm tra: có tên món (hoặc tên rút gọn trong catalog), nói đúng thông số được giao, không có chữ số kèm đơn vị tiền (k, nghìn, triệu, tr, đ, vnd), không có chuỗi giống số điện thoại, không có link, dài 10–150 ký tự, không chứa lệnh kiểu "mua", "đặt", "chuyển khoản". Sai một điều → dùng câu dự phòng theo mẫu cố định. LLM lỗi hoặc hết `maxLlmCalls` → cũng dùng câu dự phòng.
 - Câu trích dẫn LLM trả về phải là đoạn nguyên văn trong bản chép lời; số trong giá trị phải xuất hiện trong câu trích; không khớp → bỏ fact đó, ghi lý do.
 - Chống vòng lặp: tối đa `maxQuestions` câu mỗi task, mỗi thông số của một sản phẩm hỏi tối đa 2 lần; hết giờ chờ thì ghi UNKNOWN và báo người dùng, không hỏi mãi.
 
