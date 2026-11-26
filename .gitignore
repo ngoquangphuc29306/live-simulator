@@ -1,0 +1,9 @@
+.env
+.env.*
+!.env.example
+node_modules/
+.next/
+bin/
+obj/
+*.tsbuildinfo
+*.stackdump
