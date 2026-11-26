@@ -8,6 +8,8 @@ Quy tắc chung nằm ở `AGENTS.md` (đã import ở trên). File này chỉ t
 
 `.claude/settings.json` bật sẵn plugin cho cả nhóm: **superpowers**, **mattpocock-skills**, **ponytail**, **langchain-skills**. Mở Claude Code trong repo → chấp nhận "trust" và cài các plugin được hỏi (hoặc `/plugin` để cài tay). Ponytail mặc định bật: làm thay đổi nhỏ nhất đủ yêu cầu.
 
+Skill nằm sẵn trong repo (`.claude/skills/`, tự nạp, không cần cài): `context-fundamentals`, `evaluation`, `harness-engineering`, `mcp-builder`, `memory-systems`, `project-development`, `tool-design`. Dùng để tham khảo khi làm Agent (B4–B9), không dùng để thiết kế lại.
+
 ## Trước khi code
 
 1. Hỏi người dùng Task ID nếu chưa có. Đọc đúng mục task đó trong `docs/team/TASKS.md`: owner, dependency, file được sửa, interface, acceptance, test command, branch.
