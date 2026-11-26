@@ -8,3 +8,6 @@ obj/
 *.tsbuildinfo
 *.stackdump
 **/scripts/.tools/
+
+# review reports stay local
+docs/superpowers/reviews/
