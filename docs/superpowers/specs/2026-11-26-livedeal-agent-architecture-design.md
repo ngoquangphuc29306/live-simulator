@@ -64,7 +64,7 @@ Môi trường là **live-simulator** (fork stream-cart: Next.js + .NET microser
 |---|---|
 | Nền tảng chạy được, giám khảo tự đăng ký, mở live | ✅ Đã chạy (task A0, A1) |
 | Agent gọi cổng, kiểm điều kiện | ✅ Đã có code và test (B0–B2) |
-| **Nghe tiếng Việt trực tiếp** | ❌ Chưa thử. **Spike đầu tiên (Task B-S):** thu 20 câu bán hàng có số ("năm phẩy năm lít", "bảo hành mười hai tháng", "một triệu ba trăm chín"), so 2–3 công cụ nhận giọng nói về tỉ lệ đúng con số và độ trễ. **Ngưỡng:** tỉ lệ đúng con số ≥ 95% thì dùng thẳng lời nói làm bằng chứng; dưới 95% thì với điều kiện cứng lấy từ lời nói, Agent đọc lại con số trong comment để người bán xác nhận ("Shop nói 5,5 lít đúng không ạ?") trước khi tính là đạt |
+| **Nghe tiếng Việt trực tiếp** | ❌ Chưa thử. **Spike đầu tiên (Task B-S):** thu 20 câu bán hàng có số ("năm phẩy năm lít", "bảo hành mười hai tháng", "một triệu ba trăm chín"), đo **`gpt-transcribe`** (đã chốt) về tỉ lệ đúng con số và độ trễ. **Ngưỡng:** tỉ lệ đúng con số ≥ 95% thì dùng thẳng lời nói làm bằng chứng; dưới 95% thì với điều kiện cứng lấy từ lời nói, Agent đọc lại con số trong comment để người bán xác nhận ("Shop nói 5,5 lít đúng không ạ?") trước khi tính là đạt |
 | Agent nghe luồng LiveKit | ❌ Chưa thử. Nền tảng đã cấp token cho người xem (đã kiểm), cần thêm token chỉ-nghe cho Agent (A9b) |
 
 ## 4. Các cách đã cân nhắc
@@ -128,7 +128,7 @@ flowchart LR
         DP[Decision Policy]
         GW[Tool Gateway - quyền, giới hạn, chống trùng]
         CL[Agent API Client]
-        LLM[LLM Gateway - Gemini / OpenAI]
+        LLM[LLM Gateway - OpenAI gpt-5.4-mini]
         ADB[(PostgreSQL của Agent - checkpoint LangGraph, grants, trace)]
     end
 
@@ -629,7 +629,7 @@ Làm theo **lát cắt dọc**: mỏng mọi tầng cho một luồng chạy th�
 
 - **[Chốt]** Phía Agent dùng framework agent: **Python + LangGraph** (một thread mỗi task, checkpointer là nguồn sự thật, một hàng đợi + một worker mỗi task, không dùng `interrupt()`) + chat model của LangChain cho LLM; FastAPI cho Console API; Console là trang tĩnh do FastAPI phục vụ. Quyết định vẫn là code trong các node, LLM không tự gọi tool.
 - **[Chốt]** Agent có PostgreSQL riêng (container `agent-db`, tách khỏi database nền tảng); checkpoint LangGraph (`AsyncPostgresSaver`) cũng nằm ở đây.
-- Gemini hay OpenAI, prompt cụ thể **[Builder]**, giữ sau một LLM Gateway.
+- **[Chốt]** OpenAI: **`gpt-5.4-mini`** cho mọi việc của LLM (hiểu yêu cầu, trích thông số từ lời người bán, viết câu hỏi), **`gpt-transcribe`** để nghe người bán (từng câu sau khi cắt theo khoảng lặng). Tên model đọc từ env (`LLM_MODEL`, `STT_MODEL`) để đổi được mà không sửa code. Prompt cụ thể **[Builder]**.
 - Cách bọc logic hub thành endpoint nội bộ cho AgentApi **[Builder]**.
 - Chi tiết UI Console **[Builder]** (theo tông Momo của live-simulator).
 

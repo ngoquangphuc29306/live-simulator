@@ -6,7 +6,7 @@
 
 **Architecture:** Một service Python (FastAPI) chứa Console API, Console (trang tĩnh) và Agent Runtime. Mỗi task có **một hàng đợi và một `TaskWorker`**; mọi thứ (event SSE, lời người bán, timer, nút bấm của người dùng) vào hàng đợi, worker lấy từng mục và gọi một `StateGraph` LangGraph (`thread_id = task_id`: perceive → evaluate → decide → act). **Checkpoint là nguồn sự thật duy nhất** của task. Không dùng `interrupt()`: chờ người dùng là một trạng thái, câu trả lời đến như event. Bên trong node, quyết định là code thuần; LLM (chat model LangChain, `with_structured_output`) chỉ trích điều kiện và trích thông số từ lời người bán. Câu hỏi gửi người bán do LLM viết, code kiểm trước khi gửi, sai thì dùng câu dự phòng theo mẫu. Agent chỉ nói chuyện với nền tảng qua `/agent-api/v1`.
 
-**Tech Stack:** Python 3.12, **LangGraph** (`langgraph`, `langgraph-checkpoint-postgres` — `AsyncPostgresSaver`), **LangChain** chat models (`langchain-google-genai` / `langchain-openai`, chọn bằng env), LangSmith tracing tuỳ chọn (`LANGSMITH_API_KEY`), FastAPI, uvicorn, httpx (+ `httpx-sse`), SQLAlchemy 2 + **PostgreSQL** riêng của Agent (`asyncpg`; checkpointer dùng `psycopg`), pydantic v2, pytest + pytest-asyncio + respx; Console: Next.js 15 + Tailwind 4 (tông Momo `#a50064`).
+**Tech Stack:** Python 3.12, **LangGraph** (`langgraph`, `langgraph-checkpoint-postgres` — `AsyncPostgresSaver`), **LangChain** chat model `langchain-openai` (`ChatOpenAI`, model `gpt-5.4-mini`), SDK `openai` cho nghe (`gpt-transcribe`), LangSmith tracing tuỳ chọn (`LANGSMITH_API_KEY`), FastAPI, uvicorn, httpx (+ `httpx-sse`), SQLAlchemy 2 + **PostgreSQL** riêng của Agent (`asyncpg`; checkpointer dùng `psycopg`), pydantic v2, pytest + pytest-asyncio + respx; Console: Next.js 15 + Tailwind 4 (tông Momo `#a50064`).
 
 **Spec:** `docs/superpowers/specs/2026-11-26-livedeal-agent-architecture-design.md` (mục 8–10).
 **Phụ thuộc:** Kế hoạch A (`docs/superpowers/plans/2026-11-26-platform-agent-api.md`). Hợp đồng: `docs/contract/agent-api-examples.json` (Task A-C), theo spec mục 6.4–6.5. Trước khi Agent API thật xong, test dùng `respx` và một `FakePlatform` trong `tests/fakes.py`.
@@ -15,7 +15,7 @@
 
 - Thư mục `livedeal-agent/` ở gốc repo `live-simulator`: `livedeal-agent/agent` (Python, kể cả Console dạng trang tĩnh trong `livedeal/static/`).
 - Không đọc DB nền tảng, không gọi API nào ngoài `/agent-api/v1`.
-- Env: `PLATFORM_BASE_URL`, `AGENT_CLIENT_ID`, `AGENT_CLIENT_SECRET`, `AGENT_PUBLIC_URL`, `LLM_PROVIDER` (`gemini`|`openai`), `LLM_API_KEY`, `LLM_MODEL`, `TOKEN_ENC_KEY` (Fernet). Không commit giá trị thật; có `.env.example`.
+- Env: `PLATFORM_BASE_URL`, `AGENT_CLIENT_ID`, `AGENT_CLIENT_SECRET`, `AGENT_PUBLIC_URL`, `OPENAI_API_KEY`, `LLM_MODEL` (mặc định `gpt-5.4-mini`), `STT_MODEL` (mặc định `gpt-transcribe`), `SPEECH_NEEDS_CONFIRM`, `TOKEN_ENC_KEY` (Fernet). Không commit giá trị thật; có `.env.example`.
 - Tiền là `int` VND. So ngân sách `total <= max_total_vnd` (tính cả ship).
 - Giới hạn mặc định task: `max_questions=3`, mỗi thông số của một món hỏi tối đa 2 lần, `question_cooldown_s=30`, `reply_timeout_s=60`, `confirm_timeout_s=300`, `max_llm_calls=40` (đếm trong state). **Một task đang chạy mỗi tài khoản**, 10 toàn hệ thống. Tối đa 5 lần `quote` mỗi lượt.
 - Link, số lượng, giá tối đa, chế độ chốt, quyền lấy từ form; LLM không được đặt các giá trị này.
@@ -174,7 +174,7 @@ livedeal-agent/scenarios/*.yaml
 **Files:** Create `livedeal/llm.py`, `tests/test_llm_parse.py`
 
 **Interfaces (Produces):**
-- `make_chat_model(provider, api_key, model) -> BaseChatModel` trả `ChatGoogleGenerativeAI` hoặc `ChatOpenAI` (temperature 0). `class LlmGateway(chat_model: BaseChatModel)`: `async json(prompt_id:str, system:str, user:str, schema:type[BaseModel]) -> BaseModel|None` dùng `chat_model.with_structured_output(schema).ainvoke([SystemMessage(system), HumanMessage(user)])` (timeout 20 giây, thử lại 1 lần; lỗi mạng/schema → `None`). Ngân sách gọi mỗi ngày toàn hệ thống `LLM_DAILY_CALL_BUDGET` đếm trong bộ nhớ, về 0 lúc 0 giờ (shortcut: một tiến trình Agent; mất đếm khi khởi động lại); hết → `None`. Số lần gọi đếm trong state graph (runtime cộng và kiểm `max_llm_calls`), không đếm trong gateway. Ghi trace `prompt_id, tokens, latency_ms`.
+- `make_chat_model(api_key, model) -> BaseChatModel` trả `ChatOpenAI(model=model, temperature=0)` (mặc định `gpt-5.4-mini`). `class LlmGateway(chat_model: BaseChatModel)`: `async json(prompt_id:str, system:str, user:str, schema:type[BaseModel]) -> BaseModel|None` dùng `chat_model.with_structured_output(schema).ainvoke([SystemMessage(system), HumanMessage(user)])` (timeout 20 giây, thử lại 1 lần; lỗi mạng/schema → `None`). Ngân sách gọi mỗi ngày toàn hệ thống `LLM_DAILY_CALL_BUDGET` đếm trong bộ nhớ, về 0 lúc 0 giờ (shortcut: một tiến trình Agent; mất đếm khi khởi động lại); hết → `None`. Số lần gọi đếm trong state graph (runtime cộng và kiểm `max_llm_calls`), không đếm trong gateway. Ghi trace `prompt_id, tokens, latency_ms`.
 - `CATEGORIES`: danh sách cố định khớp catalog mẫu (A11), ví dụ `noi_chien_khong_dau`, `am_sieu_toc`, `tai_nghe`, `may_xay`; parser phải chọn trong danh sách, không có → clarification.
 - `async parse_request(llm, text:str, max_total_vnd:int) -> RequestDraft`, `RequestDraft(product_query:str, category:str, specs:list[SpecConstraint], soft:list[SpecConstraint], clarifications:list[str])`. Quy tắc trong prompt: "ít nhất/phải/dưới" → hard; "ưu tiên/nếu được" → soft; đơn vị chuẩn hoá (`lít`→`capacity_liter`, `tháng bảo hành`→`warranty_months`). Không trích giá, số lượng, link (lấy từ form).
 - Kiểm sau LLM: key spec chỉ thuộc danh sách `KNOWN_SPEC_KEYS = {"capacity_liter","warranty_months","power_w","color","size","storage_gb","weight_kg"}`; key lạ → chuyển vào `clarifications`. Câu có số tiền khác `max_total_vnd` của form → thêm clarification. Console không cho bắt đầu khi `clarifications` còn phần tử.
@@ -187,19 +187,19 @@ livedeal-agent/scenarios/*.yaml
 
 **Files:** `livedeal-agent/spikes/stt/` (thu âm không commit nếu có giọng người thật chưa đồng ý; chỉ commit kết quả)
 
-**Câu hỏi cần trả lời:** công cụ nào nghe tiếng Việt bán hàng đúng con số nhất với độ trễ ≤ 3 giây sau khi nói xong.
+**Câu hỏi cần trả lời:** `gpt-transcribe` (đã chốt) nghe tiếng Việt bán hàng đúng con số bao nhiêu phần trăm, độ trễ có ≤ 3 giây sau khi nói xong không. Kết quả quyết định `SPEECH_NEEDS_CONFIRM` (dưới 95% → bật).
 
 - [ ] **Step 1:** Thu 20 câu bán hàng (2 giọng, có nhạc nền nhẹ) có số: "năm phẩy năm lít", "bảo hành mười hai tháng", "một triệu ba trăm chín", "hai nghìn oát", "size bốn mươi hai". Ghi đáp án chữ và con số vào `answers.json`.
-- [ ] **Step 2:** Chạy 2–3 công cụ: một dịch vụ cloud có streaming (ví dụ OpenAI hoặc Google, theo key nhóm có) và `faster-whisper` chạy máy. Đo: tỉ lệ đúng con số, tỉ lệ lỗi từ, độ trễ từ cuối câu đến có chữ.
-- [ ] **Step 3:** Ghi `livedeal-agent/spikes/stt/RESULT.md`: bảng kết quả, công cụ chọn, chi phí ước tính mỗi phút. Cập nhật spec mục 3.2.
-- [ ] **Step 4:** Commit `spike(agent): vietnamese speech-to-text comparison`.
+- [ ] **Step 2:** Gửi từng câu cho `gpt-transcribe` (API transcription của OpenAI, `language="vi"`). Đo: tỉ lệ đúng con số, tỉ lệ lỗi từ, độ trễ từ cuối câu đến có chữ. Đồng thời thử `with_structured_output` của `gpt-5.4-mini` trên 5 bản chép lời (trích thông số) để biết structured output chạy đúng.
+- [ ] **Step 3:** Ghi `livedeal-agent/spikes/stt/RESULT.md`: bảng kết quả, giá trị `SPEECH_NEEDS_CONFIRM`, chi phí ước tính mỗi phút. Cập nhật spec mục 3.2.
+- [ ] **Step 4:** Commit `spike(agent): gpt-transcribe accuracy on vietnamese sales speech`.
 
 ### Task B5: Listener + Perception (nghe người bán, trích thông số)
 
 **Files:** Create `livedeal/stt.py`, `livedeal/listener.py`, `livedeal/perception.py`, `tests/test_perception.py`, `tests/test_listener.py`; Modify `livedeal/constraints.py` (`TRUSTED_SOURCES = {"cart", "seller_speech"}`), `livedeal/models.py`
 
 **Interfaces (Produces):**
-- `class SpeechToText(Protocol)`: `async transcribe(pcm: bytes, sample_rate: int) -> str`. Bản cài đặt theo kết quả B-S; `FakeSpeechToText` cho test.
+- `class SpeechToText(Protocol)`: `async transcribe(pcm: bytes, sample_rate: int) -> str`. Bản cài đặt `OpenAiSpeechToText` gọi `gpt-transcribe` (`STT_MODEL`, `language="vi"`, gửi câu dạng WAV); `FakeSpeechToText` cho test.
 - `class Listener(client, stt, on_speech)`: `async run(live_id)` — dừng ngay khi task dừng hoặc gặp 401 (`GRANT_REVOKED`/`GRANT_EXPIRED`); mỗi lần nối lại lấy `media-token` mới; lấy `media-token`, vào phòng LiveKit (SDK `livekit` Python), chỉ subscribe track âm thanh của `hostIdentity`; cắt câu bằng VAD (khoảng lặng ≥ 600 ms, câu dài tối đa 15 giây); mỗi câu gọi `stt.transcribe` rồi `on_speech(SellerSpeech)`. Mất kết nối → lấy token mới và vào lại (không dùng lại token cũ). Nghe quá `max_listen_minutes` → dừng nghe, báo người dùng, task vẫn theo dõi giá. Câu rỗng hoặc STT lỗi → bỏ, ghi trace.
 - `SellerSpeech(speech_id, text, started_at, ended_at)` trong `models.py`. Runtime gắn `pinned_at_time` từ `WorldModel.pinned_history` và đưa vào graph như một `Event` loại `SELLER_SPEECH`.
 - `apply_snapshot(world, snap: Snapshot)` thay toàn bộ world model. `apply_event(world: WorldModel, ev: Event) -> list[str]` — cập nhật giỏ/ghim/voucher/trạng thái live vào `WorldModel` (`cart:dict[str,CartItem]`, `pinned:str|None`, `pinned_history:list[(received_at: datetime, live_product_id)]` (giờ Agent nhận event, không dùng `occurredAt`), `live_vouchers:dict`, `live_status`); bỏ event có `entity_version` ≤ bản đã biết.
