@@ -12,4 +12,4 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = ""
     token_enc_key: str = ""
-    database_url: str = "sqlite+aiosqlite:///livedeal.db"
+    database_url: str = "postgresql+asyncpg://livedeal:change-me@127.0.0.1:5433/livedeal"

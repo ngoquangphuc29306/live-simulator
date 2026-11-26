@@ -1,0 +1,22 @@
+# The Agent's own infrastructure. It never shares a database with the platform.
+#   docker compose up -d
+services:
+  agent-db:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_DB=livedeal
+      - POSTGRES_USER=livedeal
+      - POSTGRES_PASSWORD=${AGENT_DB_PASSWORD:?set AGENT_DB_PASSWORD in livedeal-agent/.env}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - agent_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U livedeal -d livedeal"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  agent_db_data:

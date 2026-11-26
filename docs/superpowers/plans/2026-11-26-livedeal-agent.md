@@ -6,7 +6,7 @@
 
 **Architecture:** Một service Python (FastAPI) chứa Console API và Agent Runtime. Mỗi task là một **thread LangGraph** (`thread_id = task_id`): mỗi event từ SSE được đưa vào một `StateGraph` (perceive → evaluate → decide → act), checkpointer lưu state sau mỗi lượt, và các điểm cần người dùng (xác nhận đơn, xin quyền) dùng `interrupt()` + `Command(resume=…)`. Bên trong node, quyết định vẫn là code thuần (constraint, pricing, policy, gateway); LLM (chat model của LangChain, `with_structured_output`) chỉ trích điều kiện, trích fact, soạn câu hỏi — **không dùng agent kiểu ReAct tự gọi tool**. Console là app Next.js riêng gọi Console API. Agent chỉ nói chuyện với nền tảng qua `/agent-api/v1`.
 
-**Tech Stack:** Python 3.12, **LangGraph** (`langgraph`, `langgraph-checkpoint-sqlite` — `AsyncSqliteSaver`), **LangChain** chat models (`langchain-google-genai` / `langchain-openai`, chọn bằng env), LangSmith tracing tuỳ chọn (`LANGSMITH_API_KEY`), FastAPI, uvicorn, httpx (+ `httpx-sse`), SQLAlchemy 2 + SQLite (`aiosqlite`), pydantic v2, pytest + pytest-asyncio + respx; Console: Next.js 15 + Tailwind 4 (tông Momo `#a50064`).
+**Tech Stack:** Python 3.12, **LangGraph** (`langgraph`, `langgraph-checkpoint-postgres` — `AsyncPostgresSaver`), **LangChain** chat models (`langchain-google-genai` / `langchain-openai`, chọn bằng env), LangSmith tracing tuỳ chọn (`LANGSMITH_API_KEY`), FastAPI, uvicorn, httpx (+ `httpx-sse`), SQLAlchemy 2 + **PostgreSQL** riêng của Agent (`asyncpg`; checkpointer dùng `psycopg`), pydantic v2, pytest + pytest-asyncio + respx; Console: Next.js 15 + Tailwind 4 (tông Momo `#a50064`).
 
 **Spec:** `docs/superpowers/specs/2026-11-26-livedeal-agent-architecture-design.md` (mục 8–10).
 **Phụ thuộc:** Kế hoạch A (`docs/superpowers/plans/2026-11-26-platform-agent-api.md`). Hợp đồng: spec mục 6.4 (endpoint) và 6.5 (envelope event). Trước khi Agent API thật xong, test dùng `respx` và một `FakePlatform` trong `tests/fakes.py`.
@@ -21,7 +21,7 @@
 - Link, số lượng, giá tối đa, chế độ chốt, quyền lấy từ form; LLM không được đặt các giá trị này.
 - Chỉ hai nguồn được làm điều kiện cứng `verified`: thuộc tính có cấu trúc trong giỏ live (`attributes`), và tin `senderType=Shop` có câu trích nguyên văn. Mô tả tự do và transcript chỉ `observed`. Giá chỉ từ `cart`/`quote`.
 - LLM không gọi tool (không `create_react_agent`, không `bind_tools`). Mọi output LLM qua `with_structured_output(<pydantic schema>)`; sai schema → bỏ, ghi trace.
-- LangGraph: `thread_id = task_id`; checkpointer `AsyncSqliteSaver` dùng cùng file SQLite với `db.py`; human-in-the-loop chỉ bằng `interrupt()` / `Command(resume=…)`. Tracing LangSmith bật khi có `LANGSMITH_API_KEY`, mặc định tắt.
+- LangGraph: `thread_id = task_id`; checkpointer `AsyncPostgresSaver` dùng cùng database PostgreSQL với `db.py` (container `agent-db` trong `livedeal-agent/docker-compose.yml`, cổng 5433, không dùng chung database với nền tảng); human-in-the-loop chỉ bằng `interrupt()` / `Command(resume=…)`. Tracing LangSmith bật khi có `LANGSMITH_API_KEY`, mặc định tắt.
 - Câu gửi shop không chứa số tiền, số điện thoại, địa chỉ.
 
 ## Review Focus
