@@ -1,4 +1,5 @@
-﻿using LivestreamService.Application.Commands;
+﻿using Shared.Common;
+using LivestreamService.Application.Commands;
 using LivestreamService.Application.DTOs;
 using LivestreamService.Application.Interfaces;
 using LivestreamService.Domain.Entities;
@@ -108,6 +109,11 @@ namespace LivestreamService.Application.Handlers
 
                 // Set a default value for PlaybackUrl which is required by the database
                 livestream.SetPlaybackUrl($"https://stream.placeholder.com/{livekitRoomId}");
+
+                if (DemoMode.IsOn)
+                {
+                    livestream.ApproveContent(request.SellerId, "demo"); // no moderator on the demo deploy
+                }
 
                 // Save livestream
                 await _livestreamRepository.InsertAsync(livestream);

@@ -68,7 +68,12 @@ function RegisterForm() {
       // setTimeout(() => {
       //   toast.success("Vui lòng đăng nhập lại");
       // }, 2000);
-      router.push(`/authentication/verify/${responseData.data.id}`);
+      // demo mode verifies on sign-up, so there is no OTP to enter
+      router.push(
+        responseData.data.isVerified
+          ? "/authentication/login"
+          : `/authentication/verify/${responseData.data.id}`
+      );
     } catch (error: unknown) {
       const err = error as AxiosError<{ message: string }>;
       const message = err?.response?.data?.message || "Có lỗi đang xảy ra!";

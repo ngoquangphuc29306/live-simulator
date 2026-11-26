@@ -1,4 +1,5 @@
-﻿using MediatR;
+﻿using Shared.Common;
+using MediatR;
 using ShopService.Application.Commands;
 using ShopService.Application.DTOs;
 using ShopService.Domain.Entities;
@@ -57,6 +58,11 @@ namespace ShopService.Application.Handlers
             if (!string.IsNullOrEmpty(request.CreatedBy))
             {
                 shop.SetCreator(request.CreatedBy);
+            }
+
+            if (DemoMode.IsOn)
+            {
+                shop.Approve("demo"); // no admin to approve it on the demo deploy
             }
 
             var addressDto = new DTOs.Address.CreateAddressDto()

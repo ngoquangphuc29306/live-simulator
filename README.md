@@ -31,6 +31,8 @@ npm run dev
 
 ## Chạy backend (chưa kiểm chứng)
 
+Đặt `DEMO_MODE=true` trong `.env` cho bản giám khảo tự test: tài khoản được xác thực ngay khi đăng ký, shop và nội dung live được duyệt tự động. Bỏ trống để giữ quy trình gốc.
+
 ```powershell
 cd live-simulator-be/StreamCartMicroservices/StreamCartMicroservices
 docker compose up --build

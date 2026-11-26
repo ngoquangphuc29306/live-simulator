@@ -1,4 +1,5 @@
-﻿using AccountService.Application.Commands;
+﻿using Shared.Common;
+using AccountService.Application.Commands;
 using AccountService.Application.DTOs;
 using AccountService.Domain.Entities;
 using AccountService.Infrastructure.Interfaces;
@@ -60,16 +61,20 @@ namespace AccountService.Application.Handlers
             }
 
             // Tài khoản chưa được xác minh cho đến khi OTP được xác nhận
-            account.SetUnverified();
+            if (DemoMode.IsOn) account.SetVerified();
+            else account.SetUnverified();
 
             await _accountRepository.InsertAsync(account);
 
             // Tạo và gửi OTP sau khi tài khoản đã được tạo
-            await _mediator.Send(new GenerateOTPCommand
+            if (!DemoMode.IsOn) // the demo deploy has no email service
             {
-                AccountId = account.Id,
-                Email = account.Email
-            });
+                await _mediator.Send(new GenerateOTPCommand
+                {
+                    AccountId = account.Id,
+                    Email = account.Email
+                });
+            }
 
             var accountDto = new AccountDto
             {
