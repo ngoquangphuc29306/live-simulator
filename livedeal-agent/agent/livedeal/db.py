@@ -26,12 +26,12 @@ class Grant(Base):
 
 
 class Task(Base):
+    """Summary for the Console list only; the task's truth (and its SSE cursor) is the LangGraph checkpoint."""
     __tablename__ = "tasks"
     task_id: Mapped[str] = mapped_column(String, primary_key=True)
     grant_id: Mapped[str] = mapped_column(String, index=True)
     task: Mapped[dict] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String)
-    sse_cursor: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
