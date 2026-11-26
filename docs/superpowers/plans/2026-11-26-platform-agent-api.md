@@ -26,7 +26,8 @@
 - Chat không phân biệt vai người gửi. Chỉ comment của Agent có cờ Agent và huy hiệu 🤖.
 - Sửa nghiệp vụ (giá, tồn, voucher, huỷ) áp cho **mọi người mua**, không chỉ Agent.
 - **Endpoint nội bộ** nằm dưới `/internal/...` của service và đòi claim `agent=true`; Gateway không route tiền tố này. Không đặt endpoint nội bộ dưới `/api/...`.
-- **Mã thao tác đặt đơn** `operationId` (Agent gửi `order:{taskId}`) đi suốt AgentApi → OrderService; khoá duy nhất ở bảng đơn.
+- **Mã thao tác đặt đơn** `operationId` (Agent gửi `order:{taskId}:{attempt}`) đi suốt AgentApi → OrderService; khoá duy nhất ở bảng đơn.
+- Hợp đồng hiện hành: `docs/contract/agent-api-examples.json` **v1.1.0**. Response thật phải khớp mục `schemas` của file này.
 - Bốn test đơn hàng bắt buộc (spec mục 16): gửi lại cùng `operationId` → một đơn; tổng khác `expectedTotal` → từ chối; vượt giới hạn grant → 403; hai người mua chiếc cuối → một đơn.
 - Hợp đồng: `docs/contract/agent-api-examples.json` (Task A-C). Đổi hợp đồng = sửa file đó trước.
 
@@ -136,14 +137,14 @@ Nếu không dùng được Appwrite: lưu ảnh vào thư mục volume của Ac
 - Test: `LivestreamService.Tests/LivestreamProductVersionTests.cs`
 
 **Interfaces:**
-- Produces: `int Version` trên `LivestreamProduct`, tăng 1 khi đổi `Price` hoặc `Stock`. **Không** tăng khi ghim.
+- Produces: `int Version` trên `LivestreamProduct`, tăng 1 khi đổi **bất kỳ** trường nào (`Price`, `Stock`, `IsPin`, thuộc tính).
 - Produces bảng `StockReservations { OperationId, LivestreamProductId, Quantity, ReleasedAt? }` khoá chính `(OperationId, LivestreamProductId)`.
 - Produces (nội bộ, claim `agent=true` hoặc gọi từ OrderService):
   - `POST /internal/livestream-products/{id}/reserve` body `{ operationId, quantity, expectedVersion }`: nếu đã có reservation của `operationId` → 200 như lần trước. Ngược lại trong một giao dịch: `UPDATE "LivestreamProducts" SET "Stock" = "Stock" - @q, "Version" = "Version" + 1 WHERE "Id" = @id AND "Stock" >= @q AND "Version" = @v`; 0 dòng → 409 `OUT_OF_STOCK` hoặc `PRICE_CHANGED` (đọc lại để biết lý do); có dòng → ghi reservation.
   - `POST /internal/livestream-products/release` body `{ operationId }`: nhả mọi reservation chưa nhả của mã đó (`UPDATE … SET ReleasedAt = now() WHERE OperationId = @op AND ReleasedAt IS NULL RETURNING …`, cộng tồn đúng các dòng vừa đổi). Gọi lần hai → không cộng thêm.
   - Sau khi đổi tồn, phát `LivestreamProductStockUpdated` như luồng cũ.
 
-- [ ] **Step 1: Test** `UpdatePrice_IncrementsVersion`, `UpdateStock_IncrementsVersion`, `SetPin_DoesNotChangeVersion`.
+- [ ] **Step 1: Test** `UpdatePrice_IncrementsVersion`, `UpdateStock_IncrementsVersion`, `SetPin_IncrementsVersion`.
 - [ ] **Step 2:** FAIL → **Step 3:** cài đặt → **Step 4:** PASS.
 - [ ] **Step 5:** Nghiệm thu bằng script `BE/scripts/race-reserve.ps1`: 2 reserve song song `quantity=1` vào `Stock=1` (hai mã khác nhau) → một 200, một 409, `Stock=0`; reserve lặp cùng mã → 200, tồn không trừ thêm; release hai lần → tồn chỉ cộng một lần; reserve với `expectedVersion` cũ → 409 `PRICE_CHANGED`.
 - [ ] **Step 6:** Commit `feat(livestream): product version and stock reservations by operation id`.
@@ -185,8 +186,10 @@ Nếu không dùng được Appwrite: lưu ảnh vào thư mục volume của Ac
   - Giá và tồn từ LivestreamService, phí ship từ `Shop.SimulatedShippingFee`. Voucher kiểm: đúng shop, còn hạn, còn lượt, đủ đơn tối thiểu, `LivestreamId` khớp nếu có, `TargetAccountId` khớp nếu có. Voucher công khai dùng được không cần lưu ví. Giảm theo % làm tròn **xuống** đồng, không quá `MaxValue`. `Total = max(0, Subtotal − Discount) + ShippingFee`. `ExpiresAt` = sớm hơn giữa now+5 phút và hạn voucher.
   - Voucher không hợp lệ → `Reasons` có `VOUCHER_INVALID:<lý do>`, `VoucherApplied = null`.
 - Produces: `POST /api/orders/livestream/{livestreamId}/quote` (Customer) body `{ items: [{ livestreamProductId, quantity }], voucherCode? }` → `LiveQuoteResult`.
+- Produces (nội bộ, claim `agent=true`): `GET /internal/orders/by-operation/{operationId}` → đơn (đã thành công) hoặc 404.
 - Produces (nội bộ, claim `agent=true`): `POST /internal/orders/livestream/{livestreamId}/checkout` body `{ operationId, accountId, items[], voucherCode?, paymentMethod, expectedTotal }` → `{ orderId, status, total }`. Địa chỉ = địa chỉ mặc định của `accountId` (không có → 409 `NO_DEFAULT_ADDRESS`). Các bước:
-  1. Đơn có `OperationId` này đã tồn tại và đã xong → trả nó. Đang dở (`Pending`) → làm tiếp từ bước 3.
+  0. Live không ở trạng thái `live` → 409 `LIVE_ENDED`, không tạo gì.
+  1. Đơn có `OperationId` này đã tồn tại và **thành công** → trả nó. Đang dở (`Pending`) → làm tiếp từ bước 3. Đã `Failed` → trả lại đúng lỗi lần trước (Agent sẽ dùng `attempt` mới).
   2. Tạo đơn `Pending` có `OperationId` (thêm giá trị `Failed` vào enum `OrderStatus` cho đơn nháp thất bại; Agent không bao giờ thấy trạng thái này) (chỉ mục duy nhất: hai request cùng mã thì một cái lỗi trùng → đọc lại đơn và đi tiếp như bước 1).
   3. `QuoteAsync`; voucher được yêu cầu mà không hợp lệ → đơn `Failed`, 400 `VOUCHER_INVALID`; `Total != expectedTotal` → đơn `Failed`, 409 `PRICE_CHANGED` kèm quote mới.
   4. Reserve từng dòng (Task A3) với `operationId` và `Version` trong quote; lỗi → release theo mã, đơn `Failed`, 409 `OUT_OF_STOCK`/`PRICE_CHANGED`.
@@ -209,7 +212,7 @@ Nếu không dùng được Appwrite: lưu ảnh vào thư mục volume của Ac
 ```
 
 - [ ] **Step 2:** FAIL → **Step 3:** cài đặt → **Step 4:** PASS.
-- [ ] **Step 5:** `BE/scripts/order-invariants.py` chạy trên stack Docker, in PASS/FAIL cho: (a) gửi cùng `operationId` 3 lần, có 2 lần song song → đúng một đơn; (b) đổi giá rồi checkout với `expectedTotal` cũ → 409, không có đơn; (c) hai checkout song song vào món còn 1 → một đơn, một 409; (d) voucher sai → 400, không có đơn.
+- [ ] **Step 5:** `BE/scripts/order-invariants.py` chạy trên stack Docker, in PASS/FAIL cho: (a) gửi cùng `operationId` 3 lần, có 2 lần song song → đúng một đơn; (b) đổi giá rồi checkout với `expectedTotal` cũ → 409, không có đơn; (c) hai checkout song song vào món còn 1 → một đơn, một 409; (d) voucher sai → 400, không có đơn; (e) live đã kết thúc → 409 `LIVE_ENDED`.
 - [ ] **Step 6:** Commit `feat(order): server-side quote and checkout by operation id`.
 
 ### Task A6: Quyền huỷ đơn và trả tài nguyên (BE5, BE12)
@@ -239,7 +242,7 @@ Nếu không dùng được Appwrite: lưu ảnh vào thư mục volume của Ac
   - `POST /agent-api/v1/connect/authorize` (JWT người dùng nền tảng, role Customer) body `{ appId, scopes[], limits{ maxOrderTotalVnd, maxOrdersPerDay, allowedPaymentMethods[], maxCommentsPerLivePerMinute }, state }` → `{ redirectUrl }` = `agent_apps.redirect_uri + "?code=...&state=..."`. Không Customer → 403.
   - `POST /agent-api/v1/grants/exchange` header `X-Agent-Client` + body `{ code, clientSecret }` → `{ grantToken, accountId, scopes, limits, expiresAt }`; mã đã dùng/hết hạn/khác app → 400 `INVALID_CODE`. Đổi mã bằng một câu `UPDATE connect_codes SET used_at = now() WHERE code_hash = @h AND app_id = @app AND used_at IS NULL AND expires_at > now()`; 0 dòng → 400.
   - `GET /agent-api/v1/me` → `{ accountId, displayName, scopes, limits, ordersToday }`.
-  - `GET /agent-api/v1/connect/grants` (JWT người dùng) → grant của tôi; `DELETE /agent-api/v1/connect/grants/{id}` → thu hồi (`revoked_at = now`).
+  - `GET /agent-api/v1/connect/grants` (JWT người dùng) → grant của tôi; `DELETE /agent-api/v1/connect/grants/{id}` → thu hồi: `revoked_at = now`, gửi `GRANT_REVOKED` cho kết nối SSE của grant (Task A9), gọi `/internal/livestreams/kick-agent` của LivestreamService với `identity = agent-{grantId}` để `RemoveParticipant` khỏi mọi phòng đang mở.
 - Produces middleware `GrantAuth`: đọc `X-Agent-Client` + `Bearer`, gắn `GrantContext { GrantId, AccountId, Scopes, Limits }` vào `HttpContext.Items`; attribute `[RequireScope("live.read")]`. Lỗi: 401 `GRANT_INVALID` / `GRANT_REVOKED` / `GRANT_EXPIRED`, 403 `SCOPE_MISSING`.
 - Produces: `string InternalJwt.ForAccount(Guid accountId)` — JWT 5 phút, claim `id`, `ClaimTypes.Role=Customer`, **`agent=true`**, ký bằng `JwtSettings` chung. Policy dùng chung `[Authorize(Policy = "Internal")]` = có claim `agent=true`, đặt trong `Shared.Common`.
 - Seed `agent_apps` từ env: `AGENT_APP_ID`, `AGENT_APP_SECRET_HASH`, `AGENT_APP_REDIRECT_URI`.
@@ -259,7 +262,8 @@ Nếu không dùng được Appwrite: lưu ảnh vào thư mục volume của Ac
 
 **Interfaces:** đúng các dòng `/links/resolve`, `GET /lives/{liveId}`, `/cart`, `/products/{liveProductId}`, `POST /comments`, `GET /lives/{liveId}/vouchers` của spec mục 6.4. Bổ sung:
 - `/links/resolve` body `{ url }`; nhận `…/live/{guid}`, `…/store/{guid}` hoặc guid trần → `{ type: "live"|"shop", liveId?, shopId, status? }`; khác → 400 `UNSUPPORTED_LINK`.
-- `/cart` trả `{ cursor, items[] }`: `items` có `category` và `attributes` = thuộc tính có cấu trúc của sản phẩm/biến thể từ ProductService (key/value), `version` từ Task A3; `cursor` = seq hiện tại của luồng event của live (Task A9; trước khi có A9 trả `0`).
+- `/cart` trả `{ items[] }`: `items` có `category` và `attributes` = thuộc tính có cấu trúc của sản phẩm/biến thể từ ProductService (key/value), `version` từ Task A3. Response comment có `commentId`, `sentAt`, `displayName`.
+- Test `ContractShape_MatchesExamples` (AgentApiService.Tests): gọi từng endpoint của task này trên stack thật, so tên trường và kiểu với `schemas` trong `docs/contract/agent-api-examples.json` (không so giá trị).
 - `POST /comments`: cắt 300 ký tự; rate limit `maxCommentsPerLivePerMinute` theo `(accountId, liveId)` trong bộ nhớ → 429 `RATE_LIMITED`; tên hiển thị `"🤖 {displayName} (Agent)"`.
 
 - [ ] **Step 1: Test** `Resolve_LiveUrl`, `Resolve_StoreUrl`, `Resolve_Garbage_Is400`, `Comment_Truncatedto300`, `Comment_ThirdInAMinute_Is429` (với giới hạn 2).
@@ -267,21 +271,22 @@ Nếu không dùng được Appwrite: lưu ảnh vào thư mục volume của Ac
 - [ ] **Step 5:** Nghiệm thu: gọi `POST /comments` bằng grant thật → tab người xem thấy tin có huy hiệu 🤖.
 - [ ] **Step 6:** Commit `feat(agent-api): read live, resolve links, agent comments`.
 
-### Task A9: Agent API — luồng event bằng poll (spec 6.5)
+### Task A9: Agent API — snapshot và luồng event bằng poll (spec 6.5)
 
 **Files:**
-- Create: `AgentApiService.Infrastructure/Events/LivePoller.cs`, `LiveEventLog.cs`; `AgentApiService.Api/Controllers/EventsController.cs`
+- Create: `AgentApiService.Infrastructure/Events/LivePoller.cs`, `LiveEventLog.cs`, `GrantChannels.cs`; `AgentApiService.Api/Controllers/{EventsController, SnapshotController}.cs`
 
 **Interfaces:**
-- `LiveEventLog`: theo từng live, trong bộ nhớ: `seq` tăng dần, 500 event gần nhất, `Append(type, payload, entityVersion) -> Event`, `Since(cursor) -> list | Expired`.
-- `LivePoller` (`BackgroundService`): mỗi 1,5 giây, với mỗi live đang có ít nhất một SSE mở: đọc trạng thái live, giỏ live, voucher của live, trạng thái các đơn trong `grant_orders` của grant đang nghe; so với lần trước; mỗi khác biệt → `Append`. Món đổi giá/tồn/ghim → một event `LIVE_PRODUCT_CHANGED` mang toàn bộ item mới và `changed: [...]`. Lần poll đầu của một live chỉ ghi nhớ, không phát.
-- `GET /agent-api/v1/lives/{liveId}/events?cursor={seq}` (`text/event-stream`), envelope đúng spec 6.5, `eventId = "{liveId}:{seq}"`. `cursor` có trong log → phát lại các event sau nó rồi phát trực tiếp; `cursor` không còn trong log (hoặc AgentApi mới khởi động) → HTTP 410 `CURSOR_EXPIRED`. `: ping` mỗi 15 giây. Kiểm grant mỗi 10 giây; thu hồi → `GRANT_REVOKED` rồi đóng.
-- `GET /lives/{liveId}/cart` (Task A8) trả `cursor` = seq hiện tại của log.
+- `LiveEventLog`: theo từng live, trong bộ nhớ: `Epoch` (chuỗi ngẫu nhiên 6 ký tự sinh lúc khởi động), `seq` tăng dần, 500 event gần nhất; `Append(type, payload, entityVersion) -> Event` với `eventId = "{liveId}:{epoch}:{seq}"`, `cursor = "{epoch}:{seq}"`; `Since(cursor) -> list | Expired` (khác epoch hoặc quá cũ → Expired). Chỉ chứa event của live: `LIVE_*`.
+- `LivePoller` (`BackgroundService`): mỗi 1,5 giây, với mỗi live đang có SSE mở, trong khoá của live đó: đọc trạng thái live, giỏ live, voucher của live; so với mốc; mỗi khác biệt → `Append`; mốc = dữ liệu vừa đọc. Món đổi bất kỳ trường nào → một `LIVE_PRODUCT_CHANGED` mang toàn bộ item và `changed: [...]`; ghim chuyển từ A sang B → hai event.
+- `GET /agent-api/v1/lives/{liveId}/snapshot`: trong khoá của live, chạy một lần poll (phát event nếu mốc cũ khác), rồi trả `{ cursor, live, items, vouchers }` đúng dữ liệu vừa dùng làm mốc. Live chưa từng được theo dõi → snapshot tạo mốc đầu tiên.
+- `GrantChannels`: kết nối SSE theo grant. `ORDER_STATUS_CHANGED` (poller so trạng thái các đơn trong `grant_orders` của grant đang nghe) và `GRANT_REVOKED` gửi thẳng vào kênh của đúng grant, `seq = null`, `cursor = null`, `eventId = "grant:{uuid}"`, không ghi vào `LiveEventLog`, không phát lại.
+- `GET /agent-api/v1/lives/{liveId}/events?cursor={epoch:seq}` (`text/event-stream`), envelope đúng contract v1.1.0. `cursor` hợp lệ → phát lại các event sau nó rồi phát trực tiếp; `Expired` → HTTP 410 `CURSOR_EXPIRED`. `: ping` mỗi 15 giây. Kiểm grant mỗi 10 giây; thu hồi → `GRANT_REVOKED` rồi đóng.
 
-- [ ] **Step 1: Test** `Replay_FromCursor_SendsOnlyNewer`, `OldCursor_Is410_CursorExpired`, `PriceAndStockChangeInOnePoll_IsOneEventWithBothFields`, `Revoke_DuringStream_EmitsGrantRevokedAndCloses`.
+- [ ] **Step 1: Test** `Replay_FromCursor_SendsOnlyNewer`, `CursorFromOtherEpoch_Is410`, `Snapshot_IsPollerBaseline_NoChangeLostBeforeFirstPoll`, `PinMovesFromAToB_IsTwoEvents`, `GrantEvent_NotSentToOtherGrant`, `GrantEvent_NotReplayed`, `Revoke_DuringStream_EmitsGrantRevokedAndCloses`, `ContractShape_MatchesExamples` (snapshot + một event mỗi loại).
 - [ ] **Step 2:** FAIL → **Step 3:** cài đặt → **Step 4:** PASS.
-- [ ] **Step 5:** Nghiệm thu: `curl -N` SSE, seller đổi giá, ghim, tung mã (khi có A4), đặt đơn → thấy event trong ≤ 3 giây; khởi động lại AgentApi → SSE cũ nối lại nhận 410.
-- [ ] **Step 6:** Commit `feat(agent-api): live event stream by polling`.
+- [ ] **Step 5:** Nghiệm thu: lấy snapshot, đổi giá ngay sau đó, mở SSE từ cursor → thấy event đổi giá; seller ghim, tung mã (khi có A4), đặt đơn → event trong ≤ 3 giây; khởi động lại AgentApi → SSE cũ nối lại nhận 410, snapshot mới có cursor epoch mới.
+- [ ] **Step 6:** Commit `feat(agent-api): snapshot and live event stream by polling`.
 
 ### Task A9b: Token nghe live cho Agent (BE6b)
 
@@ -290,7 +295,7 @@ Nếu không dùng được Appwrite: lưu ảnh vào thư mục volume của Ac
 - Create: `AgentApiService.Api/Controllers/MediaController.cs`
 
 **Interfaces:**
-- Produces (LivestreamService, nội bộ): `GET /internal/livestreams/{id}/listen-token?identity=agent-{grantId}` → `{ url, token, hostIdentity }`. Token: `canSubscribe=true`, `canPublish=false`, `canPublishData=false`, `hidden=true`, hết hạn 2 giờ. `hostIdentity` = danh tính LiveKit của `LivestreamHostId`. Live chưa bắt đầu → 409 `LIVE_NOT_STARTED`.
+- Produces (LivestreamService, nội bộ): `GET /internal/livestreams/{id}/listen-token?identity=agent-{grantId}` → `{ url, token, identity, hostIdentity, expiresAt }`; `POST /internal/livestreams/kick-agent` body `{ identity }` → `RemoveParticipant` ở mọi phòng LiveKit đang có identity đó (dùng cho thu hồi, Task A7). Token: `canSubscribe=true`, `canPublish=false`, `canPublishData=false`, `hidden=true`, hết hạn 2 giờ. `hostIdentity` = danh tính LiveKit của `LivestreamHostId`. Live chưa bắt đầu → 409 `LIVE_NOT_STARTED`.
 - Produces (AgentApi): `GET /agent-api/v1/lives/{liveId}/media-token` (scope `live.read`) gọi endpoint trên với `identity = agent-{grantId}`; `url` là địa chỉ LiveKit công khai (`LIVEKIT_PUBLIC_URL`).
 
 - [ ] **Step 1:** Cài đặt hai endpoint.
@@ -304,14 +309,15 @@ Nếu không dùng được Appwrite: lưu ảnh vào thư mục volume của Ac
 - Modify: LivestreamService thêm endpoint `/internal/...` bọc logic hub `AddToLivestreamCart`, `GetLivestreamCart`, `DeleteLivestreamCartItem`, nếu chưa có
 
 **Interfaces:** đúng các dòng `/me/vouchers`, `/me/vouchers/{id}/claim`, `/me/addresses/default`, `/my-cart`, `/my-cart/items`, `/quote`, `/orders`, `/orders/{id}`, `/orders/{id}/cancel` của spec mục 6.4. Bổ sung:
-- `IdempotencyFilter` chỉ gắn vào comment, giỏ, đặt đơn, huỷ, claim: thiếu header → 400 `IDEMPOTENCY_KEY_REQUIRED`; **chèn** `(grant_id, key, request_hash, status=in_progress)` trước khi xử lý; trùng khoá đang `in_progress` → 409 `IN_PROGRESS`; đã `done` cùng hash → trả `response` đã lưu; khác hash → 422 `IDEMPOTENCY_KEY_REUSED`.
-- `POST /my-cart/items` body `{ liveProductId, quantity }`; món đã có trong giỏ người dùng → 200 không thêm, trả `{ added: false }`.
+- `IdempotencyFilter` chỉ gắn vào comment, giỏ, đặt đơn, huỷ, claim: thiếu header → 400 `IDEMPOTENCY_KEY_REQUIRED`; **chèn** `(grant_id, key, request_hash, status=in_progress, created_at)` trước khi xử lý; trùng khoá đang `in_progress` dưới 60 giây → 409 `IN_PROGRESS`; quá 60 giây → xử lý lại (an toàn vì OrderService chống trùng theo `operationId`); response lỗi 4xx cũng được lưu và trả lại; đã `done` cùng hash → trả `response` đã lưu; khác hash → 422 `IDEMPOTENCY_KEY_REUSED`.
+- `POST /my-cart/items` body `{ liveProductId, quantity }` → `{ added, cartItemId, quantity }`; món đã có trong giỏ người dùng → 200, không thêm, không đổi số lượng, `added: false` kèm số lượng hiện có.
+- `GET /orders/by-operation/{operationId}` → gọi `/internal/orders/by-operation/...` của OrderService; chỉ trả nếu `operationId` thuộc grant này (có trong `grant_orders`, hoặc đơn của `accountId` grant), không thì 404.
 - `POST /quote` gọi `POST /api/orders/livestream/{id}/quote` (Task A5) bằng JWT nội bộ.
 - `PlaceOrderHandler.Handle(GrantContext g, Guid liveId, PlaceOrderRequest r)`, `PlaceOrderRequest { operationId, items[], voucherCode?, paymentMethod, expectedTotal }` (không có `addressId`). Trong một giao dịch có `SELECT … FROM agent_grants WHERE id = @g FOR UPDATE`: scope `order` → `paymentMethod ∈ allowedPaymentMethods` (403 `PAYMENT_NOT_ALLOWED`) → `ordersToday < maxOrdersPerDay` (403 `LIMIT_EXCEEDED`; `operationId` đã có trong `grant_orders` thì bỏ qua kiểm này) → `expectedTotal <= maxOrderTotalVnd` (403 `LIMIT_EXCEEDED`) → gọi checkout nội bộ (Task A5) với `operationId`, `accountId`, `expectedTotal` → ghi `grant_orders (order_id, grant_id, operation_id)` nếu chưa có. Lỗi 409 của checkout trả nguyên cho Agent.
 - `GET /orders/{id}`, `POST /orders/{id}/cancel`: không có `(orderId, grantId)` trong `grant_orders` → 404.
 - `/me/addresses/default`: `{ hasDefault, province, district }`.
 
-- [ ] **Step 1: Test** `Order_SameOperationIdTwice_OneOrder`, `Order_SameIdempotencyKeyInParallel_SecondIs409InProgress`, `Order_OverGrantMax_Is403`, `Order_SixthOfDay_Is403`, `Order_NotCOD_Is403`, `Order_RequestWithAddressId_IsIgnored`, `Cancel_OrderOfAnotherGrant_Is404`.
+- [ ] **Step 1: Test** `Order_SameOperationIdTwice_OneOrder`, `Order_StaleInProgressKey_IsReprocessed`, `ByOperation_OtherGrant_Is404`, `Order_LiveEnded_Is409`, `ContractShape_MatchesExamples`, `Order_SameIdempotencyKeyInParallel_SecondIs409InProgress`, `Order_OverGrantMax_Is403`, `Order_SixthOfDay_Is403`, `Order_NotCOD_Is403`, `Order_RequestWithAddressId_IsIgnored`, `Cancel_OrderOfAnotherGrant_Is404`.
 - [ ] **Step 2:** FAIL → **Step 3:** cài đặt → **Step 4:** PASS.
 - [ ] **Step 5:** Nghiệm thu bằng grant thật: quote → đặt → thấy đơn ở màn hình seller → huỷ → tồn và voucher trả lại; tắt AgentApi ngay sau khi gửi đặt đơn, bật lại, gửi lại cùng `operationId` → vẫn một đơn.
 - [ ] **Step 6:** Commit `feat(agent-api): quote, orders by operation id, cart, vouchers`.

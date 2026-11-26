@@ -64,7 +64,7 @@ Môi trường là **live-simulator** (fork stream-cart: Next.js + .NET microser
 |---|---|
 | Nền tảng chạy được, giám khảo tự đăng ký, mở live | ✅ Đã chạy (task A0, A1) |
 | Agent gọi cổng, kiểm điều kiện | ✅ Đã có code và test (B0–B2) |
-| **Nghe tiếng Việt trực tiếp** | ❌ Chưa thử. **Spike đầu tiên (Task B-S):** thu 10–20 câu bán hàng có số ("năm phẩy năm lít", "bảo hành mười hai tháng", "một triệu ba trăm chín"), so 2–3 công cụ nhận giọng nói về tỉ lệ đúng con số và độ trễ. Kết quả chọn công cụ cho BE5. Nếu tỉ lệ đúng con số thấp: Agent đọc lại con số nghe được trong comment để người bán xác nhận ("Shop nói 5,5 lít đúng không ạ?") |
+| **Nghe tiếng Việt trực tiếp** | ❌ Chưa thử. **Spike đầu tiên (Task B-S):** thu 20 câu bán hàng có số ("năm phẩy năm lít", "bảo hành mười hai tháng", "một triệu ba trăm chín"), so 2–3 công cụ nhận giọng nói về tỉ lệ đúng con số và độ trễ. **Ngưỡng:** tỉ lệ đúng con số ≥ 95% thì dùng thẳng lời nói làm bằng chứng; dưới 95% thì với điều kiện cứng lấy từ lời nói, Agent đọc lại con số trong comment để người bán xác nhận ("Shop nói 5,5 lít đúng không ạ?") trước khi tính là đạt |
 | Agent nghe luồng LiveKit | ❌ Chưa thử. Nền tảng đã cấp token cho người xem (đã kiểm), cần thêm token chỉ-nghe cho Agent (A9b) |
 
 ## 4. Các cách đã cân nhắc
@@ -197,7 +197,7 @@ Không dùng Redis hay RabbitMQ: luồng event (mục 6.5) giữ trong bộ nh�
 | **Agent App** | Bản ghi `AgentApp { id, name, clientSecretHash, isActive }`. LiveDeal là một app. Server Agent giữ `client_id` + `client_secret` trong env. |
 | **Agent Grant** | Người dùng đăng nhập nền tảng, bấm "Kết nối LiveDeal Agent", chọn quyền → nền tảng tạo `AgentGrant { id, appId, accountId, scopes[], limits, expiresAt, revokedAt }` và trả **mã kết nối dùng một lần** (hết hạn sau 5 phút). Agent đổi mã lấy `grant_token`. |
 | **Mỗi request** | Header `X-Agent-Client: <client_id>` + `Authorization: Bearer <grant_token>`. AgentApi kiểm app còn hoạt động, grant chưa thu hồi, chưa hết hạn, có scope cho endpoint. |
-| **Thu hồi** | Người dùng thu hồi trên nền tảng (mục "Ứng dụng đã kết nối") hoặc trên Agent Console. Request sau đó trả 401 `GRANT_REVOKED`, SSE phát `GRANT_REVOKED` rồi đóng. |
+| **Thu hồi** | Người dùng thu hồi trên nền tảng (mục "Ứng dụng đã kết nối") hoặc trên Agent Console. Request sau đó trả 401 `GRANT_REVOKED`; kết nối SSE của grant nhận `GRANT_REVOKED` rồi đóng; nền tảng đẩy `agent-{grantId}` khỏi mọi phòng LiveKit đang mở (`RemoveParticipant`). |
 
 **[Đề xuất] Luồng kết nối** (OAuth rút gọn, đủ cho demo):
 1. Agent Console mở `https://<platform>/connect-agent?app=livedeal&state=<random>`.
@@ -235,7 +235,8 @@ Mọi response bọc `{ success, data, error: { code, message } }` như `ApiResp
 | `GET /me` | — | Account | `accountId`, tên hiển thị, scope, giới hạn còn lại |
 | `POST /links/resolve` | `live.read` | mới | Nhận URL `/live/{liveStreamId}` hoặc `/store/{shopId}` → `{ type, liveId, shopId, status }` |
 | `GET /lives/{liveId}` | `live.read` | `GET /api/livestreams/{id}` | Trạng thái, shop, tiêu đề |
-| `GET /lives/{liveId}/cart` | `live.read` | `GET /api/livestream-products/livestream/{id}` | **Snapshot giỏ của live**: `{ cursor, items: [{ liveProductId, productId, variantId, name, category, attributes, price, originalPrice, stock, isPinned, version }] }`. `cursor` là seq hiện tại của luồng event: Agent mở SSE từ đó, không mất event giữa lúc lấy snapshot và lúc nghe |
+| `GET /lives/{liveId}/snapshot` | `live.read` | mới (AgentApi) | **Trạng thái đầy đủ để bắt đầu theo dõi**: `{ cursor, live, items, vouchers }`. AgentApi chạy một lần poll trong cùng khoá với poller rồi trả dữ liệu vừa đọc; dữ liệu đó cũng là mốc so sánh của poller, nên mở SSE từ `cursor` này không mất thay đổi nào |
+| `GET /lives/{liveId}/cart` | `live.read` | `GET /api/livestream-products/livestream/{id}` | Giỏ của live `{ items }` (không có cursor). Mỗi món: `liveProductId, productId, variantId, name, category, attributes, price, originalPrice, stock, isPinned, version` |
 | `GET /lives/{liveId}/products/{liveProductId}` | `live.read` | `GET /api/livestream-products/{id}/detail` + ProductService | Thông số công khai, mô tả |
 | `GET /lives/{liveId}/media-token` | `live.read` | `/internal/` của LivestreamService | `{ url, token, hostIdentity }`: token LiveKit **chỉ nghe** (không publish, không gửi data), danh tính `agent-{grantId}` ẩn khỏi danh sách người xem; `hostIdentity` để Agent chỉ nghe track âm thanh của người host |
 | `GET /lives/{liveId}/events` (SSE) | `live.read` | mới | Mục 6.5 |
@@ -245,10 +246,11 @@ Mọi response bọc `{ success, data, error: { code, message } }` như `ApiResp
 | `POST /me/vouchers/{voucherId}/claim` | `voucher.claim` | mới (BE3) | Lưu voucher công khai vào ví |
 | `GET /me/addresses/default` | `order` | `AddressController` của AccountService | Chỉ để Console nhắc người dùng thêm địa chỉ: `{ hasDefault, province, district }` |
 | `GET /lives/{liveId}/my-cart` | `cart.write` | logic của hub `GetLivestreamCart` | Giỏ live của người dùng |
-| `POST /lives/{liveId}/my-cart/items` | `cart.write` | logic của hub `AddToLivestreamCart` | Chỉ dùng ở `confirm_first` để người dùng thấy món trong giỏ. `{ liveProductId, quantity }`. Món đã có trong giỏ người dùng thì không thêm |
+| `POST /lives/{liveId}/my-cart/items` | `cart.write` | logic của hub `AddToLivestreamCart` | Chỉ dùng ở `confirm_first` để người dùng thấy món trong giỏ. `{ liveProductId, quantity }` → `{ added, cartItemId, quantity }`. Món đã có trong giỏ người dùng → không thêm, không đổi số lượng, `added=false` kèm số lượng hiện có |
 | `DELETE /lives/{liveId}/my-cart/items/{itemId}` | `cart.write` | logic của hub `DeleteLivestreamCartItem` | |
 | `POST /lives/{liveId}/quote` | `live.read` | `/api/orders/livestream/{id}/quote` (BE7) | `{ items[], voucherCode? }` → `{ subtotal, discount, shippingFee, total, voucherApplied, reasons[], expiresAt }`. **Nguồn sự thật về tiền** |
-| `POST /lives/{liveId}/orders` | `order` | `/internal/` checkout của OrderService (BE7) | `{ operationId, items[], voucherCode?, paymentMethod, expectedTotal }`. Không nhận `addressId`: luôn giao tới địa chỉ mặc định của tài khoản grant (không có → 409 `NO_DEFAULT_ADDRESS`). Khoá dòng grant, kiểm `paymentMethod`, `maxOrdersPerDay`, `expectedTotal ≤ maxOrderTotalVnd`, rồi chuyển `operationId` + `expectedTotal` cho checkout. Checkout tính lại; tổng khác `expectedTotal` → 409 `PRICE_CHANGED` kèm báo giá mới. Cùng `operationId` gửi lại → trả đơn đã tạo. Thành công → ghi `grant_orders` |
+| `POST /lives/{liveId}/orders` | `order` | `/internal/` checkout của OrderService (BE7) | `{ operationId, items[], voucherCode?, paymentMethod, expectedTotal }`, `operationId = "order:{taskId}:{attempt}"`. Không nhận `addressId`: luôn giao tới địa chỉ mặc định của tài khoản grant (không có → 409 `NO_DEFAULT_ADDRESS`). AgentApi khoá dòng grant, kiểm `paymentMethod`, `maxOrdersPerDay`, `expectedTotal ≤ maxOrderTotalVnd`, rồi chuyển `operationId` + `expectedTotal` cho checkout. **OrderService** kiểm live đang phát (không → 409 `LIVE_ENDED`), tính lại tổng, khác `expectedTotal` → 409 `PRICE_CHANGED` kèm báo giá mới. Cùng `operationId` gửi lại → trả đơn đã tạo. Thành công → ghi `grant_orders` |
+| `GET /orders/by-operation/{operationId}` | `order` | `/internal/` của OrderService | Đối soát khi đặt đơn bị timeout hoặc `IN_PROGRESS`: trả đơn của mã đó, hoặc 404 nếu chưa có (an toàn để gửi lại cùng mã) |
 | `GET /orders/{orderId}` | `order` | `GET /api/orders/{id}` | Chỉ khi `(orderId, grantId)` có trong `grant_orders`, không thì 404 |
 | `POST /orders/{orderId}/cancel` | `order` | `POST /api/orders/{id}/cancel` | Chỉ khi có trong `grant_orders` và trạng thái còn huỷ được |
 
@@ -258,18 +260,19 @@ Hàm hub được gọi "theo logic" nghĩa là AgentApi gọi một endpoint RE
 
 ### 6.5 Luồng event (SSE)
 
-`GET /lives/{liveId}/events?cursor=<seq>` giữ kết nối, gửi từng event:
+`GET /lives/{liveId}/events?cursor=<epoch:seq>` giữ kết nối, gửi từng event (mẫu đầy đủ: `docs/contract/agent-api-examples.json`):
 
 ```json
 {
   "schemaVersion": "1",
-  "eventId": "L1:42",
+  "eventId": "<liveId>:e7f3a1:42",
   "seq": 42,
+  "cursor": "e7f3a1:42",
   "liveId": "…",
   "type": "LIVE_PRODUCT_CHANGED",
   "occurredAt": "2026-12-01T10:15:03Z",
-  "entityVersion": 3,
-  "payload": { "item": { "liveProductId": "…", "price": 1390000, "stock": 5, "isPinned": true, "version": 3, "…": "…" }, "changed": ["price"] }
+  "entityVersion": 5,
+  "payload": { "item": { "liveProductId": "…", "price": 1390000, "stock": 5, "isPinned": true, "version": 5, "…": "…" }, "changed": ["price"] }
 }
 ```
 
@@ -277,15 +280,17 @@ Hàm hub được gọi "theo logic" nghĩa là AgentApi gọi một endpoint RE
 |---|---|
 | `LIVE_STARTED`, `LIVE_ENDED` | Trạng thái live đổi |
 | `LIVE_PRODUCT_ADDED`, `LIVE_PRODUCT_REMOVED` | Giỏ live thêm/bớt món |
-| `LIVE_PRODUCT_CHANGED` | Giá, tồn hoặc ghim của một món đổi; mang **toàn bộ** item mới và danh sách trường đổi |
+| `LIVE_PRODUCT_CHANGED` | Giá, tồn, ghim hoặc thuộc tính của một món đổi; mang **toàn bộ** item mới (version đã tăng) và danh sách trường đổi. Ghim chuyển từ món A sang món B → hai event |
 | `LIVE_VOUCHER_STARTED`, `LIVE_VOUCHER_ENDED` | Voucher của live bật/tắt (BE2) |
-| `ORDER_STATUS_CHANGED` | Đơn do grant này tạo đổi trạng thái |
-| `GRANT_REVOKED` | Grant bị thu hồi; SSE đóng sau event này |
+| `ORDER_STATUS_CHANGED` | Đơn do grant này tạo đổi trạng thái — **chỉ gửi cho grant đó** |
+| `GRANT_REVOKED` | Grant bị thu hồi — **chỉ gửi cho grant đó**; SSE đóng sau event này |
 
 **[Chốt] Cách tạo event: poll và so sánh.** Một vòng lặp trong AgentApi, mỗi 1,5 giây cho mỗi live đang có người nghe: đọc giỏ live, voucher của live, trạng thái live, và đơn trong `grant_orders` của các grant đang nghe; so với lần đọc trước; mỗi khác biệt thành một event. Không dùng SignalR relay, Redis Stream hay RabbitMQ consumer. Độ trễ ≤ 1,5 giây, trong mục tiêu 3 giây (mục 3.1).
 
-- `seq` tăng dần theo live, giữ trong bộ nhớ cùng 500 event gần nhất.
-- `cursor` quá cũ, hoặc AgentApi vừa khởi động lại → trả lỗi `CURSOR_EXPIRED` (HTTP 410). Agent lấy snapshot `GET /cart` mới rồi mở lại SSE từ `cursor` của snapshot.
+- **Epoch:** chuỗi ngẫu nhiên sinh mỗi lần AgentApi khởi động. `seq` tăng dần theo live, giữ trong bộ nhớ cùng 500 event gần nhất. `cursor = "{epoch}:{seq}"`, `eventId = "{liveId}:{epoch}:{seq}"`, nên sau khi khởi động lại không có `eventId` nào trùng event cũ.
+- **Event riêng của grant** (`ORDER_STATUS_CHANGED`, `GRANT_REVOKED`) không ghi vào log của live, chỉ gửi trên kết nối SSE của đúng grant, không phát lại; `seq` và `cursor` là `null`, `eventId = "grant:{uuid}"`. Khi nối lại, Agent tra `GET /orders/{id}`; grant bị thu hồi thì request trả 401.
+- `cursor` khác epoch hoặc quá cũ → lỗi `CURSOR_EXPIRED` (HTTP 410). Agent gọi `GET /snapshot` rồi mở lại SSE từ `cursor` của snapshot.
+- Lần đầu một live có người theo dõi, poller lấy mốc từ chính lần gọi snapshot (không có "lần poll đầu chỉ ghi nhớ").
 - Giao nhận **ít nhất một lần**: Agent phải bỏ qua event trùng theo `eventId` và event có `entityVersion` cũ.
 - Gửi `: ping` mỗi 15 giây. Kiểm grant mỗi 10 giây; bị thu hồi → `GRANT_REVOKED` rồi đóng.
 
@@ -293,7 +298,7 @@ Hàm hub được gọi "theo logic" nghĩa là AgentApi gọi một endpoint RE
 
 - Scope, giới hạn grant, rate limit comment.
 - Comment: cắt 300 ký tự, luôn có nhãn Agent; Agent không thể đổi tên hiển thị hay bỏ nhãn.
-- Token nghe: chỉ subscribe, hết hạn cùng grant; thu hồi grant thì Agent bị đẩy khỏi phòng.
+- Token nghe: chỉ subscribe, ẩn, hết hạn 2 giờ (lấy token mới khi nối lại); thu hồi grant thì nền tảng gọi `RemoveParticipant` để đẩy `agent-{grantId}` khỏi phòng.
 - Đặt đơn: checkout tính lại tại thời điểm đặt và so với `expectedTotal`; một `operationId` chỉ tạo một đơn (khoá duy nhất ở OrderService); tối đa `maxOrdersPerDay` (khoá dòng grant); chỉ `allowedPaymentMethods`; luôn giao tới địa chỉ mặc định của tài khoản grant.
 - Endpoint nội bộ chỉ dưới `/internal/` và đòi claim `agent=true`.
 - Huỷ đơn: đúng grant tạo đơn, đúng trạng thái.
@@ -313,7 +318,7 @@ Hàm hub được gọi "theo logic" nghĩa là AgentApi gọi một endpoint RE
 | BE7 | **Quote dùng chung, checkout do server quyết** | OrderService + LivestreamService + ShopService | Một hàm quote duy nhất đọc giá và tồn của `LivestreamProduct`, áp voucher (giảm theo % làm tròn **xuống** đồng), cộng phí ship giả lập; PreviewOrder, quote của AgentApi và checkout cùng dùng (cho mọi người mua). Checkout theo **mã thao tác** (`operationId`, khoá duy nhất): (1) tạo đơn `Pending` có `operationId`; (2) quote lại, khác `expectedTotal` → huỷ đơn nháp, 409 `PRICE_CHANGED`; voucher không hợp lệ → `VOUCHER_INVALID`; (3) giữ tồn từng dòng: `UPDATE … SET stock = stock - @q WHERE id = @id AND stock >= @q AND version = @v`, ghi nhận theo `operationId`; (4) trừ lượt voucher có điều kiện, ghi nhận theo `operationId`; (5) chuyển đơn sang trạng thái chính thức. Lỗi giữa chừng → nhả những gì đã giữ (nhả theo `operationId` nên gọi nhiều lần không cộng thừa). Gửi lại cùng `operationId` → trả đơn đã có hoặc làm tiếp phần dở. Tồn kho và voucher ở hai database khác nhau nên không có một giao dịch chung; đơn `Pending` treo do service chết giữa chừng được dọn khi gửi lại cùng mã |
 | BE8 | **Link resolver** | AgentApi | Nhận `/live/{liveStreamId}` và `/store/{shopId}` (đúng route FE hiện có), cả URL đầy đủ lẫn id trần. |
 | BE9 | **Trang kết nối Agent** | FE | Trang `/connect-agent` (duyệt scope, giới hạn) + mục "Ứng dụng đã kết nối" trong tài khoản customer để thu hồi. |
-| BE10 | **Giá live có version** | LivestreamService | `LivestreamProduct` thêm `Version`, tăng khi đổi **giá hoặc tồn** (không tăng khi ghim) |
+| BE10 | **Giá live có version** | LivestreamService | `LivestreamProduct` thêm `Version`, tăng khi đổi **bất kỳ trường nào** của món live (giá, tồn, ghim, thuộc tính). Thẻ xác nhận so tổng tiền nên ghim không làm hỏng thẻ |
 | BE12 | **Huỷ đơn trả lại tài nguyên** | OrderService + ShopService + LivestreamService | `CancelOrderCommandHandler` hiện chỉ đổi trạng thái và phát `OrderChange`, không trả `ShopVoucher.UsedQuantity`. Sửa: consumer của `OrderChange` (trạng thái Cancelled) trả lượt voucher, bản ghi ví (BE3) và tồn kho của live. Kiểm lại xem tồn kho hiện đã được trả chưa. |
 | BE11 | **Dữ liệu mẫu cho người tự đăng ký** | ShopService + ProductService + FE | Không cấp tài khoản sẵn. Khi shop mới được tạo (chế độ demo), nút **"Tạo catalog mẫu"** thêm sẵn ~5 sản phẩm (có sản phẩm cố ý thiếu thông số như dung tích) và 2 voucher mẫu, để giám khảo mở live ngay. |
 | BE13 | **Chế độ demo: bỏ các bước chặn khi tự đăng ký** | AccountService + ShopService + LivestreamService | Biến môi trường `DEMO_MODE=true`. Hiện đăng nhập đòi tài khoản đã xác thực email (`AuthService`: `if (!account.IsVerified)`), shop mới ở trạng thái `ApprovalStatus.Pending`, live mới có `ApprovalStatusContent=false`; khi deploy không có dịch vụ email và không có admin duyệt nên giám khảo sẽ bị kẹt. Ở chế độ demo: tài khoản tự xác thực khi đăng ký, shop tự duyệt, nội dung live tự duyệt. Customer mới được nhắc tạo địa chỉ giao hàng (bắt buộc trước khi Agent đặt đơn). |
@@ -374,7 +379,7 @@ Quyền của task **không vượt quá** scope của grant; Console tắt sẵ
 | Giá giảm sau khi đã đặt | Báo "có giá tốt hơn", **không tự huỷ để đặt lại** | Như bên trái |
 | Hết `confirmTimeoutS` | — | Thẻ hết hạn, bỏ món khỏi giỏ, báo người dùng |
 
-**Mỗi task tối đa một đơn.** Mã thao tác đặt đơn là `order:{taskId}`. Khi đặt đơn bị timeout hoặc mất kết nối, Agent ở trạng thái `ORDERING` và gửi lại **cùng mã** cho đến khi có kết quả rõ ràng (đơn đã tạo hoặc bị từ chối); không bao giờ đặt với mã mới.
+**Mỗi task tối đa một đơn.** Mã thao tác đặt đơn là `order:{taskId}:{attempt}`, `attempt` lưu trong state, bắt đầu từ 1. Bị **từ chối rõ ràng** (`PRICE_CHANGED`, `OUT_OF_STOCK`, `VOUCHER_INVALID`, `VOUCHER_EXHAUSTED`, `LIVE_ENDED`) → không đặt, đánh giá lại; lần đặt sau dùng `attempt + 1`. **Timeout, lỗi 5xx hoặc `IN_PROGRESS`** → trạng thái `ORDERING`, tra `GET /orders/by-operation/{operationId}`: có đơn → `ORDERED`; chưa có → gửi lại **cùng** mã. Đã `ORDERED` thì không bao giờ đặt nữa.
 
 Nếu một quyền đang tắt mà Agent cần dùng, Agent hỏi người dùng ngay lúc đó. Người dùng trả lời trên Console; quyền mới chỉ có hiệu lực cho task này và không vượt scope của grant.
 
@@ -407,7 +412,9 @@ stateDiagram-v2
 
 Mỗi lượt xử lý **một event**, lưu checkpoint rồi kết thúc. **Checkpoint LangGraph là nguồn sự thật duy nhất**: state chứa world model, fact, câu hỏi chờ, thẻ xác nhận, `sse_cursor` đã xử lý, danh sách `eventId` gần đây, số lần gọi LLM. Chống trùng theo `eventId` trong state; event có `entityVersion` cũ hơn bản đã biết thì bỏ. Khi khởi động lại, worker đọc state, mở SSE từ `sse_cursor`, tạo lại timer từ `askedAt` và hạn của thẻ.
 
-Lượt đầu tiên của task lấy snapshot (`GET /lives/{id}` + `GET /cart`) và mở SSE từ `cursor` của snapshot. Gặp `CURSOR_EXPIRED` → lấy snapshot lại.
+Lượt đầu tiên của task gọi `GET /lives/{id}/snapshot` (trạng thái live, giỏ, voucher, cursor) và mở SSE từ `cursor` đó. Gặp `CURSOR_EXPIRED` → gọi snapshot lại.
+
+**Gắn câu nói với sản phẩm:** Agent ghi **giờ nhận** của chính nó cho cả event ghim và câu nói (cùng một đồng hồ; `occurredAt` của event có thể trễ tới 1,5 giây). Câu nói bắt đầu trong vòng 3 giây quanh một lần đổi ghim mà người bán không nhắc tên món → không gắn sản phẩm.
 
 ### 8.4 Thành phần
 
@@ -437,7 +444,7 @@ Lượt đầu tiên của task lấy snapshot (`GET /lives/{id}` + `GET /cart`)
 | `quote` | `POST /lives/{id}/quote` | Code |
 | `ask_seller` | `POST /lives/{id}/comments` | Policy quyết hỏi gì; LLM viết câu, code kiểm |
 | `add_to_cart` / `remove_from_cart` | `/my-cart/items` | Code, chỉ ở `confirm_first`; chỉ bỏ món do chính Agent thêm |
-| `place_order` | `POST /lives/{id}/orders` | Code, theo chế độ chốt; `operationId = order:{taskId}` |
+| `place_order` | `POST /lives/{id}/orders`, `GET /orders/by-operation/{operationId}` | Code, theo chế độ chốt; `operationId = order:{taskId}:{attempt}` |
 | `cancel_order` | `POST /orders/{id}/cancel` | Người dùng bấm trên Console |
 | `ask_user` / `request_confirmation` / `notify_user` | nội bộ Agent Console | Policy |
 
@@ -479,7 +486,7 @@ Nhiều ứng viên cùng đạt: tổng thấp nhất, rồi nhiều ưu tiên 
 | Bảng `tasks` | Bản tóm tắt để Console liệt kê: taskId, grantId, trạng thái, thời điểm. Không dùng để ra quyết định |
 | Bảng `trace` | taskId, eventId, bước, quyết định, lý do, bằng chứng, token LLM, độ trễ. Không ghi token truy cập hay địa chỉ |
 
-Mã chống trùng do code tạo: `ask:{taskId}:{liveProductId}:{attribute}:{n}`, `order:{taskId}`.
+Mã chống trùng do code tạo: `ask:{taskId}:{liveProductId}:{attribute}:{n}`, `cart:{taskId}:{liveProductId}:{n}` (n = số lần Agent đã thêm món này), `uncart:{taskId}:{cartItemId}`, `order:{taskId}:{attempt}`.
 
 ### 8.9 Agent Console (giao diện của LiveDeal)
 

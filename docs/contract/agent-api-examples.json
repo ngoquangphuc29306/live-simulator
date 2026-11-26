@@ -1,22 +1,28 @@
 {
   "meta": {
     "contract": "LiveDeal Agent API",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "frozen": "2026-11-26",
+    "changes": [
+      "1.1.0: GET /lives/{liveId}/snapshot (live + giỏ + voucher + cursor, cùng khoá với poller); GET /cart bỏ cursor.",
+      "1.1.0: cursor là chuỗi \"{epoch}:{seq}\"; eventId = \"{liveId}:{epoch}:{seq}\"; mỗi event có trường cursor.",
+      "1.1.0: ORDER_STATUS_CHANGED và GRANT_REVOKED chỉ gửi cho đúng grant, không ghi vào log của live, seq/cursor = null.",
+      "1.1.0: operationId = \"order:{taskId}:{attempt}\"; GET /orders/by-operation/{operationId}; lỗi LIVE_ENDED.",
+      "1.1.0: version của món live tăng khi đổi bất kỳ trường nào (giá, tồn, ghim, thuộc tính).",
+      "1.1.0: khoá giỏ có số lần thêm; response giỏ có quantity; mỗi endpoint có scope; thêm schemas; sửa UUID và dòng thời gian."
+    ],
     "spec": "docs/superpowers/specs/2026-11-26-livedeal-agent-architecture-design.md (mục 6)",
     "baseUrl": "https://<platform>/agent-api/v1",
     "rules": [
       "JSON camelCase. Mọi response bọc { success, data, error }; error = { code, message } hoặc null.",
-      "Tiền: số nguyên VND, không phần lẻ. Thời gian: chuỗi ISO-8601 UTC có hậu tố Z. Id: chuỗi UUID, trừ eventId và cursor.",
-      "Trường không có giá trị gửi null, không bỏ trường.",
-      "Enum giữ đúng tên của nền tảng (orderStatus, voucherType); Agent không đổi tên.",
-      "Đổi hợp đồng = sửa file này trước, tăng version, báo cả nhóm."
+      "Tiền: số nguyên VND. Thời gian: ISO-8601 UTC có hậu tố Z. Id: UUID, trừ eventId, cursor, operationId, voucher code.",
+      "Trường không có giá trị gửi null, không bỏ trường. Kiểu và trường bắt buộc xem mục schemas.",
+      "Enum giữ đúng tên của nền tảng (orderStatus, voucher type); Agent không đổi tên.",
+      "Event giao ít nhất một lần: Agent bỏ trùng theo eventId và bỏ event có entityVersion không mới hơn bản đã biết.",
+      "Đổi hợp đồng = sửa file này trước, tăng version, báo cả nhóm. Test Python và .NET cùng đọc file này."
     ],
     "headers": {
-      "agentRequest": {
-        "X-Agent-Client": "livedeal",
-        "Authorization": "Bearer <grantToken>"
-      },
+      "agentRequest": { "X-Agent-Client": "livedeal", "Authorization": "Bearer <grantToken>" },
       "idempotencyKeyRequiredOn": [
         "POST /lives/{liveId}/comments",
         "POST /lives/{liveId}/my-cart/items",
@@ -25,9 +31,56 @@
         "POST /orders/{orderId}/cancel",
         "POST /me/vouchers/{voucherId}/claim"
       ],
-      "idempotencyKeyRule": "Header Idempotency-Key. Đặt đơn dùng chính operationId. Thiếu → 400 IDEMPOTENCY_KEY_REQUIRED; đang xử lý → 409 IN_PROGRESS; đã xong cùng nội dung → trả lại response cũ; cùng key khác nội dung → 422 IDEMPOTENCY_KEY_REUSED."
+      "idempotencyKeyRule": "Header Idempotency-Key, giữ 24 giờ. Đặt đơn dùng chính operationId. Thiếu → 400 IDEMPOTENCY_KEY_REQUIRED; đang xử lý dưới 60 giây → 409 IN_PROGRESS; đang xử lý quá 60 giây → được xử lý lại (OrderService chống trùng theo operationId); đã xong cùng nội dung → trả lại response cũ (kể cả lỗi 4xx); cùng key khác nội dung → 422 IDEMPOTENCY_KEY_REUSED."
+    },
+    "keyFormats": {
+      "operationId": "order:{taskId}:{attempt} — attempt bắt đầu từ 1, chỉ tăng sau khi bị từ chối rõ ràng (PRICE_CHANGED, OUT_OF_STOCK, VOUCHER_INVALID, VOUCHER_EXHAUSTED, LIVE_ENDED). Timeout, 5xx, IN_PROGRESS → tra GET /orders/by-operation/{operationId} rồi gửi lại cùng attempt.",
+      "comment": "ask:{taskId}:{liveProductId}:{attribute}:{n}",
+      "addToCart": "cart:{taskId}:{liveProductId}:{n} — n = số lần Agent đã thêm món này trong task",
+      "removeFromCart": "uncart:{taskId}:{cartItemId}",
+      "cancel": "cancel:{orderId}",
+      "claim": "claim:{taskId}:{voucherId}"
     },
     "scopes": ["live.read", "live.comment", "cart.write", "order", "voucher.claim"]
+  },
+
+  "schemas": {
+    "Limits": {
+      "required": ["maxOrderTotalVnd", "maxOrdersPerDay", "allowedPaymentMethods", "maxCommentsPerLivePerMinute"],
+      "fields": { "maxOrderTotalVnd": "int", "maxOrdersPerDay": "int", "allowedPaymentMethods": "string[] (COD | BankTransfer)", "maxCommentsPerLivePerMinute": "int" }
+    },
+    "Live": {
+      "required": ["liveId", "shopId", "shopName", "title", "status", "startedAt", "endedAt"],
+      "fields": { "liveId": "uuid", "shopId": "uuid", "shopName": "string", "title": "string", "status": "scheduled | live | ended", "startedAt": "datetime | null", "endedAt": "datetime | null" }
+    },
+    "CartItem": {
+      "required": ["liveProductId", "productId", "variantId", "name", "category", "attributes", "price", "originalPrice", "stock", "isPinned", "version"],
+      "fields": { "liveProductId": "uuid", "productId": "uuid", "variantId": "uuid | null", "name": "string", "category": "string | null", "attributes": "object<string, number | string>", "price": "int", "originalPrice": "int", "stock": "int", "isPinned": "bool", "version": "int (tăng khi đổi bất kỳ trường nào)" }
+    },
+    "Voucher": {
+      "required": ["voucherId", "code", "type", "value", "maxValue", "minOrderAmount", "startsAt", "endsAt", "remaining", "livestreamId", "targetAccountId", "inWallet"],
+      "fields": { "voucherId": "uuid", "code": "string", "type": "FixedAmount | Percentage", "value": "int (VND, hoặc % nếu Percentage)", "maxValue": "int | null", "minOrderAmount": "int", "startsAt": "datetime", "endsAt": "datetime", "remaining": "int", "livestreamId": "uuid | null", "targetAccountId": "uuid | null", "inWallet": "bool" }
+    },
+    "Snapshot": {
+      "required": ["cursor", "live", "items", "vouchers"],
+      "fields": { "cursor": "string \"{epoch}:{seq}\"", "live": "Live", "items": "CartItem[]", "vouchers": "Voucher[] (voucher đang áp được trong live này)" }
+    },
+    "QuoteLine": {
+      "required": ["liveProductId", "unitPrice", "quantity", "stock", "version"],
+      "fields": { "liveProductId": "uuid", "unitPrice": "int", "quantity": "int", "stock": "int", "version": "int" }
+    },
+    "Quote": {
+      "required": ["subtotal", "discount", "shippingFee", "total", "voucherApplied", "reasons", "expiresAt", "lines"],
+      "fields": { "subtotal": "int", "discount": "int", "shippingFee": "int", "total": "int = max(0, subtotal - discount) + shippingFee", "voucherApplied": "string | null", "reasons": "string[] (VOUCHER_INVALID:<lý do>)", "expiresAt": "datetime", "lines": "QuoteLine[]" }
+    },
+    "Order": {
+      "required": ["orderId", "orderCode", "operationId", "status", "total", "createdAt"],
+      "fields": { "orderId": "uuid", "orderCode": "string", "operationId": "string", "status": "Waiting | Pending | Processing | Packed | Shipped | OnDelivere | Delivered | Completed | Cancelled | Returning | Refunded", "total": "int", "createdAt": "datetime" }
+    },
+    "Event": {
+      "required": ["schemaVersion", "eventId", "seq", "cursor", "liveId", "type", "occurredAt", "entityVersion", "payload"],
+      "fields": { "schemaVersion": "\"1\"", "eventId": "string; event của live: \"{liveId}:{epoch}:{seq}\"; event riêng của grant: \"grant:{uuid}\"", "seq": "int | null (null với event riêng của grant)", "cursor": "string | null (null với event riêng của grant)", "liveId": "uuid", "type": "LIVE_STARTED | LIVE_ENDED | LIVE_PRODUCT_ADDED | LIVE_PRODUCT_REMOVED | LIVE_PRODUCT_CHANGED | LIVE_VOUCHER_STARTED | LIVE_VOUCHER_ENDED | ORDER_STATUS_CHANGED | GRANT_REVOKED", "occurredAt": "datetime (lúc AgentApi phát hiện, có thể trễ tới 1,5 giây)", "entityVersion": "int | null", "payload": "object theo type" }
+    }
   },
 
   "errors": {
@@ -42,43 +95,34 @@
     "LIMIT_EXCEEDED": { "status": 403, "when": "Vượt maxOrderTotalVnd hoặc maxOrdersPerDay; data.limit cho biết giới hạn nào" },
     "PAYMENT_NOT_ALLOWED": { "status": 403, "when": "paymentMethod ngoài allowedPaymentMethods" },
     "NOT_FOUND": { "status": 404, "when": "Không có, hoặc đơn không do grant này tạo" },
-    "PRICE_CHANGED": { "status": 409, "when": "Tổng tính lại khác expectedTotal, hoặc giá/version món đổi; data.quote là báo giá mới nếu có" },
+    "PRICE_CHANGED": { "status": 409, "when": "Tổng tính lại khác expectedTotal, hoặc version món đổi giữa lúc báo giá và giữ hàng; data.quote là báo giá mới" },
     "OUT_OF_STOCK": { "status": 409, "when": "Không đủ tồn" },
     "VOUCHER_EXHAUSTED": { "status": 409, "when": "Voucher hết lượt giữa lúc báo giá và đặt" },
     "NO_DEFAULT_ADDRESS": { "status": 409, "when": "Tài khoản chưa có địa chỉ giao hàng mặc định" },
-    "IN_PROGRESS": { "status": 409, "when": "Cùng Idempotency-Key đang được xử lý" },
+    "LIVE_ENDED": { "status": 409, "when": "Đặt đơn khi live không còn ở trạng thái live" },
+    "IN_PROGRESS": { "status": 409, "when": "Cùng Idempotency-Key đang được xử lý (dưới 60 giây)" },
     "LIVE_NOT_STARTED": { "status": 409, "when": "Xin token nghe khi live chưa bắt đầu" },
     "ORDER_NOT_CANCELLABLE": { "status": 409, "when": "Trạng thái đơn không còn huỷ được" },
-    "CURSOR_EXPIRED": { "status": 410, "when": "Cursor không còn trong bộ nhớ của AgentApi; lấy snapshot GET /cart rồi mở lại SSE" },
+    "CURSOR_EXPIRED": { "status": 410, "when": "Cursor khác epoch hoặc đã ra khỏi bộ nhớ của AgentApi; lấy GET /snapshot rồi mở lại SSE" },
     "IDEMPOTENCY_KEY_REUSED": { "status": 422, "when": "Cùng Idempotency-Key với nội dung khác" },
-    "RATE_LIMITED": { "status": 429, "when": "Vượt maxCommentsPerLivePerMinute; thử lại sau data.retryAfterSeconds" }
+    "RATE_LIMITED": { "status": 429, "when": "Vượt maxCommentsPerLivePerMinute theo (accountId, liveId); thử lại sau data.retryAfterSeconds" }
   },
 
   "connect": {
     "POST /connect/authorize": {
-      "note": "Gọi từ trang /connect-agent của nền tảng bằng JWT của người dùng (role Customer), không phải từ Agent.",
+      "auth": "JWT người dùng nền tảng, role Customer (gọi từ trang /connect-agent, không phải từ Agent)",
       "request": {
-        "headers": { "Authorization": "Bearer <JWT người dùng nền tảng>" },
         "body": {
           "appId": "livedeal",
           "scopes": ["live.read", "live.comment", "cart.write", "order"],
-          "limits": {
-            "maxOrderTotalVnd": 2000000,
-            "maxOrdersPerDay": 5,
-            "allowedPaymentMethods": ["COD"],
-            "maxCommentsPerLivePerMinute": 2
-          },
+          "limits": { "maxOrderTotalVnd": 2000000, "maxOrdersPerDay": 5, "allowedPaymentMethods": ["COD"], "maxCommentsPerLivePerMinute": 2 },
           "state": "q8Zk3vN1"
         }
       },
-      "response": {
-        "success": true,
-        "data": { "redirectUrl": "https://<agent>/api/connect/callback?code=Xk29fQpL7m&state=q8Zk3vN1" },
-        "error": null
-      }
+      "response": { "success": true, "data": { "redirectUrl": "https://<agent>/api/connect/callback?code=Xk29fQpL7m&state=q8Zk3vN1" }, "error": null }
     },
     "GET /connect/grants": {
-      "request": { "headers": { "Authorization": "Bearer <JWT người dùng nền tảng>" } },
+      "auth": "JWT người dùng nền tảng",
       "response": {
         "success": true,
         "data": {
@@ -88,8 +132,8 @@
               "appId": "livedeal",
               "appName": "LiveDeal Agent",
               "scopes": ["live.read", "live.comment", "cart.write", "order"],
-              "createdAt": "2026-11-27T02:00:00Z",
-              "expiresAt": "2026-12-04T02:00:00Z",
+              "createdAt": "2026-11-27T08:50:00Z",
+              "expiresAt": "2026-12-04T08:50:00Z",
               "revokedAt": null
             }
           ]
@@ -98,13 +142,15 @@
       }
     },
     "DELETE /connect/grants/{grantId}": {
-      "request": { "headers": { "Authorization": "Bearer <JWT người dùng nền tảng>" } },
-      "response": { "success": true, "data": { "grantId": "6f1c2a8e-3d4b-4c55-9a10-2b7e8f9d0a11", "revokedAt": "2026-11-27T03:00:00Z" }, "error": null }
+      "auth": "JWT người dùng nền tảng",
+      "note": "Thu hồi: đánh dấu revokedAt, gửi GRANT_REVOKED cho kết nối SSE của grant, đẩy agent-{grantId} khỏi mọi phòng LiveKit đang mở.",
+      "response": { "success": true, "data": { "grantId": "6f1c2a8e-3d4b-4c55-9a10-2b7e8f9d0a11", "revokedAt": "2026-11-27T10:10:00Z" }, "error": null }
     }
   },
 
   "endpoints": {
     "POST /grants/exchange": {
+      "scope": "client secret",
       "request": {
         "headers": { "X-Agent-Client": "livedeal" },
         "body": { "code": "Xk29fQpL7m", "clientSecret": "<AGENT_CLIENT_SECRET>" }
@@ -115,13 +161,8 @@
           "grantToken": "gt_4m9QkR2xV7pL1nZ8",
           "accountId": "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed",
           "scopes": ["live.read", "live.comment", "cart.write", "order"],
-          "limits": {
-            "maxOrderTotalVnd": 2000000,
-            "maxOrdersPerDay": 5,
-            "allowedPaymentMethods": ["COD"],
-            "maxCommentsPerLivePerMinute": 2
-          },
-          "expiresAt": "2026-12-04T02:00:00Z"
+          "limits": { "maxOrderTotalVnd": 2000000, "maxOrdersPerDay": 5, "allowedPaymentMethods": ["COD"], "maxCommentsPerLivePerMinute": 2 },
+          "expiresAt": "2026-12-04T08:50:00Z"
         },
         "error": null
       },
@@ -129,18 +170,14 @@
     },
 
     "GET /me": {
+      "scope": "bất kỳ grant hợp lệ",
       "response": {
         "success": true,
         "data": {
           "accountId": "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed",
           "displayName": "Ngọc Anh",
           "scopes": ["live.read", "live.comment", "cart.write", "order"],
-          "limits": {
-            "maxOrderTotalVnd": 2000000,
-            "maxOrdersPerDay": 5,
-            "allowedPaymentMethods": ["COD"],
-            "maxCommentsPerLivePerMinute": 2
-          },
+          "limits": { "maxOrderTotalVnd": 2000000, "maxOrdersPerDay": 5, "allowedPaymentMethods": ["COD"], "maxCommentsPerLivePerMinute": 2 },
           "ordersToday": 0
         },
         "error": null
@@ -148,15 +185,11 @@
     },
 
     "POST /links/resolve": {
+      "scope": "live.read",
       "request": { "body": { "url": "https://<platform>/live/3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b" } },
       "response": {
         "success": true,
-        "data": {
-          "type": "live",
-          "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
-          "shopId": "9b1c7d2e-4f3a-4b5c-8d6e-7f8a9b0c1d2e",
-          "status": "live"
-        },
+        "data": { "type": "live", "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b", "shopId": "9b1c7d2e-4f3a-4b5c-8d6e-7f8a9b0c1d2e", "status": "live" },
         "error": null
       },
       "shopLinkResponse": {
@@ -167,6 +200,7 @@
     },
 
     "GET /lives/{liveId}": {
+      "scope": "live.read",
       "response": {
         "success": true,
         "data": {
@@ -179,20 +213,29 @@
           "endedAt": null
         },
         "error": null
-      },
-      "statusValues": ["scheduled", "live", "ended"]
+      }
     },
 
-    "GET /lives/{liveId}/cart": {
-      "note": "Snapshot. Mở SSE từ cursor trả về để không mất event giữa lúc lấy snapshot và lúc nghe.",
+    "GET /lives/{liveId}/snapshot": {
+      "scope": "live.read",
+      "note": "Dùng khi bắt đầu task và khi gặp CURSOR_EXPIRED. AgentApi chạy một lần poll trong cùng khoá với poller, rồi trả trạng thái vừa đọc và cursor hiện tại; dữ liệu này cũng là mốc so sánh của poller. Mở SSE từ cursor này thì không mất event.",
       "response": {
         "success": true,
         "data": {
-          "cursor": 41,
+          "cursor": "e7f3a1:3",
+          "live": {
+            "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
+            "shopId": "9b1c7d2e-4f3a-4b5c-8d6e-7f8a9b0c1d2e",
+            "shopName": "Bếp Nhà Lan",
+            "title": "Sale đồ bếp cuối tuần",
+            "status": "live",
+            "startedAt": "2026-11-27T09:00:00Z",
+            "endedAt": null
+          },
           "items": [
             {
               "liveProductId": "a1000000-0000-4000-8000-000000000001",
-              "productId": "p1000000-0000-4000-8000-000000000001",
+              "productId": "b1000000-0000-4000-8000-000000000001",
               "variantId": null,
               "name": "Ấm siêu tốc K1",
               "category": "am_sieu_toc",
@@ -205,7 +248,7 @@
             },
             {
               "liveProductId": "a1000000-0000-4000-8000-000000000002",
-              "productId": "p1000000-0000-4000-8000-000000000002",
+              "productId": "b1000000-0000-4000-8000-000000000002",
               "variantId": null,
               "name": "Nồi chiên không dầu AF-500",
               "category": "noi_chien_khong_dau",
@@ -218,8 +261,8 @@
             },
             {
               "liveProductId": "a1000000-0000-4000-8000-000000000003",
-              "productId": "p1000000-0000-4000-8000-000000000003",
-              "variantId": "v1000000-0000-4000-8000-000000000031",
+              "productId": "b1000000-0000-4000-8000-000000000003",
+              "variantId": "c1000000-0000-4000-8000-000000000031",
               "name": "Tai nghe ANC H2 - Đen",
               "category": "tai_nghe",
               "attributes": { "color": "Đen" },
@@ -229,13 +272,36 @@
               "isPinned": false,
               "version": 1
             }
+          ],
+          "vouchers": [
+            {
+              "voucherId": "d1000000-0000-4000-8000-000000000002",
+              "code": "SHOP5",
+              "type": "Percentage",
+              "value": 5,
+              "maxValue": 50000,
+              "minOrderAmount": 0,
+              "startsAt": "2026-11-01T00:00:00Z",
+              "endsAt": "2026-12-31T16:59:59Z",
+              "remaining": 100,
+              "livestreamId": null,
+              "targetAccountId": null,
+              "inWallet": false
+            }
           ]
         },
         "error": null
       }
     },
 
+    "GET /lives/{liveId}/cart": {
+      "scope": "live.read",
+      "note": "Giỏ của live, không có cursor. Muốn theo dõi liên tục thì dùng /snapshot + /events.",
+      "response": { "success": true, "data": { "items": ["<CartItem, giống snapshot.items>"] }, "error": null }
+    },
+
     "GET /lives/{liveId}/products/{liveProductId}": {
+      "scope": "live.read",
       "response": {
         "success": true,
         "data": {
@@ -252,12 +318,16 @@
     },
 
     "GET /lives/{liveId}/media-token": {
+      "scope": "live.read",
+      "note": "Token LiveKit chỉ subscribe, hidden, hết hạn 2 giờ. Gọi lại để lấy token mới khi nối lại. Grant bị thu hồi → 401 và nền tảng đẩy agent-{grantId} khỏi phòng.",
       "response": {
         "success": true,
         "data": {
           "url": "wss://livedeal-demo.livekit.cloud",
-          "token": "<LiveKit JWT chỉ subscribe, hidden, hết hạn 2 giờ>",
-          "hostIdentity": "4c2e1f7a-9b3d-4e6f-8a1c-2d3e4f5a6b7c"
+          "token": "<LiveKit JWT>",
+          "identity": "agent-6f1c2a8e-3d4b-4c55-9a10-2b7e8f9d0a11",
+          "hostIdentity": "4c2e1f7a-9b3d-4e6f-8a1c-2d3e4f5a6b7c",
+          "expiresAt": "2026-11-27T11:02:00Z"
         },
         "error": null
       },
@@ -265,25 +335,29 @@
     },
 
     "GET /lives/{liveId}/events": {
-      "request": { "query": { "cursor": 41 }, "accept": "text/event-stream" },
-      "wire": "data: <một event JSON trên một dòng>\\n\\n ; dòng giữ kết nối: \": ping\\n\\n\" mỗi 15 giây",
-      "note": "Giao ít nhất một lần: bỏ trùng theo eventId; bỏ event có entityVersion cũ hơn bản đã biết. Cursor quá cũ → HTTP 410 CURSOR_EXPIRED."
+      "scope": "live.read",
+      "request": { "query": { "cursor": "e7f3a1:3" }, "accept": "text/event-stream" },
+      "wire": "data: <một event JSON trên một dòng>\\n\\n ; giữ kết nối: \": ping\\n\\n\" mỗi 15 giây",
+      "note": "Phát lại các event của live sau cursor rồi phát trực tiếp. Event riêng của grant (ORDER_STATUS_CHANGED, GRANT_REVOKED) chỉ gửi trên kết nối của đúng grant, không phát lại. Cursor khác epoch hoặc quá cũ → HTTP 410 CURSOR_EXPIRED."
     },
 
     "POST /lives/{liveId}/comments": {
+      "scope": "live.comment",
       "request": {
         "headers": { "Idempotency-Key": "ask:task_01J9:a1000000-0000-4000-8000-000000000002:capacity_liter:1" },
-        "body": { "text": "Shop ơi, nồi AF-500 dung tích bao nhiêu lít ạ?" }
+        "body": { "text": "Shop ơi, nồi AF-500 chiên được gà nguyên con thì dung tích bao nhiêu lít ạ?" }
       },
       "response": {
         "success": true,
-        "data": { "commentId": "c1000000-0000-4000-8000-000000000001", "sentAt": "2026-11-27T09:05:12Z", "displayName": "🤖 Ngọc Anh (Agent)" },
+        "data": { "commentId": "c2000000-0000-4000-8000-000000000001", "sentAt": "2026-11-27T09:05:20Z", "displayName": "🤖 Ngọc Anh (Agent)" },
         "error": null
       },
       "errorExample": { "success": false, "data": { "retryAfterSeconds": 25 }, "error": { "code": "RATE_LIMITED", "message": "Quá số comment mỗi phút" } }
     },
 
     "GET /lives/{liveId}/vouchers": {
+      "scope": "live.read",
+      "note": "Voucher áp được trong live này (voucher của live + voucher công khai của shop + mã riêng của người dùng). Percentage: value là %, giảm làm tròn xuống đồng, không quá maxValue. Voucher công khai dùng được không cần lưu ví.",
       "response": {
         "success": true,
         "data": {
@@ -295,9 +369,9 @@
               "value": 200000,
               "maxValue": null,
               "minOrderAmount": 1000000,
-              "startsAt": "2026-11-27T09:10:00Z",
+              "startsAt": "2026-11-27T09:15:10Z",
               "endsAt": "2026-11-27T10:00:00Z",
-              "remaining": 19,
+              "remaining": 20,
               "livestreamId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
               "targetAccountId": null,
               "inWallet": false
@@ -319,12 +393,11 @@
           ]
         },
         "error": null
-      },
-      "typeValues": ["FixedAmount", "Percentage"],
-      "note": "Percentage: value là phần trăm; giảm làm tròn xuống đồng, không quá maxValue. Voucher công khai dùng được không cần lưu ví."
+      }
     },
 
     "GET /me/vouchers": {
+      "scope": "live.read",
       "response": {
         "success": true,
         "data": {
@@ -350,51 +423,48 @@
     },
 
     "POST /me/vouchers/{voucherId}/claim": {
+      "scope": "voucher.claim",
       "request": { "headers": { "Idempotency-Key": "claim:task_01J9:d1000000-0000-4000-8000-000000000002" } },
       "response": { "success": true, "data": { "voucherId": "d1000000-0000-4000-8000-000000000002", "inWallet": true }, "error": null }
     },
 
     "GET /me/addresses/default": {
+      "scope": "order",
       "response": { "success": true, "data": { "hasDefault": true, "province": "TP. Hồ Chí Minh", "district": "Quận 1" }, "error": null },
       "noAddressResponse": { "success": true, "data": { "hasDefault": false, "province": null, "district": null }, "error": null }
     },
 
     "GET /lives/{liveId}/my-cart": {
+      "scope": "cart.write",
       "response": {
         "success": true,
-        "data": {
-          "items": [
-            { "cartItemId": "e1000000-0000-4000-8000-000000000001", "liveProductId": "a1000000-0000-4000-8000-000000000002", "quantity": 1 }
-          ]
-        },
+        "data": { "items": [ { "cartItemId": "e1000000-0000-4000-8000-000000000001", "liveProductId": "a1000000-0000-4000-8000-000000000002", "quantity": 1 } ] },
         "error": null
       }
     },
 
     "POST /lives/{liveId}/my-cart/items": {
+      "scope": "cart.write",
+      "note": "Chỉ dùng ở confirm_first để người dùng thấy món. Món đã có trong giỏ → không thêm, không đổi số lượng, trả added=false và quantity hiện có.",
       "request": {
-        "headers": { "Idempotency-Key": "cart:task_01J9:a1000000-0000-4000-8000-000000000002" },
+        "headers": { "Idempotency-Key": "cart:task_01J9:a1000000-0000-4000-8000-000000000002:1" },
         "body": { "liveProductId": "a1000000-0000-4000-8000-000000000002", "quantity": 1 }
       },
-      "response": {
-        "success": true,
-        "data": { "added": true, "cartItemId": "e1000000-0000-4000-8000-000000000001" },
-        "error": null
-      },
-      "alreadyInCartResponse": { "success": true, "data": { "added": false, "cartItemId": "e1000000-0000-4000-8000-000000000001" }, "error": null }
+      "response": { "success": true, "data": { "added": true, "cartItemId": "e1000000-0000-4000-8000-000000000001", "quantity": 1 }, "error": null },
+      "alreadyInCartResponse": { "success": true, "data": { "added": false, "cartItemId": "e1000000-0000-4000-8000-000000000009", "quantity": 2 }, "error": null }
     },
 
     "DELETE /lives/{liveId}/my-cart/items/{itemId}": {
+      "scope": "cart.write",
       "request": { "headers": { "Idempotency-Key": "uncart:task_01J9:e1000000-0000-4000-8000-000000000001" } },
       "response": { "success": true, "data": { "removed": true }, "error": null }
     },
 
     "POST /lives/{liveId}/quote": {
+      "scope": "live.read",
+      "note": "Không giữ hàng. Báo giá lúc 09:15:40, sau khi LIVE200K được tung (seq 8), giá AF-500 vẫn 1.590.000.",
       "request": {
-        "body": {
-          "items": [{ "liveProductId": "a1000000-0000-4000-8000-000000000002", "quantity": 1 }],
-          "voucherCode": "LIVE200K"
-        }
+        "body": { "items": [ { "liveProductId": "a1000000-0000-4000-8000-000000000002", "quantity": 1 } ], "voucherCode": "LIVE200K" }
       },
       "response": {
         "success": true,
@@ -405,39 +475,36 @@
           "total": 1410000,
           "voucherApplied": "LIVE200K",
           "reasons": [],
-          "expiresAt": "2026-11-27T09:16:00Z",
-          "lines": [
-            { "liveProductId": "a1000000-0000-4000-8000-000000000002", "unitPrice": 1590000, "quantity": 1, "stock": 5, "version": 3 }
-          ]
+          "expiresAt": "2026-11-27T09:20:40Z",
+          "lines": [ { "liveProductId": "a1000000-0000-4000-8000-000000000002", "unitPrice": 1590000, "quantity": 1, "stock": 5, "version": 4 } ]
         },
         "error": null
       },
       "invalidVoucherResponse": {
         "success": true,
         "data": {
-          "subtotal": 1590000,
+          "subtotal": 290000,
           "discount": 0,
           "shippingFee": 20000,
-          "total": 1610000,
+          "total": 310000,
           "voucherApplied": null,
           "reasons": ["VOUCHER_INVALID:MIN_ORDER"],
-          "expiresAt": "2026-11-27T09:16:00Z",
-          "lines": [
-            { "liveProductId": "a1000000-0000-4000-8000-000000000002", "unitPrice": 1590000, "quantity": 1, "stock": 5, "version": 3 }
-          ]
+          "expiresAt": "2026-11-27T09:20:40Z",
+          "lines": [ { "liveProductId": "a1000000-0000-4000-8000-000000000001", "unitPrice": 290000, "quantity": 1, "stock": 20, "version": 2 } ]
         },
         "error": null
       },
-      "voucherInvalidReasons": ["EXPIRED", "NOT_STARTED", "EXHAUSTED", "MIN_ORDER", "WRONG_SHOP", "WRONG_LIVESTREAM", "NOT_TARGETED", "INACTIVE"],
-      "note": "total = max(0, subtotal - discount) + shippingFee. Quote không giữ hàng."
+      "voucherInvalidReasons": ["EXPIRED", "NOT_STARTED", "EXHAUSTED", "MIN_ORDER", "WRONG_SHOP", "WRONG_LIVESTREAM", "NOT_TARGETED", "INACTIVE"]
     },
 
     "POST /lives/{liveId}/orders": {
+      "scope": "order",
+      "note": "AgentApi kiểm scope, paymentMethod, maxOrdersPerDay, expectedTotal ≤ maxOrderTotalVnd. OrderService kiểm live đang phát, tính lại tổng và so với expectedTotal, giữ hàng theo version, trừ voucher, giao tới địa chỉ mặc định. Cùng operationId → trả đúng đơn đã tạo.",
       "request": {
-        "headers": { "Idempotency-Key": "order:task_01J9" },
+        "headers": { "Idempotency-Key": "order:task_01J9:2" },
         "body": {
-          "operationId": "order:task_01J9",
-          "items": [{ "liveProductId": "a1000000-0000-4000-8000-000000000002", "quantity": 1 }],
+          "operationId": "order:task_01J9:2",
+          "items": [ { "liveProductId": "a1000000-0000-4000-8000-000000000002", "quantity": 1 } ],
           "voucherCode": "LIVE200K",
           "paymentMethod": "COD",
           "expectedTotal": 1410000
@@ -448,248 +515,162 @@
         "data": {
           "orderId": "f1000000-0000-4000-8000-000000000001",
           "orderCode": "SC-20261127-0001",
-          "operationId": "order:task_01J9",
+          "operationId": "order:task_01J9:2",
           "status": "Pending",
           "total": 1410000,
-          "createdAt": "2026-11-27T09:16:30Z"
+          "createdAt": "2026-11-27T09:17:30Z"
         },
         "error": null
       },
       "priceChangedExample": {
-        "success": false,
-        "data": {
-          "quote": {
-            "subtotal": 1700000,
-            "discount": 200000,
-            "shippingFee": 20000,
-            "total": 1520000,
-            "voucherApplied": "LIVE200K",
-            "reasons": [],
-            "expiresAt": "2026-11-27T09:21:30Z",
-            "lines": [
-              { "liveProductId": "a1000000-0000-4000-8000-000000000002", "unitPrice": 1700000, "quantity": 1, "stock": 5, "version": 4 }
-            ]
-          }
-        },
-        "error": { "code": "PRICE_CHANGED", "message": "Tổng tiền đã thay đổi" }
+        "note": "Lần thử 1 (order:task_01J9:1) lúc 09:16:20, ngay sau khi giá lên 1.700.000 (seq 9). Agent hiện thẻ mới; giá về lại 1.590.000 (seq 10); người dùng xác nhận; lần thử 2 thành công.",
+        "request": { "headers": { "Idempotency-Key": "order:task_01J9:1" }, "body": { "operationId": "order:task_01J9:1", "items": [ { "liveProductId": "a1000000-0000-4000-8000-000000000002", "quantity": 1 } ], "voucherCode": "LIVE200K", "paymentMethod": "COD", "expectedTotal": 1410000 } },
+        "response": {
+          "success": false,
+          "data": {
+            "quote": {
+              "subtotal": 1700000,
+              "discount": 200000,
+              "shippingFee": 20000,
+              "total": 1520000,
+              "voucherApplied": "LIVE200K",
+              "reasons": [],
+              "expiresAt": "2026-11-27T09:21:20Z",
+              "lines": [ { "liveProductId": "a1000000-0000-4000-8000-000000000002", "unitPrice": 1700000, "quantity": 1, "stock": 5, "version": 5 } ]
+            }
+          },
+          "error": { "code": "PRICE_CHANGED", "message": "Tổng tiền đã thay đổi" }
+        }
       },
-      "limitExample": {
-        "success": false,
-        "data": { "limit": "maxOrderTotalVnd", "value": 2000000 },
-        "error": { "code": "LIMIT_EXCEEDED", "message": "Vượt giới hạn đơn của grant" }
-      },
-      "note": "Không có addressId: giao tới địa chỉ mặc định của tài khoản grant. Gửi lại cùng operationId → trả đúng đơn đã tạo."
+      "limitExample": { "success": false, "data": { "limit": "maxOrderTotalVnd", "value": 2000000 }, "error": { "code": "LIMIT_EXCEEDED", "message": "Vượt giới hạn đơn của grant" } },
+      "liveEndedExample": { "success": false, "data": null, "error": { "code": "LIVE_ENDED", "message": "Live đã kết thúc" } }
     },
 
-    "GET /orders/{orderId}": {
+    "GET /orders/by-operation/{operationId}": {
+      "scope": "order",
+      "note": "Đối soát sau timeout hoặc IN_PROGRESS. 404 = chưa có đơn cho mã này (an toàn để gửi lại cùng mã).",
       "response": {
         "success": true,
         "data": {
           "orderId": "f1000000-0000-4000-8000-000000000001",
           "orderCode": "SC-20261127-0001",
-          "operationId": "order:task_01J9",
+          "operationId": "order:task_01J9:2",
           "status": "Pending",
           "total": 1410000,
-          "createdAt": "2026-11-27T09:16:30Z"
+          "createdAt": "2026-11-27T09:17:30Z"
         },
         "error": null
       },
-      "statusValues": ["Waiting", "Pending", "Processing", "Packed", "Shipped", "OnDelivere", "Delivered", "Completed", "Cancelled", "Returning", "Refunded"]
+      "notFoundExample": { "success": false, "data": null, "error": { "code": "NOT_FOUND", "message": "Chưa có đơn cho mã thao tác này" } }
+    },
+
+    "GET /orders/{orderId}": {
+      "scope": "order",
+      "response": {
+        "success": true,
+        "data": {
+          "orderId": "f1000000-0000-4000-8000-000000000001",
+          "orderCode": "SC-20261127-0001",
+          "operationId": "order:task_01J9:2",
+          "status": "Pending",
+          "total": 1410000,
+          "createdAt": "2026-11-27T09:17:30Z"
+        },
+        "error": null
+      }
     },
 
     "POST /orders/{orderId}/cancel": {
+      "scope": "order",
       "request": {
         "headers": { "Idempotency-Key": "cancel:f1000000-0000-4000-8000-000000000001" },
         "body": { "reason": "Người dùng huỷ trên LiveDeal Console" }
       },
-      "response": {
-        "success": true,
-        "data": { "orderId": "f1000000-0000-4000-8000-000000000001", "status": "Cancelled" },
-        "error": null
-      }
+      "response": { "success": true, "data": { "orderId": "f1000000-0000-4000-8000-000000000001", "status": "Cancelled" }, "error": null },
+      "errorExample": { "success": false, "data": null, "error": { "code": "ORDER_NOT_CANCELLABLE", "message": "Đơn đã giao, không huỷ được" } }
     }
   },
 
   "events": {
-    "envelope": {
-      "schemaVersion": "1",
-      "eventId": "<liveId>:<seq>",
-      "seq": 42,
-      "liveId": "<uuid>",
-      "type": "<một trong các type dưới đây>",
-      "occurredAt": "<ISO-8601 Z>",
-      "entityVersion": "<số nguyên hoặc null>",
-      "payload": {}
-    },
-    "examples": [
+    "timeline": "Kịch bản demo spec mục 9. Snapshot lúc 09:02 có cursor e7f3a1:3 (seq 1–3 là các event trước đó). Event của live có seq liên tiếp và occurredAt không giảm.",
+    "liveExamples": [
       {
-        "schemaVersion": "1",
-        "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:42",
-        "seq": 42,
-        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
-        "type": "LIVE_STARTED",
-        "occurredAt": "2026-11-27T09:00:00Z",
-        "entityVersion": null,
-        "payload": { "startedAt": "2026-11-27T09:00:00Z" }
+        "schemaVersion": "1", "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:e7f3a1:4", "seq": 4, "cursor": "e7f3a1:4",
+        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b", "type": "LIVE_PRODUCT_CHANGED", "occurredAt": "2026-11-27T09:04:58Z", "entityVersion": 2,
+        "payload": { "changed": ["isPinned"], "item": { "liveProductId": "a1000000-0000-4000-8000-000000000001", "productId": "b1000000-0000-4000-8000-000000000001", "variantId": null, "name": "Ấm siêu tốc K1", "category": "am_sieu_toc", "attributes": { "capacity_liter": 1.7 }, "price": 290000, "originalPrice": 350000, "stock": 20, "isPinned": false, "version": 2 } }
       },
       {
-        "schemaVersion": "1",
-        "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:43",
-        "seq": 43,
-        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
-        "type": "LIVE_PRODUCT_CHANGED",
-        "occurredAt": "2026-11-27T09:04:58Z",
-        "entityVersion": 3,
-        "payload": {
-          "changed": ["isPinned"],
-          "item": {
-            "liveProductId": "a1000000-0000-4000-8000-000000000002",
-            "productId": "p1000000-0000-4000-8000-000000000002",
-            "variantId": null,
-            "name": "Nồi chiên không dầu AF-500",
-            "category": "noi_chien_khong_dau",
-            "attributes": {},
-            "price": 1590000,
-            "originalPrice": 1790000,
-            "stock": 5,
-            "isPinned": true,
-            "version": 3
-          }
-        }
+        "schemaVersion": "1", "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:e7f3a1:5", "seq": 5, "cursor": "e7f3a1:5",
+        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b", "type": "LIVE_PRODUCT_CHANGED", "occurredAt": "2026-11-27T09:04:58Z", "entityVersion": 4,
+        "payload": { "changed": ["isPinned"], "item": { "liveProductId": "a1000000-0000-4000-8000-000000000002", "productId": "b1000000-0000-4000-8000-000000000002", "variantId": null, "name": "Nồi chiên không dầu AF-500", "category": "noi_chien_khong_dau", "attributes": {}, "price": 1590000, "originalPrice": 1790000, "stock": 5, "isPinned": true, "version": 4 } }
       },
       {
-        "schemaVersion": "1",
-        "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:44",
-        "seq": 44,
-        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
-        "type": "LIVE_PRODUCT_CHANGED",
-        "occurredAt": "2026-11-27T09:12:01Z",
-        "entityVersion": 4,
-        "payload": {
-          "changed": ["price", "stock"],
-          "item": {
-            "liveProductId": "a1000000-0000-4000-8000-000000000002",
-            "productId": "p1000000-0000-4000-8000-000000000002",
-            "variantId": null,
-            "name": "Nồi chiên không dầu AF-500",
-            "category": "noi_chien_khong_dau",
-            "attributes": {},
-            "price": 1390000,
-            "originalPrice": 1790000,
-            "stock": 4,
-            "isPinned": true,
-            "version": 4
-          }
-        }
+        "schemaVersion": "1", "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:e7f3a1:6", "seq": 6, "cursor": "e7f3a1:6",
+        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b", "type": "LIVE_PRODUCT_ADDED", "occurredAt": "2026-11-27T09:12:01Z", "entityVersion": 1,
+        "payload": { "item": { "liveProductId": "a1000000-0000-4000-8000-000000000004", "productId": "b1000000-0000-4000-8000-000000000004", "variantId": null, "name": "Nồi chiên không dầu AF-700", "category": "noi_chien_khong_dau", "attributes": { "capacity_liter": 7, "warranty_months": 24 }, "price": 1890000, "originalPrice": 2190000, "stock": 3, "isPinned": false, "version": 1 } }
       },
       {
-        "schemaVersion": "1",
-        "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:45",
-        "seq": 45,
-        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
-        "type": "LIVE_PRODUCT_ADDED",
-        "occurredAt": "2026-11-27T09:13:00Z",
-        "entityVersion": 1,
-        "payload": {
-          "item": {
-            "liveProductId": "a1000000-0000-4000-8000-000000000004",
-            "productId": "p1000000-0000-4000-8000-000000000004",
-            "variantId": null,
-            "name": "Nồi chiên không dầu AF-700",
-            "category": "noi_chien_khong_dau",
-            "attributes": { "capacity_liter": 7, "warranty_months": 24 },
-            "price": 1890000,
-            "originalPrice": 2190000,
-            "stock": 3,
-            "isPinned": false,
-            "version": 1
-          }
-        }
+        "schemaVersion": "1", "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:e7f3a1:7", "seq": 7, "cursor": "e7f3a1:7",
+        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b", "type": "LIVE_PRODUCT_REMOVED", "occurredAt": "2026-11-27T09:14:00Z", "entityVersion": null,
+        "payload": { "liveProductId": "a1000000-0000-4000-8000-000000000003" }
       },
       {
-        "schemaVersion": "1",
-        "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:46",
-        "seq": 46,
-        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
-        "type": "LIVE_PRODUCT_REMOVED",
-        "occurredAt": "2026-11-27T09:14:00Z",
-        "entityVersion": null,
-        "payload": { "liveProductId": "a1000000-0000-4000-8000-000000000001" }
+        "schemaVersion": "1", "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:e7f3a1:8", "seq": 8, "cursor": "e7f3a1:8",
+        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b", "type": "LIVE_VOUCHER_STARTED", "occurredAt": "2026-11-27T09:15:10Z", "entityVersion": null,
+        "payload": { "voucher": { "voucherId": "d1000000-0000-4000-8000-000000000001", "code": "LIVE200K", "type": "FixedAmount", "value": 200000, "maxValue": null, "minOrderAmount": 1000000, "startsAt": "2026-11-27T09:15:10Z", "endsAt": "2026-11-27T10:00:00Z", "remaining": 20, "livestreamId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b", "targetAccountId": null, "inWallet": false } }
       },
       {
-        "schemaVersion": "1",
-        "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:47",
-        "seq": 47,
-        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
-        "type": "LIVE_VOUCHER_STARTED",
-        "occurredAt": "2026-11-27T09:15:10Z",
-        "entityVersion": null,
-        "payload": {
-          "voucher": {
-            "voucherId": "d1000000-0000-4000-8000-000000000001",
-            "code": "LIVE200K",
-            "type": "FixedAmount",
-            "value": 200000,
-            "maxValue": null,
-            "minOrderAmount": 1000000,
-            "startsAt": "2026-11-27T09:15:10Z",
-            "endsAt": "2026-11-27T10:00:00Z",
-            "remaining": 20,
-            "livestreamId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
-            "targetAccountId": null,
-            "inWallet": false
-          }
-        }
+        "schemaVersion": "1", "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:e7f3a1:9", "seq": 9, "cursor": "e7f3a1:9",
+        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b", "type": "LIVE_PRODUCT_CHANGED", "occurredAt": "2026-11-27T09:16:10Z", "entityVersion": 5,
+        "payload": { "changed": ["price"], "item": { "liveProductId": "a1000000-0000-4000-8000-000000000002", "productId": "b1000000-0000-4000-8000-000000000002", "variantId": null, "name": "Nồi chiên không dầu AF-500", "category": "noi_chien_khong_dau", "attributes": {}, "price": 1700000, "originalPrice": 1790000, "stock": 5, "isPinned": true, "version": 5 } }
       },
       {
-        "schemaVersion": "1",
-        "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:48",
-        "seq": 48,
-        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
-        "type": "LIVE_VOUCHER_ENDED",
-        "occurredAt": "2026-11-27T10:00:00Z",
-        "entityVersion": null,
+        "schemaVersion": "1", "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:e7f3a1:10", "seq": 10, "cursor": "e7f3a1:10",
+        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b", "type": "LIVE_PRODUCT_CHANGED", "occurredAt": "2026-11-27T09:17:00Z", "entityVersion": 6,
+        "payload": { "changed": ["price"], "item": { "liveProductId": "a1000000-0000-4000-8000-000000000002", "productId": "b1000000-0000-4000-8000-000000000002", "variantId": null, "name": "Nồi chiên không dầu AF-500", "category": "noi_chien_khong_dau", "attributes": {}, "price": 1590000, "originalPrice": 1790000, "stock": 5, "isPinned": true, "version": 6 } }
+      },
+      {
+        "schemaVersion": "1", "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:e7f3a1:11", "seq": 11, "cursor": "e7f3a1:11",
+        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b", "type": "LIVE_PRODUCT_CHANGED", "occurredAt": "2026-11-27T09:17:31Z", "entityVersion": 7,
+        "payload": { "changed": ["stock"], "item": { "liveProductId": "a1000000-0000-4000-8000-000000000002", "productId": "b1000000-0000-4000-8000-000000000002", "variantId": null, "name": "Nồi chiên không dầu AF-500", "category": "noi_chien_khong_dau", "attributes": {}, "price": 1590000, "originalPrice": 1790000, "stock": 4, "isPinned": true, "version": 7 } }
+      },
+      {
+        "schemaVersion": "1", "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:e7f3a1:12", "seq": 12, "cursor": "e7f3a1:12",
+        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b", "type": "LIVE_VOUCHER_ENDED", "occurredAt": "2026-11-27T10:00:00Z", "entityVersion": null,
         "payload": { "voucherId": "d1000000-0000-4000-8000-000000000001", "code": "LIVE200K" }
       },
       {
-        "schemaVersion": "1",
-        "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:49",
-        "seq": 49,
-        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
-        "type": "ORDER_STATUS_CHANGED",
-        "occurredAt": "2026-11-27T09:30:00Z",
-        "entityVersion": null,
-        "payload": { "orderId": "f1000000-0000-4000-8000-000000000001", "operationId": "order:task_01J9", "oldStatus": "Pending", "newStatus": "Cancelled" }
-      },
-      {
-        "schemaVersion": "1",
-        "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:50",
-        "seq": 50,
-        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
-        "type": "GRANT_REVOKED",
-        "occurredAt": "2026-11-27T09:40:00Z",
-        "entityVersion": null,
-        "payload": { "grantId": "6f1c2a8e-3d4b-4c55-9a10-2b7e8f9d0a11" }
-      },
-      {
-        "schemaVersion": "1",
-        "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:51",
-        "seq": 51,
-        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
-        "type": "LIVE_ENDED",
-        "occurredAt": "2026-11-27T10:05:00Z",
-        "entityVersion": null,
+        "schemaVersion": "1", "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:e7f3a1:13", "seq": 13, "cursor": "e7f3a1:13",
+        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b", "type": "LIVE_ENDED", "occurredAt": "2026-11-27T10:05:00Z", "entityVersion": null,
         "payload": { "endedAt": "2026-11-27T10:05:00Z" }
+      }
+    ],
+    "liveStartedExample": {
+      "note": "Phát khi live chuyển sang trạng thái live. Trong dòng thời gian này nó là seq 1, trước snapshot.",
+      "schemaVersion": "1", "eventId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b:e7f3a1:1", "seq": 1, "cursor": "e7f3a1:1",
+      "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b", "type": "LIVE_STARTED", "occurredAt": "2026-11-27T09:00:01Z", "entityVersion": null,
+      "payload": { "startedAt": "2026-11-27T09:00:00Z" }
+    },
+    "grantExamples": [
+      {
+        "schemaVersion": "1", "eventId": "grant:5a8e0c3b-2d41-4f6a-9b7c-1e2f3a4b5c6d", "seq": null, "cursor": null,
+        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b", "type": "ORDER_STATUS_CHANGED", "occurredAt": "2026-11-27T09:40:01Z", "entityVersion": null,
+        "payload": { "orderId": "f1000000-0000-4000-8000-000000000001", "operationId": "order:task_01J9:2", "oldStatus": "Pending", "newStatus": "Cancelled" }
+      },
+      {
+        "schemaVersion": "1", "eventId": "grant:7c9d1e2f-3a4b-4c5d-8e6f-0a1b2c3d4e5f", "seq": null, "cursor": null,
+        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b", "type": "GRANT_REVOKED", "occurredAt": "2026-11-27T10:10:00Z", "entityVersion": null,
+        "payload": { "grantId": "6f1c2a8e-3d4b-4c55-9a10-2b7e8f9d0a11" }
       }
     ],
     "cursorExpired": {
       "httpStatus": 410,
-      "body": { "success": false, "data": null, "error": { "code": "CURSOR_EXPIRED", "message": "Cursor quá cũ, lấy snapshot mới" } }
+      "body": { "success": false, "data": null, "error": { "code": "CURSOR_EXPIRED", "message": "Cursor không còn hợp lệ, lấy snapshot mới" } }
     }
   },
 
   "agentInternal": {
-    "note": "Không đi qua mạng; ghi ở đây để hai phía cùng hiểu event nội bộ của Agent.",
+    "note": "Không đi qua mạng. Agent dùng giờ nhận của chính nó cho cả câu nói và event ghim (cùng một đồng hồ). Câu nói bắt đầu trong vòng 3 giây quanh một lần đổi ghim mà không nhắc tên món → không gắn sản phẩm.",
     "SELLER_SPEECH": {
       "speechId": "s_0007",
       "text": "con này năm phẩy năm lít nha cả nhà",
