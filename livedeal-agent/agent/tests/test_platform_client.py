@@ -98,3 +98,9 @@ async def test_exchange_code(respx_mock):
     info = await AgentApiClient.exchange_code(BASE, "livedeal", "secret", "code-1")
     assert info.grant_token == "g" and info.scopes == ["live.read"]
     assert route.calls.last.request.headers["X-Agent-Client"] == "livedeal"
+
+
+async def test_stream_waits_and_retries_when_rate_limited(respx_mock):
+    respx_mock.get(f"{API}/lives/L1/events").mock(side_effect=[
+        err(429, "RATE_LIMITED"), httpx.Response(408), sse(event(9, "LIVE_ENDED"))])
+    assert [e.seq async for e in client().stream_events("L1", 8)] == [9]

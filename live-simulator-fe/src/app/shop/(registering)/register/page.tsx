@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { AxiosError } from "axios";
 import { registerShop } from "@/services/api/shop/shop";
+import { refreshToken } from "@/services/api/auth/authentication";
 import { Button } from "@/components/ui/button";
 import { Province, Ward } from "@/types/address/address";
 import {
@@ -150,6 +151,8 @@ function Page() {
         userData.shopId = shopId;
         localStorage.setItem("userData", JSON.stringify(userData));
       }
+      // the current token was issued without a ShopId; get one that has it
+      await refreshToken();
       toast.success("Đơn đăng ký cửa hàng thành công");
       router.push("/shop/pending-register");
     } catch (error: unknown) {

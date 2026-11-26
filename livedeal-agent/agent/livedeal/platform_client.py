@@ -140,7 +140,7 @@ class AgentApiClient:
                 async with aconnect_sse(self._http, "GET", f"/lives/{live_id}/events",
                                         params=params, timeout=STREAM_TIMEOUT) as source:
                     status = source.response.status_code
-                    if 400 <= status < 500:
+                    if 400 <= status < 500 and status not in (408, 429):  # those two pass with time
                         await source.response.aread()
                         _unwrap(source.response)
                     if status == 200:

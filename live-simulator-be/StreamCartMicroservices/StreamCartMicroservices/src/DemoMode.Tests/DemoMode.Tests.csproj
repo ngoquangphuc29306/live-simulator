@@ -15,5 +15,6 @@
     <ProjectReference Include="..\AccountService\AccountService.Application\AccountService.Application.csproj" />
     <ProjectReference Include="..\ShopService\ShopService.Application\ShopService.Application.csproj" />
     <ProjectReference Include="..\LivestreamService\LivestreamService.Application\LivestreamService.Application.csproj" />
+    <ProjectReference Include="..\LivestreamService\LivestreamService.Infrastructure\LivestreamService.Infrastructure.csproj" />
   </ItemGroup>
 </Project>

@@ -1,4 +1,5 @@
 """Deterministic PASS / FAIL / UNKNOWN. No LLM here: money and hard conditions are code's job."""
+import math
 import re
 import unicodedata
 from typing import Literal
@@ -10,6 +11,7 @@ from livedeal.models import CartItem, Fact, Quote, ShoppingTask, SpecConstraint
 Verdict = Literal["PASS", "FAIL", "UNKNOWN"]
 WORST = {"PASS": 0, "UNKNOWN": 1, "FAIL": 2}
 TRUSTED_SOURCES = {"cart", "shop_reply"}
+THOUSANDS = re.compile(r"[1-9]\d{0,2}([.,]\d{3})+")
 
 
 class Evaluation(BaseModel):
@@ -29,11 +31,21 @@ def _words(text: str) -> list[str]:
 
 
 def _comparable(value) -> float | str:
-    """Numbers (including "5,5") compare as numbers, everything else as accent-free text."""
-    try:
-        return float(str(value).strip().replace(",", "."))
-    except ValueError:
-        return " ".join(_words(value))
+    """Numbers (including "5,5") compare as numbers, everything else as accent-free text.
+
+    "1.500" / "1,000" may be 1.5 or 1500, and "inf" is not a measurement: both stay text,
+    so a numeric constraint on them is UNKNOWN.
+    """
+    text = str(value).strip()
+    if not THOUSANDS.fullmatch(text):
+        try:
+            number = float(text.replace(",", "."))
+        except ValueError:
+            pass
+        else:
+            if math.isfinite(number):
+                return number
+    return " ".join(_words(value))
 
 
 def _known_value(key: str, item: CartItem, facts: list[Fact]) -> tuple[float | str | None, bool]:
@@ -65,8 +77,9 @@ def _category_matches(task: ShoppingTask, item: CartItem) -> bool:
     category = item.attributes.get("category")
     if category and _words(category) == _words(task.product.category):
         return True
-    query = _words(task.product.query)
-    return bool(query) and set(query) <= set(_words(item.name))
+    query, name = _words(task.product.query), _words(item.name)
+    # The name must also open with the same noun: "Giấy lót nồi chiên ..." is an accessory, not a fryer.
+    return bool(query) and name[:1] == query[:1] and set(query) <= set(name)
 
 
 def evaluate(task: ShoppingTask, item: CartItem, facts: list[Fact], quote: Quote | None) -> Evaluation:

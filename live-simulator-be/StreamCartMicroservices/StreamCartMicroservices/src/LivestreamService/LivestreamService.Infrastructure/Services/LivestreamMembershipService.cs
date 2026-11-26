@@ -1,4 +1,5 @@
-﻿using LivestreamService.Application.DTOs;
+﻿using Shared.Common;
+using LivestreamService.Application.DTOs;
 using LivestreamService.Application.Interfaces;
 using Microsoft.Extensions.Logging;
 using System;
@@ -21,6 +22,12 @@ namespace LivestreamService.Application.Services
 
         public async Task<MembershipValidationResult> ValidateRemainingLivestreamTimeAsync(Guid shopId)
         {
+            if (DemoMode.IsOn)
+            {
+                // A self-registered shop has no paid membership and an empty wallet, so it could never go live.
+                return new MembershipValidationResult { IsValid = true, RemainingMinutes = 600 };
+            }
+
             try
             {
                 var membership = await _shopServiceClient.GetActiveShopMembershipAsync(shopId);

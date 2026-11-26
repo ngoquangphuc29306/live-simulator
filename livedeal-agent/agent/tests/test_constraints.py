@@ -103,3 +103,16 @@ def test_string_specs_and_soft_preferences():
     facts = [fact("den", attribute="color"), fact(12, attribute="warranty_months")]
     result = evaluate(task(specs=specs, soft=soft), item(), facts, None)
     assert result.specs == {"color": "PASS"} and result.soft_met == 1
+
+
+def test_numbers_that_look_like_thousands_or_infinity_are_unknown():
+    specs = [{"key": "power_w", "op": "<=", "value": 800}]
+    for raw in ("1.500", "1,000", "2.000.000", "inf", "nan"):
+        result = evaluate(task(specs=specs), item(attributes={"power_w": raw}), [], None)
+        assert result.specs["power_w"] == "UNKNOWN", raw
+
+
+def test_accessory_named_after_the_product_is_the_wrong_category():
+    for name in ("Giấy lót nồi chiên không dầu", "Nắp thay thế cho nồi chiên không dầu"):
+        assert evaluate(task(), item(name=name), [], None).category == "FAIL", name
+    assert evaluate(task(), item(name="Nồi AF-500 chiên không dầu 5L"), [], None).category == "PASS"

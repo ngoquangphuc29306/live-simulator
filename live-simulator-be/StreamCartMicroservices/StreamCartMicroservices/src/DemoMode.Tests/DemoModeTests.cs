@@ -109,4 +109,29 @@ public class DemoModeTests : IDisposable
 
         Assert.Equal(approved, live.ApprovalStatusContent);
     }
+
+    [Fact]
+    public async Task A_brand_new_shop_can_go_live_in_demo_mode()
+    {
+        SetDemo("true");
+        var service = new LivestreamService.Application.Services.LivestreamMembershipService(
+            Mock.Of<IShopServiceClient>(), NullLogger<LivestreamService.Application.Services.LivestreamMembershipService>.Instance);
+
+        var result = await service.ValidateRemainingLivestreamTimeAsync(Guid.NewGuid());
+
+        Assert.True(result.IsValid);
+        Assert.True(result.RemainingMinutes > 0);
+    }
+
+    [Fact]
+    public async Task Without_demo_mode_a_shop_without_membership_still_cannot_go_live()
+    {
+        SetDemo(null);
+        var service = new LivestreamService.Application.Services.LivestreamMembershipService(
+            Mock.Of<IShopServiceClient>(), NullLogger<LivestreamService.Application.Services.LivestreamMembershipService>.Instance);
+
+        var result = await service.ValidateRemainingLivestreamTimeAsync(Guid.NewGuid());
+
+        Assert.False(result.IsValid);
+    }
 }
