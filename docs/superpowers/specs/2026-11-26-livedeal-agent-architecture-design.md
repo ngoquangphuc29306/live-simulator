@@ -485,6 +485,7 @@ Người dùng mở live ở tab khác (web nền tảng) để thấy comment �
 ## 14. Việc để người build quyết
 
 - **[Chốt]** Phía Agent dùng framework agent: **Python + LangGraph** (một thread mỗi task, checkpointer, `interrupt()` cho xác nhận đơn và xin quyền) + chat model của LangChain cho LLM; FastAPI cho Console API; Console là Next.js riêng. Quyết định vẫn là code trong các node, LLM không tự gọi tool.
+- **[Chốt]** Agent có PostgreSQL riêng (container `agent-db`, tách khỏi database nền tảng); checkpoint LangGraph (`AsyncPostgresSaver`) cũng nằm ở đây.
 - Gemini hay OpenAI, prompt cụ thể **[Builder]**, giữ sau một LLM Gateway.
 - Lưu event SSE bằng Redis stream hay bảng **[Builder]**.
 - Cách bọc logic hub thành endpoint nội bộ cho AgentApi **[Builder]**.
