@@ -29,16 +29,27 @@ npm run dev
 
 Địa chỉ mặc định của API là `http://localhost:8000` (API Gateway). Video cần máy chủ LiveKit tại `ws://localhost:7880`.
 
-## Chạy backend (chưa kiểm chứng)
+## Chạy backend trên máy
 
-Đặt `DEMO_MODE=true` trong `.env` cho bản giám khảo tự test: tài khoản được xác thực ngay khi đăng ký, shop và nội dung live được duyệt tự động. Bỏ trống để giữ quy trình gốc.
+Cần Docker Desktop và .NET SDK. Trong `live-simulator-be/StreamCartMicroservices/StreamCartMicroservices`:
 
 ```powershell
-cd live-simulator-be/StreamCartMicroservices/StreamCartMicroservices
-docker compose up --build
+copy .env.example .env   # rồi thay mọi change-me
 ```
 
-`docker-compose.yml` không tự dựng PostgreSQL và MongoDB, cần chuẩn bị riêng.
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build postgres mongo rabbitmq livekit account-service shop-service product-service livestream-service cart-service order-service api-gateway
+```
+
+```powershell
+./scripts/init-db.ps1   # tạo bảng; thêm -Reset để xoá dữ liệu cũ rồi tạo lại
+```
+
+API Gateway: `http://localhost:8000`, LiveKit: `ws://localhost:7880`. Các service thanh toán, giao hàng, thông báo, chatbot không cần cho bản demo nên không chạy.
+
+`DEMO_MODE=true` (mặc định trong `.env.example`): đăng ký xong đăng nhập được ngay, shop và live được duyệt tự động, không cần mua gói thành viên. Bỏ trống để giữ quy trình gốc.
+
+Upload ảnh (logo shop, ảnh sản phẩm) cần một project Appwrite (`APPWRITE_*`). Để trống thì upload lỗi.
 
 ## Clone trên Windows
 

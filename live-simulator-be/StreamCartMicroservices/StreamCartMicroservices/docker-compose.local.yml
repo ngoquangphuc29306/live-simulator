@@ -1,0 +1,87 @@
+# Local machine only. Use together with docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d <services>
+# Every published port is bound to 127.0.0.1.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    networks:
+      - app-network
+
+  mongo:
+    image: mongo:7
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    restart: unless-stopped
+    networks:
+      - app-network
+
+  rabbitmq:
+    ports: !override
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+
+  # The base file mounts TLS certificates and enables TURN; neither exists on a laptop.
+  livekit:
+    ports: !override
+      - "127.0.0.1:7880:7880"
+      - "127.0.0.1:7881:7881"
+      - "127.0.0.1:7882:7882/udp"
+    volumes: !override
+      - ./livekit.local.yaml:/etc/livekit.yaml:ro
+    environment: !override
+      - "LIVEKIT_KEYS=${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"
+    command: --config /etc/livekit.yaml --node-ip 127.0.0.1
+
+  account-service:
+    ports: !override ["127.0.0.1:7022:80"]
+    environment:
+      - ConnectionStrings__PostgreSQL=Host=${POSTGRES_HOST};Port=5432;Database=${POSTGRES_DB}_account;Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+    depends_on: !override
+      rabbitmq: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+  shop-service:
+    ports: !override ["127.0.0.1:7077:80"]
+    depends_on: !override
+      rabbitmq: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+  product-service:
+    ports: !override ["127.0.0.1:7005:80"]
+    depends_on: !override
+      rabbitmq: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+  cart-service:
+    ports: !override ["127.0.0.1:7228:80"]
+  order-service:
+    ports: !override ["127.0.0.1:7135:80"]
+  livestream-service:
+    ports: !override ["127.0.0.1:7041:80"]
+
+  # The base gateway also waits for payment-service, which the contest demo does not run.
+  api-gateway:
+    ports: !override ["127.0.0.1:8000:80"]
+    depends_on: !override
+      - account-service
+      - shop-service
+      - product-service
+      - cart-service
+      - order-service
+      - livestream-service
+
+volumes:
+  mongo_data:
