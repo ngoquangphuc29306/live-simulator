@@ -54,7 +54,7 @@ Môi trường là **live-simulator** (fork stream-cart: Next.js + .NET microser
 |---|---|
 | Độ trễ | Người bán nói xong → có chữ ≤ 3 giây; event → quyết định ≤ 3 giây; phát hiện thiếu thông tin → comment hỏi ≤ 10 giây |
 | Độ đúng | 0 đơn vượt ngân sách, 0 hành động ngoài quyền, 0 comment trùng trong bộ kịch bản |
-| Chi phí | `maxLlmCalls` mỗi task; **60 phút nghe** mỗi task (hết thì dừng nghe, báo người dùng, vẫn theo dõi giá); ngân sách gọi LLM mỗi ngày toàn hệ thống (`LLM_DAILY_CALL_BUDGET`); báo khi chạm giới hạn |
+| Chi phí | `maxLlmCalls` mỗi task; **60 phút nghe** mỗi task (hết thì dừng nghe, báo người dùng, vẫn theo dõi giá); đặt hạn mức chi tiêu cứng trên tài khoản OpenAI thay cho đếm theo ngày trong code |
 | Đồng thời | Tối đa 10 task toàn hệ thống, 1 task đang chạy mỗi tài khoản |
 | Giải thích | Mọi hành động có lý do và bằng chứng (câu nói gốc, mốc thời gian) trên timeline |
 
@@ -311,7 +311,7 @@ Hàm hub được gọi "theo logic" nghĩa là AgentApi gọi một endpoint RE
 | # | Việc | Service | Chi tiết |
 |---|---|---|---|
 | BE1 | **AgentApi service** | mới | Mục 6 |
-| BE2 | **Voucher của phiên live** | ShopService + LivestreamService + FE seller | Thêm `ShopVoucher.LivestreamId?` và `ShopVoucher.TargetAccountId?` (mã riêng). Seller bấm "Tung mã" trong màn hình live → kích hoạt voucher, hub phát `LivestreamVoucherStarted { voucherId, code, type, value, minOrderAmount, maxValue, endsAt, targetAccountId? }`; hết hạn/tắt → `LivestreamVoucherEnded`. Voucher có `LivestreamId` chỉ áp cho đơn checkout từ live đó. |
+| BE2 | **Voucher của phiên live** | ShopService + LivestreamService + FE seller | Thêm `ShopVoucher.LivestreamId?` và `ShopVoucher.TargetAccountId?` (mã riêng). Seller bấm "Tung mã" trong màn hình live → kích hoạt voucher, hub phát `LivestreamVoucherStarted { voucherId, code, type, value, minOrderAmount, maxValue, endsAt, targetAccountId? }` (mã công khai tới group live; **mã riêng chỉ gửi tới đúng tài khoản `TargetAccountId`**, không phát ra group chung); hết hạn/tắt → `LivestreamVoucherEnded`. Voucher có `LivestreamId` chỉ áp cho đơn checkout từ live đó. |
 | BE3 | **Ví voucher người dùng** | ShopService | Bảng `CustomerVoucher { id, accountId, voucherId, claimedAt, usedAt?, orderId? }`. API: liệt kê ví, lưu mã, đánh dấu đã dùng khi checkout (cùng xử lý tạo đơn; huỷ đơn trả lại). Mã riêng (`TargetAccountId`) tự vào ví người nhận. |
 | BE4 | **Phí ship giả lập** | OrderService + ShopService | Checkout live hiện không gọi GHN mà **lấy `ShippingFee` do client gửi**. Sửa: server bỏ qua phí client gửi, dùng `Shop.SimulatedShippingFee` (cột mới, mặc định 20.000đ; 0 = freeship). Quote và checkout dùng cùng một hàm. |
 | BE5 | **Khoá quyền huỷ đơn** | OrderService | `POST /api/orders/{id}/cancel` hiện không có `[Authorize]`. Thêm kiểm: người huỷ là chủ đơn (Customer), shop của đơn (Seller) hoặc Admin. |
@@ -588,7 +588,7 @@ Người dùng mở live ở tab khác (web nền tảng) để thấy comment �
 | LiveKit | **[Chốt] LiveKit Cloud** gói miễn phí, chỉ đổi `LIVEKIT_URL/API_KEY/API_SECRET`; không tự dựng TURN/UDP |
 | LiveDeal Agent (Console + Runtime) | Deploy riêng (cùng VPS khác cổng, hoặc host khác); chỉ cần mạng tới `/agent-api` |
 | Bí mật | `JWT_SECRET`, client secret của Agent App, key LLM: chỉ trong env |
-| Giới hạn | Một task đang chạy mỗi tài khoản, 10 toàn hệ thống; `maxLlmCalls` mỗi task; **ngân sách LLM mỗi ngày** (env, hết thì từ chối task mới); rate limit đăng ký và Quick Demo ở Gateway |
+| Giới hạn | Một task đang chạy mỗi tài khoản, 10 toàn hệ thống; `maxLlmCalls` mỗi task; hạn mức chi tiêu cứng trên tài khoản OpenAI; rate limit đăng ký và Quick Demo ở Gateway |
 | Tài khoản | **[Chốt] Giám khảo tự đăng ký** trên nền tảng (một tài khoản seller để mở live, một tài khoản customer để giao việc cho Agent; có thể hai người, hoặc một người hai trình duyệt). `DEMO_MODE=true` (BE13). Hướng dẫn 3 bước trên trang chủ Console |
 | Nhiều giám khảo cùng lúc | Mỗi customer có grant riêng nên giỏ, đơn, hạn mức tách nhau. Agent Console **không có tài khoản riêng**: đăng nhập = kết nối grant với nền tảng (mục 6.2); phiên Console gắn với `accountId` của grant. **[Chốt]** một task đang chạy mỗi tài khoản, 10 task toàn hệ thống |
 

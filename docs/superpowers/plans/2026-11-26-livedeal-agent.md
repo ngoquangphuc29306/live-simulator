@@ -6,7 +6,7 @@
 
 **Architecture:** Một service Python (FastAPI) chứa Console API, Console (trang tĩnh) và Agent Runtime. Mỗi task có **một hàng đợi và một `TaskWorker`**; mọi thứ (event SSE, lời người bán, timer, nút bấm của người dùng) vào hàng đợi, worker lấy từng mục và gọi một `StateGraph` LangGraph (`thread_id = task_id`: perceive → evaluate → decide → act). **Checkpoint là nguồn sự thật duy nhất** của task. Không dùng `interrupt()`: chờ người dùng là một trạng thái, câu trả lời đến như event. Bên trong node, quyết định là code thuần; LLM (chat model LangChain, `with_structured_output`) chỉ trích điều kiện và trích thông số từ lời người bán. Câu hỏi gửi người bán do LLM viết, code kiểm trước khi gửi, sai thì dùng câu dự phòng theo mẫu. Agent chỉ nói chuyện với nền tảng qua `/agent-api/v1`.
 
-**Tech Stack:** Python 3.12, **LangGraph** (`langgraph`, `langgraph-checkpoint-postgres` — `AsyncPostgresSaver`), **LangChain** chat model `langchain-openai` (`ChatOpenAI`, model `gpt-5.4-mini`), SDK `openai` cho nghe (`gpt-transcribe`), LangSmith tracing tuỳ chọn (`LANGSMITH_API_KEY`), FastAPI, uvicorn, httpx (+ `httpx-sse`), SQLAlchemy 2 + **PostgreSQL** riêng của Agent (`asyncpg`; checkpointer dùng `psycopg`), pydantic v2, pytest + pytest-asyncio + respx; Console: Next.js 15 + Tailwind 4 (tông Momo `#a50064`).
+**Tech Stack:** Python 3.12, **LangGraph** (`langgraph`, `langgraph-checkpoint-postgres` — `AsyncPostgresSaver`), **LangChain** chat model `langchain-openai` (`ChatOpenAI`, model `gpt-5.4-mini`), SDK `openai` cho nghe (`gpt-transcribe`), LangSmith tracing tuỳ chọn (`LANGSMITH_API_KEY`), FastAPI, uvicorn, httpx (+ `httpx-sse`), SQLAlchemy 2 + **PostgreSQL** riêng của Agent (`asyncpg`; checkpointer dùng `psycopg`), pydantic v2, pytest + pytest-asyncio + respx; Console: trang tĩnh HTML/JS + Tailwind (tông Momo `#a50064`) do FastAPI phục vụ.
 
 **Spec:** `docs/superpowers/specs/2026-11-26-livedeal-agent-architecture-design.md` (mục 8–10).
 **Phụ thuộc:** Kế hoạch A (`docs/superpowers/plans/2026-11-26-platform-agent-api.md`). Hợp đồng: `docs/contract/agent-api-examples.json` (Task A-C), theo spec mục 6.4–6.5. Trước khi Agent API thật xong, test dùng `respx` và một `FakePlatform` trong `tests/fakes.py`.
@@ -25,7 +25,7 @@
 - Câu gửi người bán do LLM viết, chỉ từ tên món + thông số cần hỏi + 1–2 câu người bán vừa nói; qua `question_allowed` mới được gửi, không thì dùng `fallback_question`. Không chứa số tiền, số điện thoại, địa chỉ, link.
 - Mọi thứ của một sản phẩm (fact, câu hỏi, đánh giá, offer, thẻ) khoá theo `live_product_id` (một dòng giỏ live = sản phẩm + biến thể).
 - Đặt đơn: `operationId = order:{task_id}:{attempt}`, mỗi task tối đa một đơn. `attempt` tăng chỉ sau khi bị từ chối rõ ràng; timeout/5xx/`IN_PROGRESS` → tra `by-operation` rồi gửi lại cùng mã.
-- Hợp đồng hiện hành: `docs/contract/agent-api-examples.json` **v1.1.0**.
+- Hợp đồng hiện hành: `docs/contract/agent-api-examples.json` **v1.2.0**.
 
 ## Review Focus
 
@@ -134,7 +134,7 @@ livedeal-agent/scenarios/*.yaml
 - `db.py`: bỏ bảng `actions`, `processed_events` và hàm `mark_processed` (đã chuyển vào state graph, spec 8.8); bảng `tasks` chỉ còn tóm tắt (cột `sse_cursor` kiểu số đã bỏ ngày 26/11 — cursor nằm trong checkpoint).
 - `CartItem` thêm `category: str | None = None`; `_category_matches` dùng `item.category` trước, rồi `attributes["category"]`, rồi tên.
 - `Event`: `seq: int | None`, thêm `cursor: str | None` (event riêng của grant có `seq`, `cursor` = `null`).
-- Thêm model `Live`, `Voucher`, `Snapshot(cursor, live, items, vouchers)`, `QuoteLine`; `Quote` thêm `lines`; `Order` thêm `order_code`, `operation_id`, `created_at` — đúng mục `schemas` của contract v1.1.0.
+- Thêm model `Live`, `Voucher`, `Snapshot(cursor, live, items, vouchers)`, `QuoteLine`; `Quote` thêm `lines`; `Order` thêm `order_code`, `operation_id`, `created_at` — đúng mục `schemas` của contract v1.2.0.
 
 - [ ] **Step 1: Test** `test_variant_facts_do_not_leak` (fact màu của biến thể Đen không áp cho biến thể Trắng cùng sản phẩm), `test_strict_less_than` (`weight_kg < 2`, giá trị 2 → FAIL), `test_category_field_wins_over_name`.
 - [ ] **Step 2:** FAIL → **Step 3:** sửa → **Step 4:** toàn bộ test PASS.
@@ -149,7 +149,7 @@ livedeal-agent/scenarios/*.yaml
 - `get_snapshot(live_id) -> Snapshot` (`GET /lives/{id}/snapshot`); `get_cart(live_id) -> list[CartItem]` giữ cho Console.
 - `get_order_by_operation(operation_id) -> Order | None` (404 → `None`).
 - `get_media_token` trả thêm `identity`, `expires_at`.
-- `stream_events(live_id, cursor: str | None)`: cursor là chuỗi `"{epoch}:{seq}"`; nối lại dùng `event.cursor` của event của live cuối cùng (event riêng của grant không đổi cursor). HTTP 410 `CURSOR_EXPIRED` → raise `PlatformError("CURSOR_EXPIRED")` (runtime gọi snapshot lại); 408 và 429 → chờ rồi thử lại (đã có).
+- `stream_events(live_id, cursor: str | None, get_cursor: Callable[[], str | None] | None = None)`: cursor là chuỗi `"{epoch}:{seq}"`; khi rớt kết nối, nối lại bằng `get_cursor()` (cursor đã commit trong checkpoint do `TaskWorker` cung cấp) nếu có, không thì `event.cursor` cuối của live (event riêng của grant không đổi cursor) để không bỏ sót event còn trong hàng đợi. HTTP 410 `CURSOR_EXPIRED` → raise `PlatformError("CURSOR_EXPIRED")` (runtime gọi snapshot lại); 408 và 429 → chờ rồi thử lại (đã có).
 - Chỉ gửi `Idempotency-Key` ở comment, giỏ, đặt đơn, huỷ, claim (tham số `idem_key` bắt buộc ở các hàm đó); các POST khác không gửi.
 - `place_order(live_id, operation_id, items, voucher_code, payment_method, expected_total) -> Order`: không có `addressId`; dùng `operation_id` làm `Idempotency-Key`. Hết retry vì lỗi mạng → `PlatformError("NETWORK_ERROR")`; runtime giữ trạng thái `ORDERING` và gửi lại cùng mã.
 - Dữ liệu mẫu trong test lấy từ `docs/contract/agent-api-examples.json`.
@@ -174,13 +174,13 @@ livedeal-agent/scenarios/*.yaml
 **Files:** Create `livedeal/llm.py`, `tests/test_llm_parse.py`
 
 **Interfaces (Produces):**
-- `make_chat_model(api_key, model) -> BaseChatModel` trả `ChatOpenAI(model=model, temperature=0)` (mặc định `gpt-5.4-mini`). `class LlmGateway(chat_model: BaseChatModel)`: `async json(prompt_id:str, system:str, user:str, schema:type[BaseModel]) -> BaseModel|None` dùng `chat_model.with_structured_output(schema).ainvoke([SystemMessage(system), HumanMessage(user)])` (timeout 20 giây, thử lại 1 lần; lỗi mạng/schema → `None`). Ngân sách gọi mỗi ngày toàn hệ thống `LLM_DAILY_CALL_BUDGET` đếm trong bộ nhớ, về 0 lúc 0 giờ (shortcut: một tiến trình Agent; mất đếm khi khởi động lại); hết → `None`. Số lần gọi đếm trong state graph (runtime cộng và kiểm `max_llm_calls`), không đếm trong gateway. Ghi trace `prompt_id, tokens, latency_ms`.
+- `make_chat_model(api_key, model) -> BaseChatModel` trả `ChatOpenAI(model=model, temperature=0)` (mặc định `gpt-5.4-mini`). `class LlmGateway(chat_model: BaseChatModel)`: `async json(prompt_id:str, system:str, user:str, schema:type[BaseModel]) -> BaseModel|None` dùng `chat_model.with_structured_output(schema).ainvoke([SystemMessage(system), HumanMessage(user)])` (timeout 20 giây, thử lại 1 lần; lỗi mạng/schema → `None`). Số lần gọi đếm trong state graph (runtime cộng và kiểm `max_llm_calls`), không đếm trong gateway. Ghi trace `prompt_id, tokens, latency_ms`.
 - `CATEGORIES`: danh sách cố định khớp catalog mẫu (A11), ví dụ `noi_chien_khong_dau`, `am_sieu_toc`, `tai_nghe`, `may_xay`; parser phải chọn trong danh sách, không có → clarification.
 - `async parse_request(llm, text:str, max_total_vnd:int) -> RequestDraft`, `RequestDraft(product_query:str, category:str, specs:list[SpecConstraint], soft:list[SpecConstraint], clarifications:list[str])`. Quy tắc trong prompt: "ít nhất/phải/dưới" → hard; "ưu tiên/nếu được" → soft; đơn vị chuẩn hoá (`lít`→`capacity_liter`, `tháng bảo hành`→`warranty_months`). Không trích giá, số lượng, link (lấy từ form).
 - Kiểm sau LLM: key spec chỉ thuộc danh sách `KNOWN_SPEC_KEYS = {"capacity_liter","warranty_months","power_w","color","size","storage_gb","weight_kg"}`; key lạ → chuyển vào `clarifications`. Câu có số tiền khác `max_total_vnd` của form → thêm clarification. Console không cho bắt đầu khi `clarifications` còn phần tử.
 - Test dùng một `FakeLlm` cùng interface `json` (hoặc fake chat model của `langchain_core`) trả kết quả định sẵn, không gọi mạng.
 
-- [ ] **Step 1: Test** `test_unknown_spec_key_goes_to_clarifications`, `test_llm_none_returns_empty_draft_with_clarification`, `test_category_outside_list_is_clarification`, `test_money_in_text_differs_from_form_is_clarification`, `test_daily_budget_exhausted_returns_none`.
+- [ ] **Step 1: Test** `test_unknown_spec_key_goes_to_clarifications`, `test_llm_none_returns_empty_draft_with_clarification`, `test_category_outside_list_is_clarification`, `test_money_in_text_differs_from_form_is_clarification`.
 - [ ] **Step 2:** FAIL → **Step 3** → **Step 4:** PASS. **Step 5:** Commit `feat(agent): LLM gateway and request parsing`.
 
 ### Task B-S: Spike nghe tiếng Việt (làm đầu tiên, ngày 27/11)
@@ -265,7 +265,7 @@ livedeal-agent/scenarios/*.yaml
 - `GET /connect/start` → redirect `PLATFORM_BASE_URL/connect-agent?app={AGENT_CLIENT_ID}&state={random}` (state lưu cookie httpOnly 10 phút).
 - `GET /connect/callback?code&state` → kiểm state, `exchange_code`, lưu grant (token mã hoá Fernet), đặt cookie phiên ký `grant_id` (`HttpOnly; Secure; SameSite=Lax`) → redirect `/`. Đường đầy đủ `https://<agent>/api/connect/callback` = `AGENT_APP_REDIRECT_URI` đăng ký ở nền tảng.
 - `GET /me` → tài khoản + scope (để Console tắt ô quyền không có).
-- `POST /tasks/draft` body `{ text, live_url, shop_url?, quantity, max_total_vnd, close_mode, permissions }` → `resolve_link` + `parse_request` → `ShoppingTask` (DRAFT) + `clarifications`; quyền vượt scope → 400 `PERMISSION_NOT_GRANTED`; `max_total_vnd > grant.max_order_total_vnd` → 400 `OVER_GRANT_LIMIT`; link shop khác shop của live → 400 `SHOP_MISMATCH`; `auto_order` không có quyền đặt đơn → 400. `start` khi còn `clarifications` → 409; tài khoản đã có task đang chạy → 409 `TASK_RUNNING`. API chỉ nhận JSON.
+- `POST /tasks/draft` body `{ text, live_url, shop_url?, quantity, max_total_vnd, close_mode, permissions, deadline_at? }` → `resolve_link` + `parse_request` → `ShoppingTask` (DRAFT) + `clarifications`; quyền vượt scope → 400 `PERMISSION_NOT_GRANTED`; `max_total_vnd > grant.max_order_total_vnd` → 400 `OVER_GRANT_LIMIT`; link shop khác shop của live → 400 `SHOP_MISMATCH`; `auto_order` không có quyền đặt đơn → 400. `start` khi còn `clarifications` → 409; tài khoản đã có task đang chạy → 409 `TASK_RUNNING`. API chỉ nhận JSON.
 - `POST /tasks/{id}/start`, `POST /tasks/{id}/stop`, `POST /tasks/{id}/answer` body `{ question_id, answer, grant_permission? }`, `POST /tasks/{id}/confirm` body `{ card_id }`, `POST /tasks/{id}/reject` body `{ card_id }`, `POST /tasks/{id}/orders/{order_id}/cancel`. Answer / confirm / reject / stop gọi `runtime.submit_user_action` (đẩy vào hàng đợi), trả 202; kết quả hiện qua timeline.
 - `GET /tasks/{id}` đọc state bằng `graph.aget_state(config)`.
 - `GET /tasks/{id}` → task + state + điều kiện (✅/⏳/❌ theo `Evaluation`) + thẻ đang chờ + đơn; `GET /tasks/{id}/timeline` (SSE) → dòng trace mới.
@@ -297,7 +297,7 @@ livedeal-agent/scenarios/*.yaml
 
 **Files:** Create `livedeal-agent/Dockerfile`, sửa `livedeal-agent/docker-compose.yml` (thêm service `agent`), mục Agent trong `deploy/Caddyfile` (Kế hoạch A, Task A12)
 
-**Interfaces:** `https://agent.<platform-domain>` → Console; `/api` → FastAPI. Env như Global Constraints; `AGENT_PUBLIC_URL/api/connect/callback` khớp `AGENT_APP_REDIRECT_URI` của nền tảng. Ngân sách LLM mỗi ngày qua env `LLM_DAILY_CALL_BUDGET`.
+**Interfaces:** `https://agent.<platform-domain>` → Console; `/api` → FastAPI. Env như Global Constraints; `AGENT_PUBLIC_URL/api/connect/callback` khớp `AGENT_APP_REDIRECT_URI` của nền tảng.
 
 - [ ] **Step 1:** Build và chạy trên VPS.
 - [ ] **Step 2:** Nghiệm thu từ máy khác mạng: kịch bản spec mục 9 chạy hết; `python -m livedeal.scenario.runner` chạy được với URL công khai.

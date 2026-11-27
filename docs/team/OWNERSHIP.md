@@ -66,7 +66,7 @@ Mỗi module và mỗi file dùng chung có **đúng một primary owner** tại
 | Docker Compose cục bộ (`docker-compose.yml`, `.local.yml`) | P2 | P1 cần thêm biến môi trường → nhờ P2 |
 | Compose/cấu hình deploy (`docker-compose.prod.yml`, `deploy/**`) | P1 | |
 | `.env.example` của BE | P2 · của Agent | P3 |
-| Thư viện Python (`pyproject.toml`, `uv.lock`) | P3 | P1, P2 cần thư viện → nhắn P3 (đã thêm sẵn sáng 27: fastapi, uvicorn, langgraph, langgraph-checkpoint-postgres, langchain-openai, openai, livekit, pyyaml) |
+| Thư viện Python (`pyproject.toml`, `uv.lock`) | P3 | P1, P2 cần thư viện → nhắn P3 (P3 thêm sẵn trong B2b sáng 27: fastapi, uvicorn, langgraph, langgraph-checkpoint-postgres, langchain-openai, openai, livekit, pyyaml) |
 | Shared models Agent (`models.py`) | P3 | |
 | `Shared.Common` (.NET) | P1 | Policy `Internal` (claim `agent=true`) do P1 thêm trong A2 ngày 27/11; AgentApi (A7) dùng lại, cần sửa → PR cho P1 duyệt |
 | Spec, plans, tài liệu nhóm | Lead | |

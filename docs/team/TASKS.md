@@ -213,7 +213,7 @@ Mỗi task: đọc mục plan được tham chiếu trước khi code — plan c
 ### A5 — Quote duy nhất, phí ship giả lập, checkout theo mã thao tác
 - **Owner:** P1 · **P0** · TODO · **Ngày:** 28/11
 - **Dependency:** A3
-- **Mục tiêu:** `LiveOrderPricing.QuoteAsync`; checkout nội bộ theo `operationId` với trạng thái `Draft`/`Failed`; so `expectedTotal`; kiểm live đang phát; giữ tồn (A3) và trừ voucher có điều kiện theo `operationId`. Voucher kiểm theo trường hiện có; kiểm voucher live/mã riêng để A4.
+- **Mục tiêu:** `LiveOrderPricing.QuoteAsync`; checkout nội bộ theo `operationId` với trạng thái `Draft`/`Failed`; kiểm `operationId` đã tồn tại trước khi kiểm live đang phát; so `expectedTotal`; giữ tồn (A3) và trừ voucher có điều kiện theo `operationId`. Voucher kiểm theo trường hiện có; kiểm voucher live/mã riêng để A4.
 - **File:** `BE/src/OrderService/**`, `Shop.cs` (+`SimulatedShippingFee`) và migration ShopService, handler apply voucher, `BE/scripts/order-invariants.py`
 - **Interface ra:** `POST /api/orders/livestream/{id}/quote`; `POST /internal/orders/livestream/{id}/checkout` `{ operationId, accountId, items[], voucherCode?, paymentMethod, expectedTotal }`; `GET /internal/orders/by-operation/{operationId}`. Quote đúng schema `Quote` của contract.
 - **Tham chiếu:** Spec BE4, BE7 · Plan A Task A5
@@ -239,7 +239,7 @@ Mỗi task: đọc mục plan được tham chiếu trước khi code — plan c
 - **Tham chiếu:** Spec 8.1, 8.2, 8.9 · Plan B Task B8
 - **Acceptance:** test trong Plan B B8 xanh; trên trình duyệt chạy được kịch bản M3 (đủ Spec mục 9 bước 2–7 khi A4 xong).
 - **Test:** `uv run --directory livedeal-agent/agent pytest -q tests/test_console_api.py`
-- **Branch:** `p1/b8-console` · **Merge:** sau B7
+- **Branch:** `p1/b8-console-stub` (merge sáng 28/11 cho B10), rồi `p1/b8-console` (merge chiều 29/11 sau B7)
 
 ### A12b — Deploy bản đủ
 - **Owner:** P1 · **P0** · TODO · **Ngày:** 29/11 chiều
@@ -262,7 +262,7 @@ Mỗi task: đọc mục plan được tham chiếu trước khi code — plan c
 ### A4 — Voucher của live, mã riêng, ví voucher
 - **Owner:** P1 · **P1** · TODO · **Ngày:** 30/11
 - **Dependency:** A5, A9 (voucher riêng gửi qua kênh grant)
-- **Mục tiêu:** `ShopVoucher.LivestreamId`, `TargetAccountId`; `CustomerVoucher`; nút "Tung mã"; kiểm voucher live/mã riêng trong `LiveOrderPricing`; publish `LivestreamVoucherChanged`.
+- **Mục tiêu:** `ShopVoucher.LivestreamId`, `TargetAccountId`; `CustomerVoucher`; nút "Tung mã"; kiểm voucher live/mã riêng trong `LiveOrderPricing`; publish `LivestreamVoucherChanged` (mã riêng không broadcast ra group SignalR chung).
 - **File:** ShopService voucher + migration, `LiveOrderPricing.cs`, FE seller live page; consumer trong LivestreamService
 - **Interface ra:** schema `Voucher` của contract; event `LIVE_VOUCHER_STARTED/ENDED` (mã riêng chỉ cho grant người nhận — P2 nối vào A9).
 - **Tham chiếu:** Spec BE2, BE3 · Plan A Task A4
@@ -381,7 +381,7 @@ Mỗi task: đọc mục plan được tham chiếu trước khi code — plan c
 ### B4 — LLM gateway + hiểu yêu cầu
 - **Owner:** P3 · **P0** · TODO · **Ngày:** 27/11
 - **Dependency:** B2b
-- **Mục tiêu:** `LlmGateway` trên `ChatOpenAI` (`gpt-5.4-mini`, temperature 0, timeout 20 giây, thử lại 1 lần, ngân sách ngày); `parse_request` với `CATEGORIES` cố định và clarifications.
+- **Mục tiêu:** `LlmGateway` trên `ChatOpenAI` (`gpt-5.4-mini`, temperature 0, timeout 20 giây, thử lại 1 lần); `parse_request` với `CATEGORIES` cố định và clarifications.
 - **File:** `AG/agent/livedeal/llm.py`, `AG/agent/tests/test_llm_parse.py`
 - **Tham chiếu:** Spec 8.1 · Plan B Task B4
 - **Acceptance:** test Plan B B4 xanh (FakeLlm).

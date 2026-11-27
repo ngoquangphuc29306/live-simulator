@@ -88,7 +88,7 @@ Module mới đặt đúng chỗ plan ghi trong mục **Files** của task. Khô
 - Câu hỏi gửi người bán do **AI viết, code kiểm** (`question_allowed`); hỏng → câu mẫu dự phòng.
 - **Question Composer** (`compose_question`) chỉ nhận tên món, nhãn thông số cần hỏi và tối đa 2 câu người bán gần nhất. **Không** truyền ngân sách, giá tối đa, điều kiện khác của task, thông tin tài khoản, địa chỉ, chat. (Chỉ `parse_request` được thấy lời người dùng, kể cả ngân sách.)
 - Huỷ đơn chỉ mở ra (route AgentApi, nút Console) sau khi kiểm quyền chủ đơn và hoàn kho (A6) đã merge.
-- Giới hạn: 1 task chạy/tài khoản, 10 toàn hệ thống, `max_questions` 3, nghe tối đa 60 phút, `LLM_DAILY_CALL_BUDGET`.
+- Giới hạn: 1 task chạy/tài khoản, 10 toàn hệ thống, `max_questions` 3, nghe tối đa 60 phút, `max_llm_calls` mỗi task.
 
 ## 7. API Contract Rules
 

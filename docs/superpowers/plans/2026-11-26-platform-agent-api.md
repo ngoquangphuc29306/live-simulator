@@ -27,7 +27,7 @@
 - Sửa nghiệp vụ (giá, tồn, voucher, huỷ) áp cho **mọi người mua**, không chỉ Agent.
 - **Endpoint nội bộ** nằm dưới `/internal/...` của service và đòi claim `agent=true`; Gateway không route tiền tố này. Không đặt endpoint nội bộ dưới `/api/...`.
 - **Mã thao tác đặt đơn** `operationId` (Agent gửi `order:{taskId}:{attempt}`) đi suốt AgentApi → OrderService; khoá duy nhất ở bảng đơn.
-- Hợp đồng hiện hành: `docs/contract/agent-api-examples.json` **v1.1.0**. Response thật phải khớp mục `schemas` của file này.
+- Hợp đồng hiện hành: `docs/contract/agent-api-examples.json` **v1.2.0**. Response thật phải khớp mục `schemas` của file này.
 - Bốn test đơn hàng bắt buộc (spec mục 16): gửi lại cùng `operationId` → một đơn; tổng khác `expectedTotal` → từ chối; vượt giới hạn grant → 403; hai người mua chiếc cuối → một đơn.
 - Hợp đồng: `docs/contract/agent-api-examples.json` (Task A-C). Đổi hợp đồng = sửa file đó trước.
 
@@ -165,7 +165,7 @@ Nếu không dùng được Appwrite: lưu ảnh vào thư mục volume của Ac
   - `POST /api/vouchers/{id}/launch` body `{ livestreamId }` (Seller, chủ shop) → set `LivestreamId`, `IsActive=true`, publish `LivestreamVoucherChanged { voucherId, livestreamId, started: true, code, type, value, minOrderAmount, maxValue, endsAt, targetAccountId }`; nếu `TargetAccountId` có giá trị thì tạo `CustomerVoucher` cho người đó.
   - `POST /api/vouchers/{id}/deactivate` (đã có) → thêm publish `started: false` nếu voucher có `LivestreamId`.
   - `GET /api/vouchers/livestream/{livestreamId}` → voucher đang chạy của live đó.
-- Produces hub events: `LivestreamVoucherStarted`, `LivestreamVoucherEnded` (payload như trên) tới group `livestream_{id}` và `livestream_viewers_{id}`.
+- Produces hub events: `LivestreamVoucherStarted`, `LivestreamVoucherEnded` (payload như trên) tới group `livestream_{id}` và `livestream_viewers_{id}` **chỉ khi `TargetAccountId` là null**. Voucher có `TargetAccountId` không phát ra group chung (chỉ gửi riêng tới kết nối của `TargetAccountId`, hoặc người nhận đọc từ ví) để không lộ mã riêng cho người xem khác.
 - Rule: voucher có `LivestreamId` chỉ hợp lệ cho đơn có cùng `LivestreamId`; voucher có `TargetAccountId` chỉ hợp lệ cho đúng tài khoản. Task này thêm hai kiểm đó vào `LiveOrderPricing` (Task A5) cùng test `Quote_VoucherOtherLive` (Reasons chứa `VOUCHER_INVALID:WRONG_LIVESTREAM`), `Quote_VoucherOtherAccount` (`VOUCHER_INVALID:NOT_TARGETED`).
 - Voucher có `TargetAccountId` không vào log chung của live (Task A9): `LivestreamVoucherChanged` của mã riêng chỉ chuyển thành event riêng cho grant của người nhận.
 
@@ -189,15 +189,15 @@ Nếu không dùng được Appwrite: lưu ảnh vào thư mục volume của Ac
 - Produces: `POST /api/orders/livestream/{livestreamId}/quote` (Customer) body `{ items: [{ livestreamProductId, quantity }], voucherCode? }` → `LiveQuoteResult`.
 - Produces (nội bộ, claim `agent=true`): `GET /internal/orders/by-operation/{operationId}` → đơn (đã thành công) hoặc 404.
 - Produces (nội bộ, claim `agent=true`): `POST /internal/orders/livestream/{livestreamId}/checkout` body `{ operationId, accountId, items[], voucherCode?, paymentMethod, expectedTotal }` → `{ orderId, status, total }`. Địa chỉ = địa chỉ mặc định của `accountId` (không có → 409 `NO_DEFAULT_ADDRESS`). Các bước:
-  0. Live không ở trạng thái `live` → 409 `LIVE_ENDED`, không tạo gì.
-  1. Đơn có `OperationId` này đã tồn tại: `Draft` (đang dở) → làm tiếp từ bước 3; `Pending` trở đi (đã thành công) → trả nguyên đơn, **không** quote, giữ tồn hay trừ voucher lần nữa; `Failed` → trả lại đúng lỗi lần trước.
-  2. Tạo đơn `Draft` có `OperationId` (thêm hai giá trị `Draft`, `Failed` vào enum `OrderStatus`, chỉ dùng trong checkout; Agent và màn hình seller không thấy hai trạng thái này) (chỉ mục duy nhất: hai request cùng mã thì một cái lỗi trùng → đọc lại đơn và đi tiếp như bước 1).
+  0. Kiểm đơn có `OperationId` này đã tồn tại **trước**: `Pending` trở đi (đã thành công) → trả nguyên đơn (kể cả khi live đã kết thúc), **không** quote, giữ tồn hay trừ voucher lần nữa; `Failed` → trả lại đúng lỗi lần trước; `Draft` (đang dở) → nếu live đã kết thúc thì release (nếu đã giữ), đánh dấu `Failed`, trả 409 `LIVE_ENDED`, ngược lại làm tiếp từ bước 3.
+  1. Live không ở trạng thái `live` → 409 `LIVE_ENDED`, không tạo gì.
+  2. Tạo đơn `Draft` có `OperationId` (thêm hai giá trị `Draft`, `Failed` vào enum `OrderStatus`, chỉ dùng trong checkout; Agent và màn hình seller không thấy hai trạng thái này) (chỉ mục duy nhất: hai request cùng mã thì một cái lỗi trùng → đọc lại đơn và đi tiếp như bước 0).
   3. `QuoteAsync` (voucher kiểm theo các trường đã có của `ShopVoucher`; kiểm `LivestreamId`/`TargetAccountId` thêm ở Task A4); voucher được yêu cầu mà không hợp lệ → đơn `Failed`, 400 `VOUCHER_INVALID`; `Total != expectedTotal` → đơn `Failed`, 409 `PRICE_CHANGED` kèm quote mới.
   4. Reserve từng dòng (Task A3) với `operationId` và `Version` trong quote; lỗi → release theo mã, đơn `Failed`, 409 `OUT_OF_STOCK`/`PRICE_CHANGED`.
   5. Áp voucher: sửa handler apply thành `UPDATE … SET UsedQuantity = UsedQuantity + 1 WHERE Id = @id AND UsedQuantity < AvailableQuantity`, ghi `(operationId, voucherId)` để gọi lặp không trừ thêm; lỗi → release, đơn `Failed`, 409 `VOUCHER_EXHAUSTED`.
   6. Đơn chuyển `Draft` → `Pending` (trạng thái chờ xác nhận như luồng cũ); trả kết quả.
 - Checkout web hiện có (`POST /api/orders/livestream/{id}/checkout`) dùng cùng hàm, tự sinh `operationId`, bỏ qua `UnitPrice`, `ShippingFee` từ client.
-- Tồn và voucher nằm ở hai database khác nhau: không có một giao dịch chung. Đơn `Pending` treo khi service chết giữa chừng được làm tiếp khi gửi lại cùng mã; nếu không ai gửi lại thì tồn bị giữ — chấp nhận cho demo.
+- Tồn và voucher nằm ở hai database khác nhau: không có một giao dịch chung. Đơn `Draft` treo khi service chết giữa chừng được làm tiếp khi gửi lại cùng mã; nếu không ai gửi lại thì tồn bị giữ — chấp nhận cho demo.
 
 - [ ] **Step 1: Test** (fake client):
 
@@ -211,7 +211,7 @@ Nếu không dùng được Appwrite: lưu ảnh vào thư mục volume của Ac
 ```
 
 - [ ] **Step 2:** FAIL → **Step 3:** cài đặt → **Step 4:** PASS.
-- [ ] **Step 5:** `BE/scripts/order-invariants.py` chạy trên stack Docker, in PASS/FAIL cho: (a) gửi cùng `operationId` 3 lần, có 2 lần song song → đúng một đơn, tồn chỉ trừ một lần, voucher chỉ trừ một lượt; (b) đổi giá rồi checkout với `expectedTotal` cũ → 409, không có đơn; (c) hai checkout song song vào món còn 1 → một đơn, một 409; (d) voucher sai → 400, không có đơn; (e) live đã kết thúc → 409 `LIVE_ENDED`.
+- [ ] **Step 5:** `BE/scripts/order-invariants.py` chạy trên stack Docker, in PASS/FAIL cho: (a) gửi cùng `operationId` 3 lần, có 2 lần song song → đúng một đơn, tồn chỉ trừ một lần, voucher chỉ trừ một lượt; (b) đổi giá rồi checkout với `expectedTotal` cũ → 409, không có đơn; (c) hai checkout song song vào món còn 1 → một đơn, một 409; (d) voucher sai → 400, không có đơn; (e) đặt mới khi live đã kết thúc → 409 `LIVE_ENDED`, nhưng gửi lại `operationId` của đơn đã tạo trước đó sau khi live kết thúc vẫn trả đơn cũ.
 - [ ] **Step 6:** Commit `feat(order): server-side quote and checkout by operation id`.
 
 ### Task A6: Quyền huỷ đơn và trả tài nguyên (BE5, BE12)
@@ -280,7 +280,7 @@ Nếu không dùng được Appwrite: lưu ảnh vào thư mục volume của Ac
 - `LivePoller` (`BackgroundService`): mỗi 1,5 giây, với mỗi live đang có SSE mở, trong khoá của live đó: đọc trạng thái live, giỏ live, voucher **công khai** của live (`TargetAccountId` null; voucher trong event có `inWallet = null`); voucher riêng của người dùng đang nghe được so riêng và gửi qua `GrantChannels`; so với mốc; mỗi khác biệt → `Append`; mốc = dữ liệu vừa đọc. Món đổi bất kỳ trường nào → một `LIVE_PRODUCT_CHANGED` mang toàn bộ item và `changed: [...]`; ghim chuyển từ A sang B → hai event.
 - `GET /agent-api/v1/lives/{liveId}/snapshot`: trong khoá của live, chạy một lần poll (phát event nếu mốc cũ khác), rồi trả `{ cursor, live, items, vouchers }` đúng dữ liệu vừa dùng làm mốc, cộng thêm mã riêng và trạng thái ví của chính người gọi (không đưa vào mốc chung). Live chưa từng được theo dõi → snapshot tạo mốc đầu tiên.
 - `GrantChannels`: kết nối SSE theo grant. `ORDER_STATUS_CHANGED` (poller so trạng thái các đơn trong `grant_orders` của grant đang nghe) và `GRANT_REVOKED` gửi thẳng vào kênh của đúng grant, `seq = null`, `cursor = null`, `eventId = "grant:{uuid}"`, không ghi vào `LiveEventLog`, không phát lại.
-- `GET /agent-api/v1/lives/{liveId}/events?cursor={epoch:seq}` (`text/event-stream`), envelope đúng contract v1.1.0. `cursor` hợp lệ → phát lại các event sau nó rồi phát trực tiếp; `Expired` → HTTP 410 `CURSOR_EXPIRED`. `: ping` mỗi 15 giây. Kiểm grant mỗi 10 giây; thu hồi → `GRANT_REVOKED` rồi đóng.
+- `GET /agent-api/v1/lives/{liveId}/events?cursor={epoch:seq}` (`text/event-stream`), envelope đúng contract v1.2.0. `cursor` hợp lệ → phát lại các event sau nó rồi phát trực tiếp; `Expired` → HTTP 410 `CURSOR_EXPIRED`. `: ping` mỗi 15 giây. Kiểm grant mỗi 10 giây; thu hồi → `GRANT_REVOKED` rồi đóng.
 
 - [ ] **Step 1: Test** `Replay_FromCursor_SendsOnlyNewer`, `CursorFromOtherEpoch_Is410`, `Snapshot_IsPollerBaseline_NoChangeLostBeforeFirstPoll`, `PinMovesFromAToB_IsTwoEvents`, `GrantEvent_NotSentToOtherGrant`, `TargetedVoucher_NotInLiveLog`, `GrantEvent_NotReplayed`, `Revoke_DuringStream_EmitsGrantRevokedAndCloses`, `ContractShape_MatchesExamples` (snapshot + một event mỗi loại).
 - [ ] **Step 2:** FAIL → **Step 3:** cài đặt → **Step 4:** PASS.
