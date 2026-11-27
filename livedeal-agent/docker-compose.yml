@@ -1,5 +1,5 @@
 # The Agent's own infrastructure. It never shares a database with the platform.
-#   docker compose up -d
+#   docker compose up -d --build
 services:
   agent-db:
     image: postgres:16-alpine
@@ -16,6 +16,28 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+    restart: unless-stopped
+
+  agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      agent-db:
+        condition: service_healthy
+    ports:
+      - "8100:8100"
+    environment:
+      - PLATFORM_BASE_URL=${PLATFORM_BASE_URL:-http://host.docker.internal:8000}
+      - AGENT_CLIENT_ID=${AGENT_CLIENT_ID:-livedeal}
+      - AGENT_CLIENT_SECRET=${AGENT_CLIENT_SECRET:-}
+      - AGENT_PUBLIC_URL=${AGENT_PUBLIC_URL:-http://localhost:8100}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - LLM_MODEL=${LLM_MODEL:-gpt-5.4-mini}
+      - STT_MODEL=${STT_MODEL:-gpt-transcribe}
+      - SPEECH_NEEDS_CONFIRM=${SPEECH_NEEDS_CONFIRM:-false}
+      - TOKEN_ENC_KEY=${TOKEN_ENC_KEY:-}
+      - DATABASE_URL=postgresql+asyncpg://livedeal:${AGENT_DB_PASSWORD:?set AGENT_DB_PASSWORD in livedeal-agent/.env}@agent-db:5432/livedeal
     restart: unless-stopped
 
 volumes:
