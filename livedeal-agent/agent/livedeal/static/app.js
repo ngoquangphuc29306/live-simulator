@@ -1,0 +1,161 @@
+// Agent Console. All server text goes in through textContent, never innerHTML.
+const $ = (id) => document.getElementById(id)
+const money = (value) => `${Number(value).toLocaleString('vi-VN')}đ`
+const VERDICT = { PASS: '✅', UNKNOWN: '⏳', FAIL: '❌' }
+const STATUS = {
+  DRAFT: 'nháp', WATCHING: 'đang theo dõi', EVALUATING: 'đang đánh giá', WAITING_REPLY: 'chờ shop trả lời',
+  ASKING_USER: 'cần bạn trả lời', AWAITING_CONFIRMATION: 'chờ bạn xác nhận', ORDERING: 'đang đặt đơn',
+  ORDERED: 'đã đặt đơn', CANCELLED: 'đã huỷ', ENDED: 'đã kết thúc',
+}
+const FINISHED = ['ORDERED', 'CANCELLED', 'ENDED']
+
+let taskId = localStorage.getItem('taskId')
+let view = null
+let source = null
+let poll = null
+
+async function api(path, body) {
+  const response = await fetch(`/api${path}`, body === undefined ? undefined : {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw Object.assign(new Error(data.message || 'Có lỗi, thử lại sau'), { status: response.status })
+  return data
+}
+
+function show(error) {
+  $('error').textContent = error ? error.message : ''
+  $('error').hidden = !error
+}
+
+// Runs a user action; the button stays off until it finishes so a double click sends once.
+async function run(button, action) {
+  button.disabled = true
+  try {
+    show(null)
+    await action()
+    await refresh()
+  } catch (error) {
+    show(error)
+  } finally {
+    button.disabled = false
+  }
+}
+
+function render() {
+  const { task, status } = view
+  $('empty').hidden = true
+  $('task').hidden = false
+  $('status').textContent = `· ${STATUS[status] || status}`
+  $('summary').textContent = `“${task.text}” — tối đa ${money(task.hard.maxTotalVnd)}, số lượng ${task.quantity}` +
+    (task.hard.specs.length ? ` · ${task.hard.specs.map((s) => `${s.key} ${s.op} ${s.value}`).join(', ')}` : '')
+  $('clarifications').replaceChildren(...task.clarifications.map((text) => Object.assign(document.createElement('li'), { textContent: text })))
+  $('open-live').href = /^https?:\/\//.test(task.liveUrl) ? task.liveUrl : '#'
+  $('start').hidden = status !== 'DRAFT'
+  $('start').disabled = task.clarifications.length > 0
+  $('stop').hidden = status === 'DRAFT' || FINISHED.includes(status)
+
+  const conditions = Object.entries(view.evaluation || {}).map(([key, verdict]) => `${key} ${VERDICT[verdict] || verdict}`)
+  $('conditions').textContent = [view.candidate && `Ứng viên: ${view.candidate}`, conditions.join(' · ')].filter(Boolean).join(' — ')
+
+  $('card').hidden = !view.card
+  if (view.card) {
+    $('card-text').textContent = `${view.card.name || 'Đề xuất đặt đơn'}: tổng ${money(view.card.total)}, thanh toán khi nhận hàng.`
+    $('confirm').textContent = `Xác nhận ${money(view.card.total)}`
+  }
+  $('question').hidden = !view.question_for_user
+  if (view.question_for_user) $('question-text').textContent = view.question_for_user.text
+  $('order').hidden = !view.order
+  if (view.order) $('order').textContent = `Đơn ${view.order.order_code || view.order.orderCode}: ${money(view.order.total)}`
+}
+
+async function refresh() {
+  if (!taskId) return
+  view = await api(`/tasks/${taskId}`)
+  render()
+  if (view.status !== 'DRAFT' && !source) listen()
+  if (view.status !== 'DRAFT' && !FINISHED.includes(view.status) && !poll) poll = setInterval(() => refresh().catch(show), 1500)
+  if (FINISHED.includes(view.status)) {
+    clearInterval(poll)
+    poll = null
+  }
+}
+
+function listen() {
+  $('timeline').replaceChildren()
+  source = new EventSource(`/api/tasks/${taskId}/timeline`)
+  // A reconnect resends the whole list, so start over each time the stream opens.
+  source.onopen = () => $('timeline').replaceChildren()
+  source.onmessage = (message) => {
+    const entry = JSON.parse(message.data)
+    const item = document.createElement('li')
+    item.textContent = entry.evidence.join(' · ') || entry.reason_code
+    $('timeline').append(item)
+    item.scrollIntoView({ block: 'nearest' })
+  }
+  source.addEventListener('end', () => source.close())
+}
+
+function follow(id) {
+  source?.close()
+  source = null
+  clearInterval(poll)
+  poll = null
+  taskId = id
+  localStorage.setItem('taskId', id)
+  $('timeline').replaceChildren()
+}
+
+$('form').addEventListener('submit', (event) => {
+  event.preventDefault()
+  run(event.submitter, async () => {
+    const permissions = {}
+    for (const box of document.querySelectorAll('input[data-scope]')) permissions[box.name] = box.checked
+    const created = await api('/tasks/draft', {
+      text: $('text').value.trim(), live_url: $('live_url').value.trim(), shop_url: $('shop_url').value.trim() || null,
+      quantity: Number($('quantity').value), max_total_vnd: Number($('max_total_vnd').value),
+      close_mode: $('close_mode').value, permissions,
+    })
+    follow(created.task.taskId)
+  })
+})
+
+$('start').onclick = (e) => run(e.target, () => api(`/tasks/${taskId}/start`, {}))
+$('stop').onclick = (e) => run(e.target, () => api(`/tasks/${taskId}/stop`, {}))
+$('confirm').onclick = (e) => run(e.target, () => api(`/tasks/${taskId}/confirm`, { card_id: view.card.card_id }))
+$('reject').onclick = (e) => run(e.target, () => api(`/tasks/${taskId}/reject`, { card_id: view.card.card_id }))
+const reply = (button, allowed) => run(button, () => api(`/tasks/${taskId}/answer`, {
+  question_id: view.question_for_user.question_id,
+  answer: allowed ? 'yes' : 'no',
+  grant_permission: allowed ? view.question_for_user.permission : null,
+}))
+$('allow').onclick = (e) => reply(e.target, true)
+$('deny').onclick = (e) => reply(e.target, false)
+
+async function boot() {
+  let me
+  try {
+    me = await api('/me')
+  } catch (error) {
+    $('connect').hidden = false
+    return
+  }
+  $('app').hidden = false
+  $('account').textContent = `Đã kết nối · giới hạn ${me.limits.maxOrderTotalVnd ? money(me.limits.maxOrderTotalVnd) : 'không đặt'}`
+  $('address').hidden = me.hasDefaultAddress !== false
+  for (const box of document.querySelectorAll('input[data-scope]')) {
+    if (!me.scopes.includes(box.dataset.scope)) {
+      box.checked = false
+      box.disabled = true
+    }
+  }
+  try {
+    await refresh()
+  } catch (error) {
+    if (error.status === 404) localStorage.removeItem('taskId')
+    else show(error)
+    taskId = null
+  }
+}
+
+boot()

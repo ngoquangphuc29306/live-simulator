@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LiveDeal Console</title>
+  <style>
+    :root { --momo: #a50064; --soft: #fdf0f7; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 15px/1.5 system-ui, sans-serif; color: #1f1f1f; background: #f7f7f8; }
+    header { background: var(--momo); color: #fff; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    main { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; gap: 16px; padding: 16px; max-width: 1100px; margin: 0 auto; }
+    @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+    section { background: #fff; border-radius: 12px; padding: 16px; }
+    h2 { margin: 0 0 12px; font-size: 16px; color: var(--momo); }
+    label { display: block; margin: 8px 0 2px; font-size: 13px; }
+    input, textarea, select { width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 8px; font: inherit; }
+    input[type=checkbox] { width: auto; margin-right: 6px; }
+    fieldset { border: 0; padding: 0; margin: 8px 0; }
+    button, a.button { background: var(--momo); color: #fff; border: 0; border-radius: 8px; padding: 9px 14px; font: inherit; cursor: pointer; text-decoration: none; display: inline-block; }
+    button.ghost { background: var(--soft); color: var(--momo); }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    .notice { background: var(--soft); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+    #timeline { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow: auto; }
+    #timeline li { border-left: 3px solid var(--momo); padding: 4px 10px; margin: 6px 0; background: #fafafa; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>LiveDeal — Agent săn deal trong live</strong>
+    <span id="account">Chưa kết nối</span>
+  </header>
+
+  <main id="connect" hidden>
+    <section style="grid-column: 1 / -1">
+      <h2>Kết nối với nền tảng livestream</h2>
+      <p>Cho phép LiveDeal xem live, hỏi shop và đặt đơn COD trong giới hạn bạn chọn. Bạn thu hồi được bất cứ lúc nào.</p>
+      <a class="button" href="/api/connect/start">Kết nối tài khoản</a>
+    </section>
+  </main>
+
+  <main id="app" hidden>
+    <section>
+      <h2>Tạo task</h2>
+      <p id="address" class="notice" hidden>Tài khoản chưa có địa chỉ mặc định. Thêm địa chỉ trên nền tảng thì Agent mới đặt được đơn.</p>
+      <form id="form">
+        <label for="text">Yêu cầu</label>
+        <textarea id="text" rows="3" maxlength="500" required placeholder="Nồi chiên không dầu ít nhất 5 lít, ưu tiên bảo hành 12 tháng"></textarea>
+        <label for="live_url">Link live</label>
+        <input id="live_url" type="url" required>
+        <label for="shop_url">Link shop (không bắt buộc)</label>
+        <input id="shop_url" type="url">
+        <label for="quantity">Số lượng</label>
+        <input id="quantity" type="number" min="1" max="99" value="1" required>
+        <label for="max_total_vnd">Giá tối đa, gồm phí ship (đ)</label>
+        <input id="max_total_vnd" type="number" min="1000" step="1000" value="1700000" required>
+        <label for="close_mode">Cách chốt</label>
+        <select id="close_mode">
+          <option value="confirm_first">Hỏi tôi trước khi đặt</option>
+          <option value="auto_order">Tự đặt khi đạt điều kiện</option>
+        </select>
+        <fieldset>
+          <legend>Quyền cho task này</legend>
+          <label><input type="checkbox" name="askSeller" data-scope="live.comment" checked>Hỏi shop trong chat</label>
+          <label><input type="checkbox" name="addToCart" data-scope="cart.write" checked>Thêm vào giỏ</label>
+          <label><input type="checkbox" name="placeOrder" data-scope="order" checked>Đặt đơn</label>
+          <label><input type="checkbox" name="claimVoucher" data-scope="voucher.claim">Lưu voucher</label>
+        </fieldset>
+        <button type="submit">Xem lại task</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>Task <span id="status"></span></h2>
+      <p id="error" class="notice" role="alert" hidden></p>
+      <p id="empty">Chưa có task nào. Điền bên trái rồi bấm “Xem lại task”.</p>
+      <div id="task" hidden>
+        <p id="summary"></p>
+        <ul id="clarifications"></ul>
+        <div class="row">
+          <button id="start">Bắt đầu</button>
+          <a id="open-live" target="_blank" rel="noopener noreferrer">Mở live</a>
+          <button id="stop" class="ghost">Dừng</button>
+        </div>
+        <p class="notice">Người bán trả lời Agent bằng lời nói trong live. Mở live ở tab khác để theo dõi.</p>
+        <p id="conditions"></p>
+        <div id="card" class="notice" hidden>
+          <p id="card-text"></p>
+          <div class="row">
+            <button id="confirm">Xác nhận</button>
+            <button id="reject" class="ghost">Từ chối</button>
+          </div>
+        </div>
+        <div id="question" class="notice" hidden>
+          <p id="question-text"></p>
+          <div class="row">
+            <button id="allow">Cho phép</button>
+            <button id="deny" class="ghost">Không</button>
+          </div>
+        </div>
+        <p id="order" class="notice" hidden></p>
+        <h2>Diễn biến</h2>
+        <ul id="timeline" aria-live="polite"></ul>
+      </div>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>
