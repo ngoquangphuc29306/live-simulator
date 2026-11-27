@@ -24,6 +24,13 @@ namespace ShopService.Api.Controllers
             return pricing == null ? NotFound(new { code = "NOT_FOUND" }) : Ok(pricing);
         }
 
+        [HttpPost("vouchers/release")]
+        public async Task<IActionResult> Release([FromBody] UseVoucherRequest request)
+        {
+            await _vouchers.ReleaseAsync(request.OperationId);
+            return Ok();
+        }
+
         [HttpPost("vouchers/{voucherId:guid}/use")]
         public async Task<IActionResult> Use(Guid voucherId, [FromBody] UseVoucherRequest request) =>
             await _vouchers.UseAsync(voucherId, request.OperationId) ? Ok() : Conflict(new { code = "VOUCHER_EXHAUSTED" });

@@ -51,7 +51,7 @@ namespace OrderService.Application.Services
                 else
                 {
                     var raw = voucher!.IsPercentage ? subtotal * voucher.Value / 100m : voucher.Value;
-                    if (voucher.MaxValue is { } max) raw = Math.Min(raw, max);
+                    if (voucher.MaxValue is { } max && max > 0) raw = Math.Min(raw, max);
                     discount = Math.Min((long)Math.Floor(raw), subtotal);
                     applied = voucher.Code;
                     voucherId = voucher.Id;

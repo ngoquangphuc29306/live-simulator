@@ -12,6 +12,7 @@ namespace OrderService.Domain.Entities
         // One order per operation id; CheckoutError keeps the code a Failed operation answers with.
         public string? OperationId { get; set; }
         public string? CheckoutError { get; set; }
+        public string? RequestHash { get; set; }
 
         public string OrderCode { get; private set; }
         public DateTime OrderDate { get; private set; }

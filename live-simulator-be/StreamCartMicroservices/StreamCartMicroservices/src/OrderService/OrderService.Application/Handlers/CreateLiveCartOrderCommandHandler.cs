@@ -32,6 +32,7 @@ namespace OrderService.Application.Handlers
 
         public async Task<ApiResponse<LivestreamOrderResult>> Handle(CreateLiveCartOrderCommand request, CancellationToken cancellationToken)
         {
+            var operationId = $"web:{Guid.NewGuid():N}";
             try
             {
                 var sale = await _sales.GetSaleAsync(request.LivestreamId);
@@ -45,7 +46,7 @@ namespace OrderService.Application.Handlers
                     items.Add(new LiveQuoteItem(product.Id, item.Quantity));
                 }
 
-                var result = await _checkout.CheckoutAsync(new LiveCheckoutRequest($"web:{Guid.NewGuid():N}", request.UserId,
+                var result = await _checkout.CheckoutAsync(new LiveCheckoutRequest(operationId, request.UserId,
                     request.LivestreamId, items, request.VoucherCode, request.PaymentMethod, null,
                     request.DeliveryAddressId, request.CustomerNotes, request.CreatedFromCommentId));
                 var order = result.Order;
@@ -68,6 +69,15 @@ namespace OrderService.Application.Handlers
             catch (Exception ex)
             {
                 _logger.LogError(ex, "❌ Error creating live cart order");
+                try
+                {
+                    // The browser cannot resend this operation, so nothing may stay held for it.
+                    await _checkout.AbandonAsync(operationId);
+                }
+                catch (Exception release)
+                {
+                    _logger.LogError(release, "Could not release {OperationId}", operationId);
+                }
                 return ApiResponse<LivestreamOrderResult>.ErrorResult($"Lỗi hệ thống: {ex.Message}");
             }
         }

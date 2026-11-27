@@ -67,6 +67,9 @@ def call(method, url, bearer, body=None):
             return error.code, raw.decode(errors='replace')
 
 
+sys.stdout.reconfigure(errors='replace')
+
+
 def check(name, ok, detail=''):
     global failed
     failed += not ok

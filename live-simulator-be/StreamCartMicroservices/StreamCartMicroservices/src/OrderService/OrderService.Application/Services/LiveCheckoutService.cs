@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using OrderService.Application.DTOs;
 using OrderService.Domain.Entities;
 using OrderService.Domain.Enums;
@@ -56,13 +58,32 @@ namespace OrderService.Application.Services
             }
         }
 
+        /// <summary>Gives up an operation nobody will resend: releases what a Draft holds and fails it.</summary>
+        public async Task AbandonAsync(string operationId)
+        {
+            var order = await _orders.FindByOperationIdAsync(operationId);
+            if (order?.OrderStatus != OrderStatus.Draft) return;
+            await _sales.ReleaseAsync(operationId);
+            await FailAsync(order, "CHECKOUT_FAILED");
+        }
+
+        // One operation id means one request: reservations are keyed by it and never re-check the quantity.
+        private static string Fingerprint(LiveCheckoutRequest request)
+        {
+            var items = string.Join(",", request.Items.GroupBy(i => i.LivestreamProductId).OrderBy(g => g.Key)
+                .Select(g => $"{g.Key}x{g.Sum(i => i.Quantity)}"));
+            var text = $"{items}|{request.VoucherCode?.Trim().ToUpperInvariant()}|{request.PaymentMethod}|{request.ExpectedTotal}";
+            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+        }
+
         // Any exception that is not a definitive rejection leaves the Draft in place so a resend can finish it.
         private async Task<LiveCheckoutResult> RunAsync(LiveCheckoutRequest request)
         {
             var order = await _orders.FindByOperationIdAsync(request.OperationId);
             if (order != null)
             {
-                if (order.AccountId != request.AccountId || order.LivestreamId != request.LivestreamId)
+                if (order.AccountId != request.AccountId || order.LivestreamId != request.LivestreamId
+                    || order.RequestHash != Fingerprint(request))
                     throw new LiveCheckoutException("OPERATION_CONFLICT");
                 if (order.OrderStatus == OrderStatus.Failed)
                 {
@@ -97,7 +118,12 @@ namespace OrderService.Application.Services
             {
                 var error = await _sales.ReserveAsync(line.LiveProductId, request.OperationId, line.Quantity, line.Version);
                 if (error != null)
-                    throw await RejectAsync(order, error == "OUT_OF_STOCK" ? "OUT_OF_STOCK" : "PRICE_CHANGED", quote);
+                {
+                    // Price again so the caller is not handed the quote that just lost.
+                    var fresh = await _pricing.QuoteAsync(request.LivestreamId, request.Items, request.VoucherCode,
+                        request.AccountId, request.OperationId);
+                    throw await RejectAsync(order, error == "OUT_OF_STOCK" ? "OUT_OF_STOCK" : "PRICE_CHANGED", fresh);
+                }
             }
 
             if (quote.VoucherId is { } voucherId && !await _sales.UseVoucherAsync(voucherId, request.OperationId))
@@ -131,6 +157,7 @@ namespace OrderService.Application.Services
                 request.CreatedFromCommentId, request.PaymentMethod)
             {
                 OperationId = request.OperationId,
+                RequestHash = Fingerprint(request),
                 OrderStatus = OrderStatus.Draft
             };
             order.SetCreator(request.AccountId.ToString());

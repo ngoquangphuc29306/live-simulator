@@ -18,6 +18,7 @@ public class FakeSales : ILiveSalesGateway
     public string? ReserveError;
     public bool VoucherAvailable = true;
     public Exception? ReserveThrows;
+    public Action? OnReserve;
     public readonly List<string> Reserved = new();
     public readonly List<string> Released = new();
     public readonly List<string> VoucherUses = new();
@@ -33,6 +34,7 @@ public class FakeSales : ILiveSalesGateway
     public Task<string?> ReserveAsync(Guid liveProductId, string operationId, int quantity, int expectedVersion)
     {
         if (ReserveThrows != null) throw ReserveThrows;
+        OnReserve?.Invoke();
         if (ReserveError == null) Reserved.Add(operationId);
         return Task.FromResult(ReserveError);
     }

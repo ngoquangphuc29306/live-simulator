@@ -59,6 +59,7 @@ namespace OrderService.Infrastructure.Data
                 entity.Property(e => e.VoucherCode).HasColumnName("voucher_code");
                 entity.Property(e => e.OperationId).HasColumnName("operation_id").HasMaxLength(200);
                 entity.Property(e => e.CheckoutError).HasColumnName("checkout_error").HasMaxLength(50);
+                entity.Property(e => e.RequestHash).HasColumnName("request_hash").HasMaxLength(64);
                 entity.HasIndex(e => e.OperationId).IsUnique();
 
                 entity.Property(e => e.Id)

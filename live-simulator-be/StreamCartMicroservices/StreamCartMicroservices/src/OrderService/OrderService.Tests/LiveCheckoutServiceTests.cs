@@ -140,6 +140,48 @@ public class LiveCheckoutServiceTests
     }
 
     [Fact]
+    public async Task Resend_with_a_different_body_is_refused_and_changes_nothing()
+    {
+        _sales.ReserveThrows = new HttpRequestException("timeout");
+        await Assert.ThrowsAsync<HttpRequestException>(() => Checkout());
+        _sales.ReserveThrows = null;
+
+        Assert.Equal("OPERATION_CONFLICT", await Fails(() => Checkout(expected: 1_000)));
+        Assert.Equal("OPERATION_CONFLICT", await Fails(() => Checkout(voucher: "LIVE200K")));
+        Assert.Empty(_sales.Released);
+        Assert.Equal(OrderStatus.Draft, _orders.ByOperation["order:t1:1"].OrderStatus);
+
+        await Checkout();
+        Assert.Equal("OPERATION_CONFLICT", await Fails(() => Checkout(expected: 1_000)));
+    }
+
+    [Fact]
+    public async Task Version_race_reports_a_fresh_quote()
+    {
+        _sales.ReserveError = "PRICE_CHANGED";
+        _sales.OnReserve = () => _sales.Price = 1_700_000m;
+        var error = await Assert.ThrowsAsync<LiveCheckoutException>(() => Checkout());
+        Assert.Equal(1_720_000, error.Quote!.Total);
+    }
+
+    [Fact]
+    public async Task Abandon_releases_a_draft_and_leaves_a_finished_order_alone()
+    {
+        var service = new LiveCheckoutService(_sales, new LiveOrderPricing(_sales), _orders);
+        _sales.ReserveThrows = new HttpRequestException("timeout");
+        await Assert.ThrowsAsync<HttpRequestException>(() => Checkout("web:1", expected: null));
+        await service.AbandonAsync("web:1");
+        Assert.Equal(new[] { "web:1" }, _sales.Released);
+        Assert.Equal(OrderStatus.Failed, _orders.ByOperation["web:1"].OrderStatus);
+
+        _sales.ReserveThrows = null;
+        await Checkout("web:2", expected: null);
+        await service.AbandonAsync("web:2");
+        Assert.Single(_sales.Released);
+        Assert.Equal(OrderStatus.Pending, _orders.ByOperation["web:2"].OrderStatus);
+    }
+
+    [Fact]
     public async Task Web_checkout_without_expected_total_takes_the_server_price()
     {
         _sales.Price = 1_700_000m;

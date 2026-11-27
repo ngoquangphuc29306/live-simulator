@@ -38,6 +38,14 @@ public class LiveOrderPricingTests
     }
 
     [Fact]
+    public async Task Quote_MaxValueZeroMeansNoCap()
+    {
+        // The voucher edit dialog saves "no cap" as 0, like ShopVoucher.CalculateDiscount reads it.
+        Percent(10, 0m);
+        Assert.Equal(159_000, (await Quote("P")).Discount);
+    }
+
+    [Fact]
     public async Task Quote_PercentRoundsDown()
     {
         _sales.Price = 1_234_567m;

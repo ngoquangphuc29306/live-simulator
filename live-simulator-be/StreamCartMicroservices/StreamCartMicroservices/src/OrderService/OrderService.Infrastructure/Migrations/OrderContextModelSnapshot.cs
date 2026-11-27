@@ -253,6 +253,11 @@ namespace OrderService.Infrastructure.Migrations
                         .HasColumnType("character varying(50)")
                         .HasColumnName("payment_status");
 
+                    b.Property<string>("RequestHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("request_hash");
+
                     b.Property<decimal>("ShippingFee")
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("shipping_fee");

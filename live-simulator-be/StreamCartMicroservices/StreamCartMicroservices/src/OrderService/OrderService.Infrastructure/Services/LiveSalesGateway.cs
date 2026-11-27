@@ -80,9 +80,14 @@ namespace OrderService.Infrastructure.Services
             return null;
         }
 
-        public async Task ReleaseAsync(string operationId) =>
+        // Stock and voucher use live in different services; both releases are safe to repeat.
+        public async Task ReleaseAsync(string operationId)
+        {
             (await SendAsync(HttpMethod.Post, Url("LivestreamService", "internal/livestream-products/release"), Guid.Empty, new { operationId }))
                 .EnsureSuccessStatusCode();
+            (await SendAsync(HttpMethod.Post, Url("ShopService", "internal/vouchers/release"), Guid.Empty, new { operationId }))
+                .EnsureSuccessStatusCode();
+        }
 
         public async Task<bool> UseVoucherAsync(Guid voucherId, string operationId)
         {

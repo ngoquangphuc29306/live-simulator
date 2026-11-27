@@ -72,6 +72,21 @@ public class VoucherUsageTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Release_gives_the_use_back_once()
+    {
+        var (_, voucher) = await Seed(1);
+        await Use(voucher, "op");
+
+        async Task Release() { await using var db = Db(); await new VoucherUsageService(db).ReleaseAsync("op"); }
+        await Task.WhenAll(Release(), Release());
+        await Release();
+
+        await using var read = Db();
+        Assert.Equal(0, (await read.ShopVouchers.AsNoTracking().SingleAsync(v => v.Id == voucher)).UsedQuantity);
+        Assert.True(await Use(voucher, "next"));
+    }
+
+    [Fact]
     public async Task Pricing_returns_default_fee_and_flags_another_shops_voucher()
     {
         var (shop, _) = await Seed(5);

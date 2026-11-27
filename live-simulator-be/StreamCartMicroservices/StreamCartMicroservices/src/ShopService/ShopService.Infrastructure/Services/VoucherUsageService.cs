@@ -73,6 +73,22 @@ namespace ShopService.Infrastructure.Services
             return await UsedAsync(voucherId, operationId);
         }
 
+        /// <summary>Gives back every use the operation took; a repeated call finds nothing.</summary>
+        public async Task ReleaseAsync(string operationId)
+        {
+            await using var transaction = await _db.Database.BeginTransactionAsync();
+            // Deleting first decides who releases, so the count goes down once.
+            var released = await _db.Database.SqlQuery<Guid>($"""
+                DELETE FROM voucher_usages WHERE "OperationId" = {operationId} RETURNING "VoucherId" AS "Value"
+                """).ToListAsync();
+            foreach (var voucherId in released.OrderBy(id => id))
+            {
+                await _db.ShopVouchers.Where(v => v.Id == voucherId && v.UsedQuantity > 0)
+                    .ExecuteUpdateAsync(set => set.SetProperty(v => v.UsedQuantity, v => v.UsedQuantity - 1));
+            }
+            await transaction.CommitAsync();
+        }
+
         private Task<bool> UsedAsync(Guid voucherId, string operationId) =>
             _db.VoucherUsages.AnyAsync(u => u.OperationId == operationId && u.VoucherId == voucherId);
     }
