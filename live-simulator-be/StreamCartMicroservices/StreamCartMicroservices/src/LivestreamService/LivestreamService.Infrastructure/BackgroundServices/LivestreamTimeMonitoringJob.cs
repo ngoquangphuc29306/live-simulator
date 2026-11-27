@@ -93,6 +93,9 @@ namespace LivestreamService.Infrastructure.BackgroundServices
             ILivestreamNotificationService notificationService,
             ILivestreamRepository livestreamRepository)
         {
+            // Demo shops have no membership, so there is no paid time to run out of.
+            if (Shared.Common.DemoMode.IsOn) return;
+
             if (!livestream.ActualStartTime.HasValue)
             {
                 _logger.LogWarning("⚠️ Livestream {LivestreamId} has no ActualStartTime", livestream.Id);
