@@ -1,8 +1,7 @@
-"""Agent-side storage. World model, facts and pending questions live in LangGraph state, not here."""
+"""Agent-side storage. World model, facts, pending questions and dedup live in LangGraph state, not here."""
 from datetime import UTC, datetime
 
 from sqlalchemy import JSON, DateTime, Integer, String, select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -35,17 +34,6 @@ class Task(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
-class Action(Base):
-    __tablename__ = "actions"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    task_id: Mapped[str] = mapped_column(String, index=True)
-    tool: Mapped[str] = mapped_column(String)
-    args: Mapped[dict] = mapped_column(JSON)
-    idempotency_key: Mapped[str] = mapped_column(String, unique=True)
-    status: Mapped[str] = mapped_column(String)
-    reason_code: Mapped[str | None] = mapped_column(String, nullable=True)
-
-
 class Trace(Base):
     __tablename__ = "trace"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -56,12 +44,6 @@ class Trace(Base):
     data: Mapped[dict] = mapped_column(JSON)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
-
-
-class ProcessedEvent(Base):
-    __tablename__ = "processed_events"
-    task_id: Mapped[str] = mapped_column(String, primary_key=True)
-    event_id: Mapped[str] = mapped_column(String, primary_key=True)
 
 
 class Database:
@@ -75,15 +57,6 @@ class Database:
 
     async def close(self) -> None:
         await self.engine.dispose()
-
-    async def mark_processed(self, task_id: str, event_id: str) -> bool:
-        """True the first time this task sees this event."""
-        try:
-            async with self.session.begin() as s:
-                s.add(ProcessedEvent(task_id=task_id, event_id=event_id))
-        except IntegrityError:
-            return False
-        return True
 
 
 class TraceLogger:

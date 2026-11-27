@@ -9,7 +9,17 @@ from datetime import datetime
 
 import pytest
 
-from livedeal.models import CartItem, GrantInfo, Order, ResolvedLink
+from livedeal.models import (
+    CartItem,
+    Event,
+    GrantInfo,
+    Live,
+    Order,
+    Quote,
+    ResolvedLink,
+    Snapshot,
+    Voucher,
+)
 
 CONTRACT = json.loads((pathlib.Path(__file__).parents[3] / "docs/contract/agent-api-examples.json").read_text(encoding="utf-8"))
 ENDPOINTS = CONTRACT["endpoints"]
@@ -25,8 +35,9 @@ def has_required(obj: dict, schema: str):
 
 def check_quote(q: dict):
     has_required(q, "Quote")
-    assert q["total"] == max(0, q["subtotal"] - q["discount"]) + q["shippingFee"]
-    assert q["subtotal"] == sum(line["unitPrice"] * line["quantity"] for line in q["lines"])
+    parsed = Quote.model_validate(q)
+    assert parsed.total == max(0, parsed.subtotal - parsed.discount) + parsed.shipping_fee
+    assert parsed.subtotal == sum(line.unit_price * line.quantity for line in parsed.lines)
 
 
 def test_every_uuid_is_valid():
@@ -42,6 +53,8 @@ def test_every_endpoint_declares_a_scope():
 def test_snapshot_and_cart_items_match_schemas():
     has_required(SNAPSHOT, "Snapshot")
     has_required(SNAPSHOT["live"], "Live")
+    snap = Snapshot.model_validate(SNAPSHOT)
+    assert snap.cursor == SNAPSHOT["cursor"]
     for item in SNAPSHOT["items"] + ENDPOINTS["GET /lives/{liveId}/cart"]["response"]["data"]["items"]:
         assert isinstance(item, dict)
         has_required(item, "CartItem")
@@ -49,6 +62,7 @@ def test_snapshot_and_cart_items_match_schemas():
     for name in ("GET /lives/{liveId}/vouchers", "GET /me/vouchers"):
         for v in ENDPOINTS[name]["response"]["data"]["vouchers"]:
             has_required(v, "Voucher")
+            Voucher.model_validate(v)
 
 
 def test_money_adds_up_and_order_matches_its_quote():
@@ -71,9 +85,10 @@ def test_live_events_follow_the_snapshot_cursor_in_order():
     previous = None
     for ev in CONTRACT["events"]["liveExamples"]:
         has_required(ev, "Event")
+        parsed = Event.model_validate(ev)
         seq += 1
-        assert ev["seq"] == seq
-        assert ev["cursor"] == f"{epoch}:{seq}" and ev["eventId"] == f"{ev['liveId']}:{epoch}:{seq}"
+        assert parsed.seq == seq
+        assert parsed.cursor == f"{epoch}:{seq}" and parsed.event_id == f"{parsed.live_id}:{epoch}:{seq}"
         at = datetime.fromisoformat(ev["occurredAt"].replace("Z", "+00:00"))
         assert previous is None or at >= previous
         previous = at
@@ -83,6 +98,10 @@ def test_live_events_follow_the_snapshot_cursor_in_order():
             if ev["type"] == "LIVE_PRODUCT_CHANGED":
                 assert item["version"] == versions[item["liveProductId"]] + 1 == ev["entityVersion"]
             versions[item["liveProductId"]] = item["version"]
+        voucher = ev["payload"].get("voucher")
+        if voucher:
+            Voucher.model_validate(voucher)
+    Event.model_validate(CONTRACT["events"]["liveStartedExample"])
 
 
 def test_private_data_never_reaches_the_shared_live_log():
@@ -93,14 +112,24 @@ def test_private_data_never_reaches_the_shared_live_log():
         assert ev["type"] not in ("ORDER_STATUS_CHANGED", "GRANT_REVOKED")
     for ev in CONTRACT["events"]["grantExamples"]:
         has_required(ev, "Event")
-        assert ev["seq"] is None and ev["cursor"] is None and ev["eventId"].startswith("grant:")
+        parsed = Event.model_validate(ev)
+        assert parsed.seq is None and parsed.cursor is None and parsed.event_id.startswith("grant:")
+        voucher = ev["payload"].get("voucher")
+        if voucher:
+            Voucher.model_validate(voucher)
 
 
 @pytest.mark.parametrize("model, path", [
     (GrantInfo, ("POST /grants/exchange", "response")),
     (ResolvedLink, ("POST /links/resolve", "response")),
+    (ResolvedLink, ("POST /links/resolve", "shopLinkResponse")),
+    (Live, ("GET /lives/{liveId}", "response")),
+    (Snapshot, ("GET /lives/{liveId}/snapshot", "response")),
+    (Quote, ("POST /lives/{liveId}/quote", "response")),
+    (Quote, ("POST /lives/{liveId}/quote", "invalidVoucherResponse")),
     (Order, ("POST /lives/{liveId}/orders", "response")),
     (Order, ("GET /orders/by-operation/{operationId}", "response")),
+    (Order, ("GET /orders/{orderId}", "response")),
 ])
 def test_current_models_parse_the_examples(model, path):
     model.model_validate(ENDPOINTS[path[0]][path[1]]["data"])

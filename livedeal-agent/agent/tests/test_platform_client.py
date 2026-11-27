@@ -6,7 +6,14 @@ from tests.fakes import err, event, ok, sse
 
 BASE = "http://platform.test"
 API = f"{BASE}/agent-api/v1"
-ORDER = {"orderId": "o1", "status": "Pending", "total": 1410000}
+ORDER = {
+    "orderId": "o1",
+    "orderCode": "SC-20261127-0001",
+    "operationId": "order:t1:1",
+    "status": "Pending",
+    "total": 1410000,
+    "createdAt": "2026-11-27T09:17:30Z",
+}
 
 
 async def no_sleep(_):

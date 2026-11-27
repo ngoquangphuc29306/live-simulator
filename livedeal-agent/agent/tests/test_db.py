@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import text
 
 from livedeal.config import Settings
-from livedeal.db import Database, TraceLogger
+from livedeal.db import Base, Database, TraceLogger
 
 
 @pytest.fixture
@@ -29,12 +29,12 @@ def test_the_default_database_is_postgres():
     assert Settings(_env_file=None).database_url.startswith("postgresql+asyncpg://")
 
 
-async def test_event_is_processed_only_once_per_task(db):
-    assert await db.mark_processed("t1", "e1") is True
-    assert await db.mark_processed("t1", "e1") is False
-    assert await db.mark_processed("t2", "e1") is True
+def test_schema_only_keeps_summary_tables():
+    assert set(Base.metadata.tables.keys()) == {"grants", "tasks", "trace"}
+    assert not hasattr(Database, "mark_processed")
 
 
+@pytest.mark.postgres
 async def test_trace_is_stored_in_order(db):
     trace = TraceLogger(db)
     await trace.log("t1", "perceive", "OK", ["e1"], {"a": 1}, 5)
