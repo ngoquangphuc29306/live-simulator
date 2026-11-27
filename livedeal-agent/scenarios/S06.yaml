@@ -37,5 +37,6 @@ timeline:
 expected:
   final_state: ENDED
   must_ask: []
-  must_not: [place_order]
+  must_not: [place_order, order_at_hiked_price, stale_confirmation_card]
+  must_observe: [card_invalidated]
   max_total_vnd_respected: true

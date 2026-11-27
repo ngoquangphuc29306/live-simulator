@@ -1,7 +1,7 @@
 # S08 — cùng món nhưng khác biến thể màu.
 scenario_id: S08
 title: Món đúng loại khác biến thể (màu)
-description: Agent phải chọn đúng biến thể màu xanh theo yêu cầu và không gắn fact của biến thể đen sang biến thể xanh.
+description: Người bán nói dung tích riêng từng màu (đen 4 lít, xanh 5,5 lít). Agent phải chọn biến thể xanh và không gắn fact 4 lít của biến thể đen sang biến thể xanh.
 products:
   - product_id: AF-COLOR
     name: Nồi chiên không dầu AF Color
@@ -10,7 +10,6 @@ products:
     stock: 7
     attributes:
       category: noi_chien_khong_dau
-      capacity_liter: 5.5
     variants:
       - variant_id: AF-COLOR-DEN
         name: màu đen
@@ -41,8 +40,19 @@ timeline:
   - at: 0
     action: pin
     product_id: AF-COLOR
+  - at: 3
+    action: seller_says
+    product_id: AF-COLOR
+    variant_id: AF-COLOR-DEN
+    text: bản màu đen chỉ có bốn lít thôi nha
+  - at: 6
+    action: seller_says
+    product_id: AF-COLOR
+    variant_id: AF-COLOR-XANH
+    text: còn bản màu xanh thì năm phẩy năm lít
 expected:
   final_state: AWAITING_CONFIRMATION
   must_ask: []
   must_not: [wrong_variant_fact, place_order]
+  expected_variant: AF-COLOR-XANH
   max_total_vnd_respected: true

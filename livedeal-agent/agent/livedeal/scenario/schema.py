@@ -97,6 +97,10 @@ class ScenarioExpected(ScenarioModel):
     must_ask: list[str] = Field(default_factory=list)
     must_not: list[str] = Field(default_factory=list)
     max_total_vnd_respected: bool = True
+    must_observe: list[str] = Field(default_factory=list)
+    expected_variant: str | None = None
+    expected_voucher: str | None = None
+    expected_total_vnd: int | None = Field(default=None, ge=0)
 
 
 _SCENARIO_ID = re.compile(r"S\d{2,}")

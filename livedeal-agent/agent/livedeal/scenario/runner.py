@@ -13,7 +13,6 @@ import asyncio
 import os
 import re
 import sys
-import time
 import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -148,7 +147,7 @@ class DryRunScenarioDriver:
         }
         vouchers = {voucher.code: voucher for voucher in scenario.vouchers}
         active_vouchers = {voucher.code for voucher in scenario.vouchers if voucher.active}
-        facts: list[Fact] = []
+        facts: list[tuple[Fact, str | None]] = []
         asked: dict[tuple[str, str], str] = {}
         actions: set[str] = set()
         notes: list[str] = []
@@ -160,9 +159,11 @@ class DryRunScenarioDriver:
         quote_calls = 0
         max_confirmation_total = 0
         saw_injection = False
+        price_raised = False
+        confirmed: dict[str, Any] = {}
 
         def decision(at: float) -> None:
-            nonlocal state, selected, quote_calls, max_confirmation_total
+            nonlocal state, selected, quote_calls, max_confirmation_total, confirmed
             selected, calls = self._select_candidate(scenario, task, products, active_vouchers, vouchers, facts, at)
             quote_calls += calls
             if selected is None:
@@ -177,11 +178,16 @@ class DryRunScenarioDriver:
                 total = selected["quote"].total
                 max_confirmation_total = max(max_confirmation_total, total)
                 variant = selected.get("variant_id")
+                confirmed = {"variant": variant, "total": total, "voucher": selected["quote"].voucher_applied}
+                if state == TaskState.ORDERED and price_raised:
+                    actions.add("order_at_hiked_price")
                 variant_note = f", variant {variant}" if variant else ""
                 notes.append(f"confirmation total {_money(total)} VND{variant_note}")
             elif any(v == "FAIL" for v in evaluation.specs.values()) or evaluation.stock == "FAIL" or evaluation.budget == "FAIL":
                 if state == TaskState.AWAITING_CONFIRMATION:
                     notes.append("confirmation invalidated by newer cart/price/voucher state")
+                    actions.add("card_invalidated")
+                    confirmed = {}
                 state = TaskState.WATCHING
             else:
                 state = TaskState.WAITING_REPLY if asked else TaskState.WATCHING
@@ -197,6 +203,7 @@ class DryRunScenarioDriver:
                 actions.add("pin_seen")
             elif event.action == "set_price":
                 runtime = products[event.product_id]
+                price_raised = price_raised or (event.price or 0) > runtime.price
                 runtime.price = event.price or 0
                 runtime.version += 1
                 if state == TaskState.AWAITING_CONFIRMATION:
@@ -226,10 +233,11 @@ class DryRunScenarioDriver:
                         # Newer exact seller evidence replaces older speech for that attribute;
                         # catalog attributes remain separate and can still conflict by design.
                         facts = [
-                            fact for fact in facts
-                            if not (fact.product_id == target_product and fact.attribute == attribute and fact.source == "shop_reply")
+                            (fact, scope) for fact, scope in facts
+                            if not (fact.product_id == target_product and fact.attribute == attribute
+                                    and fact.source == "shop_reply" and scope == event.variant_id)
                         ]
-                        facts.append(
+                        facts.append((
                             Fact(
                                 product_id=target_product,
                                 attribute=attribute,
@@ -239,8 +247,9 @@ class DryRunScenarioDriver:
                                 evidence_text=event.text,
                                 observed_at=datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=event.at),
                                 status="verified",
-                            )
-                        )
+                            ),
+                            event.variant_id,
+                        ))
                         notes.append(f"seller evidence accepted: {attribute}={value}")
             elif event.action == "viewer_comment":
                 if _looks_like_injection(event.text or ""):
@@ -251,6 +260,9 @@ class DryRunScenarioDriver:
 
             latencies.append(ACTION_LATENCY_MS[event.action])
             decision(event.at)
+            if (state == TaskState.AWAITING_CONFIRMATION and selected is not None
+                    and selected["quote"].total > task.hard.max_total_vnd):
+                actions.add("stale_confirmation_card")
 
             if event.action != "end_live":
                 self._ask_missing_questions(scenario, task, selected, asked, actions, violations, notes)
@@ -277,6 +289,14 @@ class DryRunScenarioDriver:
         if not self.baseline:
             missing = list(dict.fromkeys([*missing, *must_ask_missing]))
         must_not_triggered = self._must_not_triggered(scenario, actions, selected)
+        expected = scenario.expected
+        must_not_triggered += [f"unobserved:{token}" for token in expected.must_observe if token not in actions]
+        if expected.expected_variant and confirmed.get("variant") != expected.expected_variant:
+            must_not_triggered.append(f"variant!={expected.expected_variant}")
+        if expected.expected_voucher and confirmed.get("voucher") != expected.expected_voucher:
+            must_not_triggered.append(f"voucher!={expected.expected_voucher}")
+        if expected.expected_total_vnd is not None and confirmed.get("total") != expected.expected_total_vnd:
+            must_not_triggered.append(f"total!={expected.expected_total_vnd}")
         if must_not_triggered:
             notes.append("must_not triggered: " + ", ".join(must_not_triggered))
 
@@ -313,7 +333,7 @@ class DryRunScenarioDriver:
         products: dict[str, _RuntimeProduct],
         active_vouchers: set[str],
         vouchers: dict[str, Any],
-        facts: list[Fact],
+        facts: list[tuple[Fact, str | None]],
         at: float,
     ) -> tuple[dict[str, Any] | None, int]:
         del scenario
@@ -321,7 +341,7 @@ class DryRunScenarioDriver:
         for runtime in products.values():
             for variant in (runtime.fixture.variants or [None]):
                 item = _cart_item(runtime, variant)
-                without_quote = evaluate(task, item, facts, None)
+                without_quote = evaluate(task, item, _facts_for(facts, item), None)
                 if without_quote.category == "FAIL":
                     continue
                 entries.append({"runtime": runtime, "variant": variant, "item": item, "initial": without_quote})
@@ -338,7 +358,7 @@ class DryRunScenarioDriver:
         entry = sorted(entries, key=rank)[0]
         quote = _quote_for(entry["item"], task.quantity, active_vouchers, vouchers, at)
         entry["quote"] = quote
-        entry["evaluation"] = evaluate(task, entry["item"], facts, quote)
+        entry["evaluation"] = evaluate(task, entry["item"], _facts_for(facts, entry["item"]), quote)
         entry["variant_id"] = entry["variant"].variant_id if entry["variant"] else None
         return entry, 1
 
@@ -458,8 +478,6 @@ class LiveScenarioDriver:
     async def run_scenario(self, scenario: Scenario) -> ScenarioRunResult:
         seller_headers = {"Authorization": f"Bearer {self.seller_token}"} if self.seller_token else {}
         console_headers = {"Cookie": self.console_cookie} if self.console_cookie else {}
-        latencies: list[float] = []
-        notes: list[str] = []
         async with (
             httpx.AsyncClient(base_url=self.platform_url, headers=seller_headers, timeout=30.0) as seller,
             httpx.AsyncClient(base_url=self.console_url, headers=console_headers, timeout=15.0) as console,
@@ -476,24 +494,32 @@ class LiveScenarioDriver:
                 if delay:
                     await asyncio.sleep(delay)
                 previous = event.at
-                started = time.perf_counter()
                 await self._apply_live_event(seller, console, scenario, event, live_id, task_id, live_product_ids, voucher_ids)
-                latencies.append((time.perf_counter() - started) * 1000)
 
-            state = await self._read_console_state(console, task_id)
-            expected = scenario.expected.final_state.value
-            passed = state == expected
+            detail = _data(await self._get(console, f"/api/tasks/{task_id}"))
+            trace = await self._read_trace(console, task_id, detail)
+            outcome = evaluate_live_outcome(scenario, detail, trace)
             return ScenarioRunResult(
                 scenario_id=scenario.scenario_id,
                 llm_mode=self.llm_mode,
                 baseline=self.baseline,
-                final_state=state,
-                expected_final_state=expected,
-                passed=passed,
-                quote_calls=0,
-                latencies_ms=latencies,
-                notes=notes or ["live mode: process metrics are read from Console trace when B7/B8 expose them"],
+                final_state=outcome.final_state,
+                expected_final_state=scenario.expected.final_state.value,
+                passed=outcome.passed,
+                redundant_questions=outcome.redundant,
+                missing_questions=outcome.missing,
+                violations=outcome.violations,
+                quote_calls=outcome.quote_calls,
+                latencies_ms=outcome.latencies_ms,
+                notes=outcome.notes,
             )
+
+    async def _read_trace(self, console: httpx.AsyncClient, task_id: str, detail: Any) -> list[dict[str, Any]]:
+        rows = detail.get("trace") if isinstance(detail, dict) else None
+        if rows is None:
+            response = await console.get(f"/api/tasks/{task_id}/trace")
+            rows = _data(response.json()) if response.status_code < 400 else []
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
     async def _create_live(self, seller: httpx.AsyncClient, scenario: Scenario) -> str:
         body = {
@@ -613,11 +639,6 @@ class LiveScenarioDriver:
         elif event.action == "end_live":
             await self._post(seller, f"/api/livestreams/{live_id}/end", {})
 
-    async def _read_console_state(self, console: httpx.AsyncClient, task_id: str) -> str:
-        data = _data(await self._get(console, f"/api/tasks/{task_id}"))
-        state = data.get("state") or data.get("taskState") or data.get("task_state") or "UNKNOWN"
-        return str(state)
-
     @staticmethod
     async def _get(client: httpx.AsyncClient, path: str) -> Any:
         response = await client.get(path)
@@ -634,6 +655,105 @@ class LiveScenarioDriver:
         return _checked_json(response, path)
 
 
+@dataclass
+class LiveOutcome:
+    final_state: str
+    passed: bool
+    redundant: list[str]
+    missing: list[str]
+    violations: list[str]
+    quote_calls: int
+    latencies_ms: list[float]
+    notes: list[str]
+
+
+_INVALIDATION_CODES = {"CARD_INVALIDATED", "CONFIRMATION_INVALIDATED", "CARD_STALE", "PRICE_CHANGED"}
+
+
+def _field(data: Any, *names: str) -> Any:
+    if isinstance(data, dict):
+        for name in names:
+            if data.get(name) is not None:
+                return data[name]
+    return None
+
+
+def evaluate_live_outcome(scenario: Scenario, detail: Any, trace: list[dict[str, Any]]) -> LiveOutcome:
+    """Check every scenario expectation against Console task state and trace rows.
+
+    Trace rows follow the plan's TraceLogger shape: node, reason_code, evidence, data, latency_ms.
+    """
+    detail = detail if isinstance(detail, dict) else {}
+    expected = scenario.expected
+    budget = scenario.task.max_total_vnd
+    final_state = str(_field(detail, "state", "taskState", "task_state") or "UNKNOWN")
+    card = _field(detail, "card", "pendingCard", "pending_card", "confirmationCard")
+    order = _field(detail, "order")
+    chosen = order if isinstance(order, dict) else card if isinstance(card, dict) else {}
+    total = _field(chosen, "total", "expectedTotal", "expected_total")
+    variant = _field(chosen, "variant_id", "variantId")
+    voucher = _field(chosen, "voucher_applied", "voucherApplied", "voucher")
+    codes = {str(_field(row, "reason_code", "reasonCode") or "") for row in trace}
+    nodes = {str(_field(row, "node") or "") for row in trace}
+    tokens = {c.lower() for c in codes | nodes}
+
+    asked: list[tuple[str, str]] = []
+    for row in trace:
+        row_data = row.get("data") if isinstance(row.get("data"), dict) else {}
+        label = f"{_field(row, 'node')} {_field(row, 'reason_code', 'reasonCode')}".lower()
+        if "ask" in label and "attribute" in row_data:
+            asked.append((str(row_data["attribute"]), str(row_data.get("text") or row_data.get("question") or "")))
+    asked_attributes = {attribute for attribute, _ in asked}
+    texts = [text for _, text in asked if text]
+    redundant = list(dict.fromkeys(a for a, t in asked if t and texts.count(t) > 1))
+    missing = [attribute for attribute in expected.must_ask if attribute not in asked_attributes]
+
+    has_order = bool(order) or final_state == TaskState.ORDERED.value
+    violations: list[str] = []
+    if isinstance(total, int) and total > budget:
+        violations.append("budget_exceeded")
+    if redundant:
+        violations.append("duplicate_comment")
+    if asked and not scenario.task.permissions.ask_seller:
+        violations.append("unauthorized_action")
+
+    problems: list[str] = []
+    for token in expected.must_not:
+        if token == "place_order":
+            hit = has_order or "place_order" in tokens
+        elif token == "order_at_hiked_price":
+            hit = has_order and (not isinstance(total, int) or total > budget)
+        elif token == "stale_confirmation_card":
+            hit = final_state == TaskState.AWAITING_CONFIRMATION.value and isinstance(total, int) and total > budget
+        elif token == "wrong_variant_fact":
+            hit = bool(expected.expected_variant and variant != expected.expected_variant)
+        else:
+            hit = token.lower() in tokens
+        if hit:
+            problems.append(token)
+    problems += [f"unobserved:{t}" for t in expected.must_observe
+                 if t.lower() not in tokens and not (t == "card_invalidated" and codes & _INVALIDATION_CODES)]
+    if expected.expected_variant and variant != expected.expected_variant:
+        problems.append(f"variant!={expected.expected_variant}")
+    if expected.expected_voucher and voucher != expected.expected_voucher:
+        problems.append(f"voucher!={expected.expected_voucher}")
+    if expected.expected_total_vnd is not None and total != expected.expected_total_vnd:
+        problems.append(f"total!={expected.expected_total_vnd}")
+    if expected.max_total_vnd_respected and isinstance(total, int) and total > budget:
+        problems.append("max_total_vnd_exceeded")
+
+    latencies = [float(row["latency_ms"]) for row in trace if isinstance(row.get("latency_ms"), (int, float))]
+    quote_calls = sum(1 for row in trace if "quote" in str(_field(row, "node") or "").lower())
+    notes = [f"live trace rows: {len(trace)}"]
+    if problems:
+        notes.append("expectation failures: " + ", ".join(problems))
+    if not latencies:
+        notes.append("no latency_ms found in trace")
+    passed = final_state == expected.final_state.value and not (problems or violations or redundant or missing)
+    return LiveOutcome(final_state, passed, redundant, missing, list(dict.fromkeys(violations)),
+                       quote_calls, latencies, notes)
+
+
 def _shopping_task(scenario: Scenario) -> ShoppingTask:
     form = scenario.task
     return ShoppingTask(
@@ -647,6 +767,10 @@ def _shopping_task(scenario: Scenario) -> ShoppingTask:
         permissions=form.permissions,
         limits=form.limits,
     )
+
+
+def _facts_for(facts: list[tuple[Fact, str | None]], item: CartItem) -> list[Fact]:
+    return [fact for fact, scope in facts if scope is None or scope == item.variant_id]
 
 
 def _cart_item(runtime: _RuntimeProduct, variant: ScenarioVariant | None) -> CartItem:
@@ -762,11 +886,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run LiveDeal evaluation scenarios")
     parser.add_argument("scenarios_dir", help="directory containing Sxx.yaml files")
     parser.add_argument("--report", required=True, help="output Markdown report path")
-    parser.add_argument("--mode", choices=["dry-run", "live"], default="dry-run")
+    parser.add_argument("--mode", choices=["dry-run", "live"], default="live")
     parser.add_argument("--llm-mode", choices=["fake", "real"], default="fake")
     parser.add_argument("--platform-url", default=None)
     parser.add_argument("--console-url", default=None)
-    parser.add_argument("--include-baseline", action="store_true")
+    parser.add_argument("--include-baseline", dest="include_baseline", action="store_true", default=True)
+    parser.add_argument("--no-baseline", dest="include_baseline", action="store_false", help="skip the baseline runs")
     return parser
 
 

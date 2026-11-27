@@ -10,8 +10,8 @@ from livedeal.scenario.runner import DryRunScenarioDriver, extract_capacity_lite
 from livedeal.scenario.schema import Scenario, load_scenarios
 from livedeal.scenario.yaml_loader import YamlSubsetError, parse_yaml_subset
 
-SCENARIOS_DIR = Path(__file__).parents[2] / "scenarios"
-AGENT_DIR = Path(__file__).parents[1]
+SCENARIOS_DIR = Path(__file__).parents[3] / "scenarios"
+AGENT_DIR = Path(__file__).parents[2]
 
 EXPECTED_FINAL_STATES = {
     "S01": "AWAITING_CONFIRMATION",
@@ -217,3 +217,40 @@ def test_cli_generates_markdown_report_with_mode_sections_and_baseline(tmp_path)
     assert "## Baseline comparison" in text
     assert "| S01 |" in text and "| S08 |" in text
     assert "baseline" in text.lower()
+
+
+def test_cli_defaults_to_live_mode_with_baseline():
+    from livedeal.scenario.runner import build_parser
+
+    args = build_parser().parse_args(["../scenarios", "--report", "out/report.md"])
+    assert args.mode == "live" and args.include_baseline is True
+    assert build_parser().parse_args(["d", "--report", "r", "--no-baseline"]).include_baseline is False
+
+
+async def test_s06_invalidates_card_and_s08_picks_matching_variant():
+    by_id = {s.scenario_id: s for s in load_scenarios(SCENARIOS_DIR)}
+    driver = DryRunScenarioDriver(llm_mode="fake")
+
+    s06 = await driver.run_scenario(by_id["S06"])
+    s08 = await driver.run_scenario(by_id["S08"])
+
+    assert s06.passed and any("invalidated" in n for n in s06.notes)
+    assert s08.passed and any("AF-COLOR-XANH" in n for n in s08.notes)
+    assert any(e.action == "seller_says" and e.variant_id for e in by_id["S08"].timeline)
+
+
+def test_live_outcome_checks_state_asks_forbidden_actions_and_trace_latency():
+    from livedeal.scenario.runner import evaluate_live_outcome
+
+    by_id = {s.scenario_id: s for s in load_scenarios(SCENARIOS_DIR)}
+    s06, s02 = by_id["S06"], by_id["S02"]
+    trace = [
+        {"node": "evaluate", "reason_code": "CARD_INVALIDATED", "latency_ms": 120},
+        {"node": "ask_seller", "reason_code": "ASK", "data": {"attribute": "capacity_liter", "text": "q"}, "latency_ms": 80},
+    ]
+    ok = evaluate_live_outcome(s06, {"state": "ENDED"}, trace)
+    assert ok.passed and ok.latencies_ms == [120.0, 80.0]
+    bad = evaluate_live_outcome(s06, {"state": "ENDED", "order": {"total": 1_730_000}}, trace)
+    assert not bad.passed and "budget_exceeded" in bad.violations
+    no_ask = evaluate_live_outcome(s02, {"state": s02.expected.final_state.value}, [])
+    assert no_ask.missing == ["capacity_liter"] and not no_ask.passed
