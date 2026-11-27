@@ -96,6 +96,13 @@ class TraceLogger:
             s.add(Trace(task_id=task_id, node=node, reason_code=reason_code,
                         evidence=evidence, data=data, latency_ms=latency_ms))
 
+    async def list_after(self, task_id: str, after_id: int) -> list[tuple[int, dict]]:
+        """Rows newer than `after_id`, oldest first, so a stream does not reread the whole history."""
+        async with self.db.session() as s:
+            rows = await s.scalars(select(Trace).where(Trace.task_id == task_id, Trace.id > after_id).order_by(Trace.id))
+            return [(r.id, {"node": r.node, "reason_code": r.reason_code, "evidence": r.evidence,
+                            "data": r.data, "latency_ms": r.latency_ms}) for r in rows]
+
     async def list(self, task_id: str) -> list[dict]:
         async with self.db.session() as s:
             rows = await s.scalars(select(Trace).where(Trace.task_id == task_id).order_by(Trace.id))

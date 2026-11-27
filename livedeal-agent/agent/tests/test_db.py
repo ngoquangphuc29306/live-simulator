@@ -42,3 +42,12 @@ async def test_trace_is_stored_in_order(db):
     rows = await trace.list("t1")
     assert [r["node"] for r in rows] == ["perceive", "decide"]
     assert rows[0]["evidence"] == ["e1"] and rows[0]["data"] == {"a": 1}
+
+
+async def test_trace_after_an_id_returns_only_newer_rows(db):
+    log = TraceLogger(db)
+    await log.log("t1", "a", "ONE", [], {}, None)
+    first = (await log.list_after("t1", 0))[-1][0]
+    await log.log("t1", "b", "TWO", [], {}, None)
+    await log.log("t2", "c", "OTHER", [], {}, None)
+    assert [row["reason_code"] for _, row in await log.list_after("t1", first)] == ["TWO"]

@@ -332,15 +332,13 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         task = await own_task(task_id, grant)
 
         async def rows():
-            sent = 0
+            last_id = 0
             while not await request.is_disconnected():
                 # Status first, so rows written just before the task finished are still sent.
                 status = (await status_of(task))[0]
                 task.status = status
-                entries = await trace.list(task_id)
-                for entry in entries[sent:]:
+                for last_id, entry in await trace.list_after(task_id, last_id):
                     yield f"data: {json.dumps(entry, ensure_ascii=False)}\n\n"
-                sent = len(entries)
                 if status in FINISHED:
                     yield "event: end\ndata: {}\n\n"
                     return

@@ -41,7 +41,13 @@ public class FakeSales : ILiveSalesGateway
         return Task.FromResult(ReserveError);
     }
 
-    public Task ReleaseAsync(string operationId) { Released.Add(operationId); return Task.CompletedTask; }
+    public Exception? ReleaseThrows;
+    public Task ReleaseAsync(string operationId)
+    {
+        if (ReleaseThrows != null) throw ReleaseThrows;
+        Released.Add(operationId);
+        return Task.CompletedTask;
+    }
 
     public Task<bool> UseVoucherAsync(Guid voucherId, string operationId)
     {

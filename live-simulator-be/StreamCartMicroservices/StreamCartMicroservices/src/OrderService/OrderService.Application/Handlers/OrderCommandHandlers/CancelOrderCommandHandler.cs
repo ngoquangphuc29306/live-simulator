@@ -73,7 +73,15 @@ namespace OrderService.Application.Handlers.OrderCommandHandlers
 
                 // Save changes
                 await _orderRepository.ReplaceAsync(order.Id.ToString(), order);
-                await _liveCheckout.ReleaseCancelledAsync(order);
+                try
+                {
+                    await _liveCheckout.ReleaseCancelledAsync(order);
+                }
+                catch (Exception release)
+                {
+                    // The order is cancelled: still announce it. LiveReleaseSweep retries the release.
+                    _logger.LogError(release, "Release for cancelled order {OrderId} failed", order.Id);
+                }
 
               
                 var shippingAddressDto = new ShippingAddressDto

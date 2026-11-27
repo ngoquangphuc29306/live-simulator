@@ -64,6 +64,7 @@ namespace OrderService.Infrastructure.Extensions
                 client => client.Timeout = TimeSpan.FromSeconds(10));
             services.AddScoped<OrderService.Application.Services.LiveOrderPricing>();
             services.AddScoped<OrderService.Application.Services.LiveCheckoutService>();
+            services.AddScoped<OrderService.Infrastructure.Services.LiveReleaseSweep>();
             services.AddScoped<IOrderItemRepository, OrderItemRepository>();
             services.AddScoped<IOrderService, OrderManagementService>();
             services.AddScoped<IOrderItemService, OrderItemManagementService>();
@@ -143,6 +144,11 @@ namespace OrderService.Infrastructure.Extensions
 
             services.AddQuartz(q =>
             {
+                var releaseKey = new JobKey("LiveReleaseSweepJob");
+                q.AddJob<OrderService.Infrastructure.BackgroundServices.LiveReleaseSweepJob>(opts => opts.WithIdentity(releaseKey));
+                q.AddTrigger(opts => opts.ForJob(releaseKey)
+                    .WithSimpleSchedule(x => x.WithIntervalInSeconds(30).RepeatForever()));
+
                 q.UseMicrosoftDependencyInjectionJobFactory();
 
                 // Order tracking status update job - runs every 10 minutes

@@ -13,6 +13,8 @@ namespace OrderService.Domain.Entities
         public string? OperationId { get; set; }
         public string? CheckoutError { get; set; }
         public string? RequestHash { get; set; }
+        // When a cancelled live order gave back its stock and voucher.
+        public DateTime? ReleasedAt { get; set; }
 
         public string OrderCode { get; private set; }
         public DateTime OrderDate { get; private set; }

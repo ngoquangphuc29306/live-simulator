@@ -222,11 +222,22 @@ def main():
     check('(g) owner cancel returns stock and voucher use once', status == 200 and after == (before[0] + 1, before[1] - 1)
           and again == 200 and (stock('fryer'), used()) == after, f'{status} {again} {before} {after} {body}')
 
+    # (h) an order cancelled by anything that only changes the status (deadline jobs) is released by the sweep
+    swept = checkout('swept', expected=1710000, voucher=None)
+    held = stock('fryer')
+    sql(f"update orders set order_status = 'Cancelled' where id = '{swept[1]['orderId']}';")
+    for _ in range(30):
+        if stock('fryer') == held + 1:
+            break
+        time.sleep(3)
+    time.sleep(35)  # a second sweep must not add it again
+    check('(h) sweep releases a cancelled order once', swept[0] == 200 and stock('fryer') == held + 1, f'{swept} {held} {stock("fryer")}')
+
     sql(f"update \"Livestreams\" set \"Status\" = false, \"ActualEndTime\" = now() where \"Id\" = '{ids['live']}';")
     status, body = checkout('late', expected=1510000)
     replay = checkout('same')
     check('(e) after the live ended', status == 409 and body['code'] == 'LIVE_ENDED' and replay[0] == 200
-          and replay[1]['orderId'] == first[1]['orderId'] and order_count() == 4, f'{status} {body} {replay}')
+          and replay[1]['orderId'] == first[1]['orderId'] and order_count() == 5, f'{status} {body} {replay}')
 
 
 if __name__ == '__main__':

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using OrderService.Application.DTOs;
@@ -32,7 +31,8 @@ namespace OrderService.Application.Services
         private static readonly Guid SimulatedShippingProvider = new("00000000-0000-0000-0000-00000000005e");
 
         // shortcut: one OrderService instance; use a database lock before scaling it out.
-        private static readonly ConcurrentDictionary<string, SemaphoreSlim> Locks = new();
+        // A fixed set: two operations sharing a stripe only wait for each other.
+        private static readonly SemaphoreSlim[] Locks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
 
         private readonly ILiveSalesGateway _sales;
         private readonly LiveOrderPricing _pricing;
@@ -48,7 +48,7 @@ namespace OrderService.Application.Services
         public async Task<LiveCheckoutResult> CheckoutAsync(LiveCheckoutRequest request)
         {
             // Two calls of one operation must not run together: one could release what the other holds.
-            var gate = Locks.GetOrAdd(request.OperationId, _ => new SemaphoreSlim(1, 1));
+            var gate = Locks[(uint)request.OperationId.GetHashCode() % (uint)Locks.Length];
             await gate.WaitAsync();
             try
             {
