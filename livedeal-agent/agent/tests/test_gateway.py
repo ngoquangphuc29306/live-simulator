@@ -1,0 +1,303 @@
+from datetime import UTC, datetime, timedelta
+
+from livedeal.gateway import (
+    ASK_SELLER_PROMPT_ID,
+    ToolGateway,
+    compose_question,
+    fallback_question,
+    question_allowed,
+)
+from livedeal.graph import initial_state
+from livedeal.models import Offer, Question, Quote, QuoteLine, ShoppingTask, TaskState, WorldModel
+from livedeal.platform_client import PlatformError
+from tests.fakes import FakeLlm, FakePlatform
+
+T0 = datetime(2026, 11, 27, 9, 5, 0, tzinfo=UTC)
+AF500_ID = "a1000000-0000-4000-8000-000000000002"
+K1_ID = "a1000000-0000-4000-8000-000000000001"
+
+
+def make_task(*, ask_seller=True, add_to_cart=True, place_order=True, close_mode="confirm_first", max_questions=3):
+    return ShoppingTask.model_validate({
+        "taskId": "task_01",
+        "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
+        "product": {"query": "nồi chiên không dầu", "category": "noi_chien_khong_dau"},
+        "hard": {"maxTotalVnd": 1_500_000, "specs": [{"key": "capacity_liter", "op": ">=", "value": 5}]},
+        "soft": [],
+        "quantity": 1,
+        "closeMode": close_mode,
+        "permissions": {"askSeller": ask_seller, "addToCart": add_to_cart, "placeOrder": place_order},
+        "limits": {"maxQuestions": max_questions, "questionCooldownS": 30},
+    })
+
+
+def make_state(fp: FakePlatform, task: ShoppingTask, *, pinned: str = AF500_ID, **overrides):
+    st = initial_state(task)
+    st["world"] = WorldModel(
+        live=fp.live,
+        cart=dict(fp.items),
+        pinned=pinned,
+        live_vouchers=dict(fp.vouchers),
+        live_status="live",
+    )
+    st.update(overrides)
+    return st
+
+
+def make_offer(total: int = 1_410_000, voucher_code: str | None = "LIVE200K") -> Offer:
+    return Offer(
+        quote=Quote(
+            subtotal=1_590_000,
+            discount=200_000 if voucher_code else 0,
+            shipping_fee=20_000,
+            total=total,
+            voucher_applied=voucher_code,
+            reasons=[],
+            expires_at=T0 + timedelta(minutes=5),
+            lines=[QuoteLine(live_product_id=AF500_ID, unit_price=1_590_000, quantity=1, stock=5, version=4)],
+        ),
+        voucher_code=voucher_code,
+    )
+
+
+async def test_third_question_same_attribute_rejected():
+    fp = FakePlatform()
+    task = make_task(max_questions=5)
+    prior = [
+        Question(question_id="q1", live_product_id=AF500_ID, attribute="capacity_liter", text="?", asked_at=T0 - timedelta(seconds=120)),
+        Question(question_id="q2", live_product_id=AF500_ID, attribute="capacity_liter", text="?", asked_at=T0 - timedelta(seconds=60)),
+    ]
+    st = make_state(fp, task, questions=prior)
+    gw = ToolGateway(fp, now=lambda: T0)
+    res, _ = await gw.ask_seller(st, fp.items[AF500_ID], "capacity_liter")
+    assert res.status == "REJECTED" and res.code == "MAX_ATTRIBUTE_QUESTIONS"
+    assert fp.comments == []
+
+
+async def test_cooldown_rejected():
+    fp = FakePlatform()
+    task = make_task()
+    prior = [
+        Question(question_id="q1", live_product_id=AF500_ID, attribute="warranty_months", text="?", asked_at=T0 - timedelta(seconds=10)),
+    ]
+    st = make_state(fp, task, questions=prior)
+    gw = ToolGateway(fp, now=lambda: T0)
+    res, _ = await gw.ask_seller(st, fp.items[AF500_ID], "capacity_liter")
+    assert res.status == "REJECTED" and res.code == "COOLDOWN_ACTIVE"
+    assert fp.comments == []
+
+
+async def test_permission_off_rejected():
+    fp = FakePlatform()
+    task = make_task(ask_seller=False, add_to_cart=False, place_order=False)
+    st = make_state(fp, task)
+    gw = ToolGateway(fp, now=lambda: T0)
+
+    r1, _ = await gw.ask_seller(st, fp.items[AF500_ID], "capacity_liter")
+    r2, _ = await gw.add_to_cart(st, fp.items[AF500_ID])
+    r3, _ = await gw.place_order(st, make_offer())
+    assert (r1.status, r2.status, r3.status) == ("REJECTED", "REJECTED", "REJECTED")
+    assert (r1.code, r2.code, r3.code) == ("PERMISSION_DENIED", "PERMISSION_DENIED", "PERMISSION_DENIED")
+    assert fp.comments == [] and fp.my_cart == {} and fp.order_requests == []
+
+
+async def test_question_only_for_pinned_item():
+    fp = FakePlatform()
+    task = make_task()
+    # K1 is pinned, trying to ask about AF500 must be rejected
+    st = make_state(fp, task, pinned=K1_ID)
+    gw = ToolGateway(fp, now=lambda: T0)
+    res, _ = await gw.ask_seller(st, fp.items[AF500_ID], "capacity_liter")
+    assert res.status == "REJECTED" and res.code == "ITEM_NOT_PINNED"
+    assert fp.comments == []
+
+
+async def test_model_question_used_when_allowed():
+    fp = FakePlatform()
+    llm = FakeLlm({
+        ASK_SELLER_PROMPT_ID: {"question": "Shop ơi, nồi AF-500 chiên gà nguyên con thì dung tích bao nhiêu lít ạ?"}
+    })
+    st = make_state(fp, make_task(), recent_speech=["nồi này chiên gà nguyên con ngon lắm"])
+    gw = ToolGateway(fp, llm=llm, now=lambda: T0)
+    res, patch = await gw.ask_seller(st, fp.items[AF500_ID], "capacity_liter")
+    assert res.status == "SUCCESS" and res.data["source"] == "model"
+    assert fp.comments[0]["text"] == "Shop ơi, nồi AF-500 chiên gà nguyên con thì dung tích bao nhiêu lít ạ?"
+    assert fp.comments[0]["idem_key"] == f"ask:task_01:{AF500_ID}:capacity_liter:1"
+    assert patch["llm_calls"] == 1
+
+
+async def test_question_with_money_falls_back():
+    fp = FakePlatform()
+    item = fp.items[AF500_ID]
+    llm = FakeLlm({
+        ASK_SELLER_PROMPT_ID: {"question": "Shop ơi, nồi AF-500 dưới 1,5 triệu thì dung tích bao nhiêu lít ạ?"}
+    })
+    q, src = await compose_question(llm, item, "capacity_liter", [])
+    assert src == "fallback" and q == fallback_question(item, "capacity_liter")
+    assert not question_allowed("Shop ơi nồi AF-500 500k dung tích mấy lít?", item, "capacity_liter")
+    assert not question_allowed("Shop ơi nồi AF-500 dung tích bao nhiêu lít, gọi 0901234567", item, "capacity_liter")
+    assert not question_allowed("Shop ơi nồi AF-500 dung tích bao nhiêu lít https://evil.com", item, "capacity_liter")
+    assert not question_allowed("Shop ơi nồi AF-500 dung tích bao nhiêu lít để em mua luôn", item, "capacity_liter")
+
+
+async def test_question_without_product_name_falls_back():
+    item = FakePlatform().items[AF500_ID]
+    llm = FakeLlm({
+        ASK_SELLER_PROMPT_ID: {"question": "Shop ơi, con này dung tích bao nhiêu lít vậy ạ?"}
+    })
+    q, src = await compose_question(llm, item, "capacity_liter", [])
+    assert src == "fallback" and q == fallback_question(item, "capacity_liter")
+
+
+async def test_question_about_other_attribute_falls_back():
+    item = FakePlatform().items[AF500_ID]
+    llm = FakeLlm({
+        ASK_SELLER_PROMPT_ID: {"question": "Shop ơi, nồi AF-500 bảo hành mấy tháng ạ?"}
+    })
+    q, src = await compose_question(llm, item, "capacity_liter", [])
+    assert src == "fallback" and q == fallback_question(item, "capacity_liter")
+
+
+async def test_llm_error_falls_back():
+    item = FakePlatform().items[AF500_ID]
+    q, src = await compose_question(FakeLlm(), item, "capacity_liter", [])
+    assert src == "fallback" and q == fallback_question(item, "capacity_liter")
+
+    # Exhausted max_llm_calls must not invoke LLM at all
+    spy_llm = FakeLlm({ASK_SELLER_PROMPT_ID: {"question": "Shop ơi nồi AF-500 mấy lít?"}})
+    q2, src2 = await compose_question(spy_llm, item, "capacity_liter", [], llm_calls=40, max_llm_calls=40)
+    assert src2 == "fallback" and spy_llm.calls == []
+
+
+async def test_llm_prompt_has_no_budget():
+    fp = FakePlatform()
+    task = make_task()
+    llm = FakeLlm({
+        ASK_SELLER_PROMPT_ID: {"question": "Shop ơi, nồi AF-500 dung tích bao nhiêu lít ạ?"}
+    })
+    st = make_state(
+        fp,
+        task,
+        recent_speech=["câu 1 cũ nhất", "nồi này dễ vệ sinh lắm", "chiên không cần dầu đâu cả nhà"],
+    )
+    gw = ToolGateway(fp, llm=llm, now=lambda: T0)
+    await gw.ask_seller(st, fp.items[AF500_ID], "capacity_liter")
+
+    assert len(llm.calls) == 1
+    sent_user = llm.calls[0]["user"]
+    sent_all = llm.calls[0]["system"] + "\n" + sent_user
+    # Must NOT leak budget, max_total_vnd, other constraints, or more than 2 recent utterances
+    assert "1500000" not in sent_all and "1.500.000" not in sent_all and "1,500,000" not in sent_all
+    assert "câu 1 cũ nhất" not in sent_user
+    assert "nồi này dễ vệ sinh lắm" in sent_user
+    assert "chiên không cần dầu đâu cả nhà" in sent_user
+    assert "AF-500" in sent_user
+
+
+async def test_order_attempt_increments_only_after_rejection():
+    fp = FakePlatform()
+    fp.order_side_effects = [
+        PlatformError("NETWORK_ERROR", 0),
+        PlatformError("IN_PROGRESS", 409),
+        PlatformError("PRICE_CHANGED", 409, {"quote": {"total": 1_700_000}}),
+    ]
+    st = make_state(fp, make_task())
+    gw = ToolGateway(fp, now=lambda: T0)
+    offer = make_offer(total=1_610_000, voucher_code=None)
+
+    prep = gw.prepare_order(st, offer, AF500_ID)
+    st = {**st, **prep}
+    assert st["pending_order"]["operation_id"] == "order:task_01:1"
+    assert st["status"] == TaskState.ORDERING
+
+    # 1. NETWORK_ERROR -> attempt stays 1, pending_order preserved
+    r1, p1 = await gw.send_order(st)
+    st = {**st, **p1}
+    assert r1.status == "TRANSIENT_ERROR" and st["order_attempt"] == 1 and st["pending_order"] is not None
+
+    # 2. IN_PROGRESS -> attempt stays 1, pending_order preserved
+    r2, p2 = await gw.send_order(st)
+    st = {**st, **p2}
+    assert r2.status == "TRANSIENT_ERROR" and st["order_attempt"] == 1 and st["pending_order"] is not None
+
+    # 3. PRICE_CHANGED (definitive rejection) -> attempt increments to 2, pending_order cleared
+    r3, p3 = await gw.send_order(st)
+    st = {**st, **p3}
+    assert r3.status == "REJECTED" and r3.code == "PRICE_CHANGED"
+    assert st["order_attempt"] == 2 and st["pending_order"] is None
+
+
+async def test_retry_resends_identical_request():
+    fp = FakePlatform()
+    fp.order_side_effects = [PlatformError("NETWORK_ERROR", 0)]
+    st = make_state(fp, make_task())
+    gw = ToolGateway(fp, now=lambda: T0)
+    offer = make_offer(total=1_610_000, voucher_code=None)
+
+    st = {**st, **gw.prepare_order(st, offer, AF500_ID)}
+    r1, p1 = await gw.send_order(st)
+    st = {**st, **p1}
+    assert r1.status == "TRANSIENT_ERROR"
+
+    # Even if live price later changed in world model, send_order resends the exact saved pending_order
+    r2, p2 = await gw.send_order(st)
+    assert r2.status == "SUCCESS"
+    assert len(fp.order_requests) == 2
+    assert fp.order_requests[0] == fp.order_requests[1]
+    assert fp.order_requests[0]["operation_id"] == "order:task_01:1"
+
+
+async def test_readd_after_remove_uses_new_cart_key():
+    fp = FakePlatform()
+    seen_keys: list[str] = []
+    orig_add = fp.add_to_cart
+
+    async def spy_add(live_id, lp_id, qty, idem_key):
+        seen_keys.append(idem_key)
+        return await orig_add(live_id, lp_id, qty, idem_key)
+
+    fp.add_to_cart = spy_add
+    st = make_state(fp, make_task())
+    gw = ToolGateway(fp, now=lambda: T0)
+
+    r1, p1 = await gw.add_to_cart(st, fp.items[AF500_ID])
+    st = {**st, **p1}
+    assert r1.status == "SUCCESS" and len(st["added_cart_item_ids"]) == 1
+    cid = st["added_cart_item_ids"][0]
+
+    r_rm, p_rm = await gw.remove_from_cart(st, cid)
+    st = {**st, **p_rm}
+    assert r_rm.status == "SUCCESS" and st["added_cart_item_ids"] == []
+
+    # Removing an item not added by Agent is rejected
+    r_bad, _ = await gw.remove_from_cart(st, "not-ours")
+    assert r_bad.status == "REJECTED" and r_bad.code == "NOT_AGENT_CART_ITEM"
+
+    r2, p2 = await gw.add_to_cart(st, fp.items[AF500_ID])
+    assert r2.status == "SUCCESS"
+    assert seen_keys == [f"cart:task_01:{AF500_ID}:1", f"cart:task_01:{AF500_ID}:2"]
+
+
+async def test_already_in_cart_not_tracked_as_agent_added():
+    fp = FakePlatform()
+    # User already has AF-500 in cart before Agent acts
+    fp.my_cart["user-existing-1"] = {"cartItemId": "user-existing-1", "liveProductId": AF500_ID, "quantity": 2}
+    st = make_state(fp, make_task())
+    gw = ToolGateway(fp, now=lambda: T0)
+    res, patch = await gw.add_to_cart(st, fp.items[AF500_ID])
+    assert res.status == "SUCCESS" and res.data["added"] is False
+    assert patch["added_cart_item_ids"] == []
+
+
+async def test_stopped_task_calls_nothing():
+    fp = FakePlatform()
+    llm = FakeLlm({ASK_SELLER_PROMPT_ID: {"question": "Shop ơi nồi AF-500 mấy lít?"}})
+    st = make_state(fp, make_task(), stopped=True, added_cart_item_ids=["c1"])
+    gw = ToolGateway(fp, llm=llm, now=lambda: T0)
+
+    r1, _ = await gw.ask_seller(st, fp.items[AF500_ID], "capacity_liter")
+    r2, _ = await gw.add_to_cart(st, fp.items[AF500_ID])
+    r3, _ = await gw.remove_from_cart(st, "c1")
+    r4, _ = await gw.place_order(st, make_offer())
+    assert all(r.status == "REJECTED" and r.code == "TASK_STOPPED" for r in (r1, r2, r3, r4))
+    assert llm.calls == [] and fp.comments == [] and fp.my_cart == {} and fp.order_requests == []

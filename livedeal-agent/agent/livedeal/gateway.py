@@ -1,0 +1,434 @@
+"""ToolGateway (permissions, limits, dedup, stopped-check) and AI Question Composer with code guardrails (spec 8.5, 8.7)."""
+import re
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from livedeal.constraints import _words
+from livedeal.llm import LlmProtocol
+from livedeal.models import CartItem, Offer, Question, ShoppingTask, TaskState, WorldModel
+from livedeal.perception import _item_model_codes, _norm_plain
+from livedeal.platform_client import PlatformError
+
+ASK_SELLER_PROMPT_ID = "ask_seller_v1"
+
+ATTRIBUTE_LABEL: dict[str, str] = {
+    "capacity_liter": "dung tích bao nhiêu lít",
+    "warranty_months": "bảo hành mấy tháng",
+    "power_w": "công suất bao nhiêu W",
+    "color": "có màu gì",
+    "size": "có size nào",
+    "storage_gb": "dung lượng bao nhiêu GB",
+    "weight_kg": "nặng bao nhiêu kg",
+}
+
+ATTRIBUTE_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "capacity_liter": ("lit", "dung tich"),
+    "warranty_months": ("bao hanh", "thang"),
+    "power_w": ("cong suat", "oat", "watt", "w"),
+    "color": ("mau",),
+    "size": ("size", "co", "kich co", "kich thuoc"),
+    "storage_gb": ("dung luong", "bo nho", "gb"),
+    "weight_kg": ("nang", "khoi luong", "can nang", "kg", "ky"),
+}
+
+ASK_SELLER_SYSTEM = """Bạn viết MỘT câu bình luận ngắn gọn, lịch sự bằng tiếng Việt để hỏi người bán livestream về một thông số bị thiếu của sản phẩm.
+Quy tắc bắt buộc:
+- Phải nêu rõ tên (hoặc mã) sản phẩm được cung cấp.
+- Chỉ hỏi đúng thông số được yêu cầu.
+- Độ dài 10 đến 150 ký tự.
+- KHÔNG nhắc bất kỳ số tiền, giá cả, số điện thoại, đường link nào.
+- KHÔNG chứa từ khóa giao dịch như "mua", "đặt", "chốt", "chuyển khoản"."""
+
+_MONEY_RE = re.compile(
+    r"(?:\d+\s*(?:triệu|trieu|tr)\s*\d+|\d+(?:[.,]\d+)?\s*(?:k|nghìn|nghin|ngàn|ngan|triệu|trieu|tr|vnd|đồng|dong|đ)(?![a-zA-ZÀ-ỹ]))",
+    re.IGNORECASE,
+)
+_PHONE_RE = re.compile(r"(?<!\d)(?:\d[\s.-]?){9,11}(?!\d)")
+_LINK_RE = re.compile(r"(?:https?://|www\.|\b[a-z0-9-]+\.(?:com|vn|net|org|io)\b)", re.IGNORECASE)
+_FORBIDDEN_ACTION_RE = re.compile(r"\b(?:mua|dat hang|dat|chot|chuyen khoan)\b")
+
+DEFINITIVE_ORDER_REJECTIONS = frozenset({
+    "PRICE_CHANGED",
+    "OUT_OF_STOCK",
+    "VOUCHER_INVALID",
+    "VOUCHER_EXHAUSTED",
+    "LIVE_ENDED",
+    "NO_DEFAULT_ADDRESS",
+    "LIMIT_EXCEEDED",
+    "PAYMENT_NOT_ALLOWED",
+    "SCOPE_MISSING",
+    "GRANT_REVOKED",
+    "GRANT_EXPIRED",
+})
+
+
+class ActionResult(BaseModel):
+    status: Literal["SUCCESS", "REJECTED", "TRANSIENT_ERROR", "UNSUPPORTED"]
+    code: str | None = None
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class _ComposedQuestion(BaseModel):
+    question: str
+
+
+def fallback_question(item: CartItem, attribute: str) -> str:
+    label = ATTRIBUTE_LABEL.get(attribute, attribute)
+    return f"Shop ơi, {item.name} {label} ạ?"
+
+
+def _contains_product_name(plain_text: str, item: CartItem) -> bool:
+    padded = f" {plain_text} "
+    compact = re.sub(r"\s+", "", plain_text)
+    full_name = _norm_plain(item.name)
+    if full_name and f" {full_name} " in padded:
+        return True
+    codes = _item_model_codes(item)
+    if codes:
+        return any((f" {c} " in padded) or (" " not in c and c in compact) for c in codes)
+    name_words = _words(item.name)
+    if len(name_words) >= 2:
+        prefix = " ".join(name_words[: min(3, len(name_words))])
+        return f" {prefix} " in padded
+    return bool(name_words) and f" {name_words[0]} " in padded
+
+
+def question_allowed(text: str, item: CartItem, attribute: str) -> bool:
+    """Deterministic safety and relevance filter for AI-composed seller questions (spec 8.7)."""
+    cleaned = text.strip()
+    if not (10 <= len(cleaned) <= 150):
+        return False
+    if _MONEY_RE.search(cleaned):
+        return False
+    if _PHONE_RE.search(cleaned):
+        return False
+    if _LINK_RE.search(cleaned):
+        return False
+
+    plain = _norm_plain(cleaned)
+    if _FORBIDDEN_ACTION_RE.search(plain):
+        return False
+    if not _contains_product_name(plain, item):
+        return False
+
+    keywords = ATTRIBUTE_KEYWORDS.get(attribute)
+    if keywords:
+        if not any(re.search(rf"\b{re.escape(kw)}\b", plain) for kw in keywords):
+            return False
+    return True
+
+
+async def compose_question(
+    llm: LlmProtocol | None,
+    item: CartItem,
+    attribute: str,
+    recent_speech: list[str],
+    *,
+    llm_calls: int = 0,
+    max_llm_calls: int | None = None,
+) -> tuple[str, str]:
+    """Composes a seller question using ONLY item.name, attribute label, and up to 2 recent seller utterances.
+
+    Returns (question_text, source) where source is 'model' or 'fallback'.
+    """
+    if llm is None or (max_llm_calls is not None and llm_calls >= max_llm_calls):
+        return fallback_question(item, attribute), "fallback"
+
+    label = ATTRIBUTE_LABEL.get(attribute, attribute)
+    context_lines = [s.strip() for s in recent_speech[-2:] if s and s.strip()]
+    user_lines = [
+        f"Sản phẩm: {item.name}",
+        f"Thông số cần hỏi: {label}",
+    ]
+    if context_lines:
+        user_lines.append("Lời người bán gần nhất:")
+        for line in context_lines:
+            user_lines.append(f"- {line}")
+
+    res = await llm.json(
+        ASK_SELLER_PROMPT_ID,
+        ASK_SELLER_SYSTEM,
+        "\n".join(user_lines),
+        _ComposedQuestion,
+    )
+    if res is not None and res.question and question_allowed(res.question, item, attribute):
+        return res.question.strip(), "model"
+    return fallback_question(item, attribute), "fallback"
+
+
+class ToolGateway:
+    """Stateless execution boundary enforcing stopped flag, permissions, limits, and idempotency keys."""
+
+    def __init__(
+        self,
+        client: Any,
+        llm: LlmProtocol | None = None,
+        *,
+        trace: Any = None,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ):
+        self.client = client
+        self.llm = llm
+        self._trace = trace
+        self._now = now
+
+    async def _log(self, task_id: str, reason_code: str, data: dict[str, Any]) -> None:
+        if self._trace is not None:
+            try:
+                await self._trace.log(task_id, "gateway", reason_code, [], data, None)
+            except Exception:
+                pass
+
+    async def ask_seller(
+        self,
+        state: dict[str, Any],
+        item: CartItem,
+        attribute: str,
+    ) -> tuple[ActionResult, dict[str, Any]]:
+        task: ShoppingTask = state["task"]
+        if state.get("stopped"):
+            return ActionResult(status="REJECTED", code="TASK_STOPPED"), {}
+        if not task.permissions.ask_seller:
+            return ActionResult(status="REJECTED", code="PERMISSION_DENIED"), {}
+
+        world: WorldModel = state.get("world") or WorldModel()
+        if world.pinned != item.live_product_id:
+            return ActionResult(status="REJECTED", code="ITEM_NOT_PINNED"), {}
+
+        questions: list[Question] = list(state.get("questions") or [])
+        if len(questions) >= task.limits.max_questions:
+            return ActionResult(status="REJECTED", code="MAX_QUESTIONS_REACHED"), {}
+
+        same_attr_count = sum(
+            1 for q in questions if q.live_product_id == item.live_product_id and q.attribute == attribute
+        )
+        if same_attr_count >= 2:
+            return ActionResult(status="REJECTED", code="MAX_ATTRIBUTE_QUESTIONS"), {}
+
+        now = self._now()
+        if questions:
+            last_asked = max(q.asked_at for q in questions)
+            if (now - last_asked).total_seconds() < task.limits.question_cooldown_s:
+                return ActionResult(status="REJECTED", code="COOLDOWN_ACTIVE"), {}
+
+        llm_calls = int(state.get("llm_calls") or 0)
+        can_use_llm = self.llm is not None and llm_calls < task.limits.max_llm_calls
+        recent_speech = list(state.get("recent_speech") or [])[-2:]
+        text, source = await compose_question(
+            self.llm if can_use_llm else None,
+            item,
+            attribute,
+            recent_speech,
+            llm_calls=llm_calls,
+            max_llm_calls=task.limits.max_llm_calls,
+        )
+        new_llm_calls = llm_calls + (1 if can_use_llm else 0)
+
+        # Re-check stopped right before calling platform in case state changed
+        if state.get("stopped"):
+            return ActionResult(status="REJECTED", code="TASK_STOPPED"), {}
+
+        n = same_attr_count + 1
+        idem_key = f"ask:{task.task_id}:{item.live_product_id}:{attribute}:{n}"
+        try:
+            resp = await self.client.post_comment(task.live_id, text, idem_key)
+        except PlatformError as exc:
+            status = "TRANSIENT_ERROR" if exc.code in ("RATE_LIMITED", "NETWORK_ERROR") or exc.status >= 500 else "REJECTED"
+            await self._log(task.task_id, f"ASK_SELLER_{status}", {"code": exc.code, "source": source, "attribute": attribute})
+            return ActionResult(status=status, code=exc.code, data=exc.data), {"llm_calls": new_llm_calls}
+
+        question = Question(
+            question_id=f"q_{uuid.uuid4().hex[:8]}",
+            live_product_id=item.live_product_id,
+            attribute=attribute,
+            text=text,
+            comment_id=resp.get("commentId"),
+            asked_at=now,
+            status="waiting",
+        )
+        await self._log(
+            task.task_id,
+            "ASK_SELLER_SENT",
+            {
+                "live_product_id": item.live_product_id,
+                "attribute": attribute,
+                "source": source,
+                "text": text,
+                "idem_key": idem_key,
+            },
+        )
+        return (
+            ActionResult(status="SUCCESS", data={"question": question.model_dump(mode="json"), "source": source, "comment": resp}),
+            {"questions": [*questions, question], "llm_calls": new_llm_calls, "status": TaskState.WAITING_REPLY},
+        )
+
+    async def add_to_cart(self, state: dict[str, Any], item: CartItem) -> tuple[ActionResult, dict[str, Any]]:
+        task: ShoppingTask = state["task"]
+        if state.get("stopped"):
+            return ActionResult(status="REJECTED", code="TASK_STOPPED"), {}
+        if task.close_mode != "confirm_first":
+            return ActionResult(status="REJECTED", code="ONLY_CONFIRM_FIRST"), {}
+        if not task.permissions.add_to_cart:
+            return ActionResult(status="REJECTED", code="PERMISSION_DENIED"), {}
+
+        counts = dict(state.get("cart_add_counts") or {})
+        n = counts.get(item.live_product_id, 0) + 1
+        idem_key = f"cart:{task.task_id}:{item.live_product_id}:{n}"
+        try:
+            resp = await self.client.add_to_cart(task.live_id, item.live_product_id, task.quantity, idem_key)
+        except PlatformError as exc:
+            status = "TRANSIENT_ERROR" if exc.code == "NETWORK_ERROR" or exc.status >= 500 else "REJECTED"
+            await self._log(task.task_id, f"ADD_TO_CART_{status}", {"code": exc.code})
+            return ActionResult(status=status, code=exc.code, data=exc.data), {}
+
+        counts[item.live_product_id] = n
+        added_ids = list(state.get("added_cart_item_ids") or [])
+        if resp.get("added") is True and resp.get("cartItemId"):
+            added_ids.append(resp["cartItemId"])
+        await self._log(task.task_id, "ADD_TO_CART_OK", {"idem_key": idem_key, "added": resp.get("added")})
+        return (
+            ActionResult(status="SUCCESS", data=resp),
+            {"added_cart_item_ids": added_ids, "cart_add_counts": counts},
+        )
+
+    async def remove_from_cart(self, state: dict[str, Any], item_id: str) -> tuple[ActionResult, dict[str, Any]]:
+        task: ShoppingTask = state["task"]
+        if state.get("stopped"):
+            return ActionResult(status="REJECTED", code="TASK_STOPPED"), {}
+        if not task.permissions.add_to_cart:
+            return ActionResult(status="REJECTED", code="PERMISSION_DENIED"), {}
+
+        added_ids = list(state.get("added_cart_item_ids") or [])
+        if item_id not in added_ids:
+            return ActionResult(status="REJECTED", code="NOT_AGENT_CART_ITEM"), {}
+
+        idem_key = f"uncart:{task.task_id}:{item_id}"
+        try:
+            resp = await self.client.remove_from_cart(task.live_id, item_id, idem_key)
+        except PlatformError as exc:
+            status = "TRANSIENT_ERROR" if exc.code == "NETWORK_ERROR" or exc.status >= 500 else "REJECTED"
+            return ActionResult(status=status, code=exc.code, data=exc.data), {}
+
+        remaining = [cid for cid in added_ids if cid != item_id]
+        await self._log(task.task_id, "REMOVE_FROM_CART_OK", {"cart_item_id": item_id})
+        return ActionResult(status="SUCCESS", data=resp), {"added_cart_item_ids": remaining}
+
+    def prepare_order(
+        self,
+        state: dict[str, Any],
+        offer: Offer,
+        live_product_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Pure state transition recording pending_order BEFORE any network call (spec 8.2)."""
+        task: ShoppingTask = state["task"]
+        if state.get("stopped") or not task.permissions.place_order or state.get("order") is not None:
+            return {}
+        if state.get("pending_order") is not None:
+            return {"status": TaskState.ORDERING}
+
+        lp_id = live_product_id or (offer.quote.lines[0].live_product_id if offer.quote.lines else "")
+        attempt = int(state.get("order_attempt") or 1)
+        operation_id = f"order:{task.task_id}:{attempt}"
+        request_body = {
+            "live_id": task.live_id,
+            "operation_id": operation_id,
+            "items": [{"liveProductId": lp_id, "quantity": task.quantity}],
+            "voucher_code": offer.voucher_code,
+            "payment_method": "COD",
+            "expected_total": offer.quote.total,
+        }
+        return {
+            "pending_order": {
+                "operation_id": operation_id,
+                "request": request_body,
+                "created_at": self._now().isoformat(),
+            },
+            "status": TaskState.ORDERING,
+        }
+
+    async def send_order(self, state: dict[str, Any]) -> tuple[ActionResult, dict[str, Any]]:
+        """Sends the exact previously checkpointed pending_order.request without rebuilding or requoting."""
+        task: ShoppingTask = state["task"]
+        if state.get("stopped"):
+            return ActionResult(status="REJECTED", code="TASK_STOPPED"), {}
+        if not task.permissions.place_order:
+            return ActionResult(status="REJECTED", code="PERMISSION_DENIED"), {}
+        if state.get("order") is not None:
+            return ActionResult(status="REJECTED", code="ALREADY_ORDERED"), {}
+
+        pending = state.get("pending_order")
+        if not pending or "request" not in pending:
+            return ActionResult(status="REJECTED", code="NO_PENDING_ORDER"), {}
+
+        req = pending["request"]
+        try:
+            order = await self.client.place_order(
+                req["live_id"],
+                operation_id=req["operation_id"],
+                items=req["items"],
+                voucher_code=req["voucher_code"],
+                payment_method=req["payment_method"],
+                expected_total=req["expected_total"],
+            )
+        except PlatformError as exc:
+            if exc.code in DEFINITIVE_ORDER_REJECTIONS or (400 <= exc.status < 500 and exc.code not in ("IN_PROGRESS", "RATE_LIMITED")):
+                next_attempt = int(state.get("order_attempt") or 1) + 1
+                terminal = exc.code in ("LIVE_ENDED", "GRANT_REVOKED", "GRANT_EXPIRED")
+                patch: dict[str, Any] = {
+                    "order_attempt": next_attempt,
+                    "pending_order": None,
+                    "card": None,
+                    "status": TaskState.ENDED if terminal else TaskState.EVALUATING,
+                }
+                if terminal:
+                    patch["stopped"] = True
+                await self._log(task.task_id, "PLACE_ORDER_REJECTED", {"code": exc.code, "operation_id": req["operation_id"]})
+                return ActionResult(status="REJECTED", code=exc.code, data=exc.data), patch
+
+            # Transient / unknown outcome (NETWORK_ERROR, 5xx, IN_PROGRESS): keep pending_order & attempt unchanged!
+            await self._log(task.task_id, "PLACE_ORDER_TRANSIENT", {"code": exc.code, "operation_id": req["operation_id"]})
+            return ActionResult(status="TRANSIENT_ERROR", code=exc.code, data=exc.data), {}
+
+        order_dict = order.model_dump(by_alias=True, mode="json")
+        await self._log(task.task_id, "PLACE_ORDER_SUCCESS", {"order_id": order.order_id, "operation_id": order.operation_id})
+        return (
+            ActionResult(status="SUCCESS", data=order_dict),
+            {"order": order_dict, "pending_order": None, "card": None, "status": TaskState.ORDERED},
+        )
+
+    async def place_order(
+        self,
+        state: dict[str, Any],
+        offer: Offer,
+        live_product_id: str | None = None,
+    ) -> tuple[ActionResult, dict[str, Any]]:
+        if state.get("stopped"):
+            return ActionResult(status="REJECTED", code="TASK_STOPPED"), {}
+        task: ShoppingTask = state["task"]
+        if not task.permissions.place_order:
+            return ActionResult(status="REJECTED", code="PERMISSION_DENIED"), {}
+        prep_patch = self.prepare_order(state, offer, live_product_id)
+        merged = {**state, **prep_patch}
+        res, send_patch = await self.send_order(merged)
+        return res, {**prep_patch, **send_patch}
+
+    async def cancel_order(self, state: dict[str, Any], order_id: str) -> tuple[ActionResult, dict[str, Any]]:
+        task: ShoppingTask = state["task"]
+        if not task.permissions.place_order:
+            return ActionResult(status="REJECTED", code="PERMISSION_DENIED"), {}
+        idem_key = f"cancel:{order_id}"
+        try:
+            resp = await self.client.cancel_order(order_id, idem_key)
+        except PlatformError as exc:
+            if exc.status in (404, 405, 501):
+                return ActionResult(status="UNSUPPORTED", code=exc.code, data=exc.data), {}
+            status = "TRANSIENT_ERROR" if exc.code == "NETWORK_ERROR" or exc.status >= 500 else "REJECTED"
+            return ActionResult(status=status, code=exc.code, data=exc.data), {}
+        order_patch = dict(state["order"]) if state.get("order") else {"orderId": order_id}
+        order_patch["status"] = resp.get("status", "Cancelled")
+        await self._log(task.task_id, "CANCEL_ORDER_OK", {"order_id": order_id})
+        return ActionResult(status="SUCCESS", data=resp), {"order": order_patch, "status": TaskState.CANCELLED}
