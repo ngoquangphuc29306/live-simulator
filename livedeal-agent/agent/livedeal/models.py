@@ -200,3 +200,41 @@ class MediaToken(Wire):
     identity: str
     host_identity: str
     expires_at: datetime
+
+
+class Offer(Wire):
+    quote: Quote
+    voucher_code: str | None = None
+
+
+class ConfirmCard(Wire):
+    card_id: str
+    live_product_id: str
+    offer: Offer
+    total: int
+    expires_at: datetime
+    evidence: list[str] = Field(default_factory=list)
+
+
+class WorldModel(Wire):
+    live: Live | None = None
+    cart: dict[str, CartItem] = Field(default_factory=dict)
+    pinned: str | None = None
+    pinned_history: list[tuple[datetime, str | None]] = Field(default_factory=list)
+    live_vouchers: dict[str, Voucher] = Field(default_factory=dict)
+    live_status: str = "live"
+
+
+class InboxItem(Wire):
+    kind: Literal["snapshot", "event", "speech", "timer", "user"]
+    payload: Any
+    received_at: datetime
+
+
+class Decision(Wire):
+    action: Literal["STOP", "WAIT", "ASK_SELLER", "ASK_USER", "PROPOSE", "PLACE_ORDER", "NOTIFY"]
+    live_product_id: str | None = None
+    attribute: str | None = None
+    offer: Offer | None = None
+    reason_code: str
+    data: dict[str, Any] = Field(default_factory=dict)
