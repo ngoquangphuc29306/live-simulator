@@ -12,6 +12,7 @@ export interface LiveQuote {
   discount: number
   shippingFee: number
   total: number
+  voucherApplied: string | null
   reasons: string[]
 }
 

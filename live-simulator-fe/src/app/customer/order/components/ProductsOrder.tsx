@@ -19,6 +19,7 @@ import Image from "next/image";
 import { Separator } from "@radix-ui/react-dropdown-menu";
 import PriceTag from "@/components/common/PriceTag";
 import { PreviewDeliveriesResponse } from "@/types/deliveries/deliveries";
+import { LiveQuote } from "@/types/order/order";
 
 type ProductItem = {
   cartItemId: string;
@@ -51,6 +52,8 @@ interface ProductsOrderProps {
   shopNotes: { [shopId: string]: string };
   onNoteChange: (shopId: string, note: string) => void;
   deliveryInfo: PreviewDeliveriesResponse | null;
+  // Set (possibly still loading) for a live order: its fee and discount replace the carrier and voucher previews.
+  liveQuote?: LiveQuote | null;
   onVouchersChange?: (
     selected: Record<string, VoucherAvailableItem | null>
   ) => void;
@@ -61,6 +64,7 @@ function ProductsOrder({
   shopNotes,
   onNoteChange,
   deliveryInfo,
+  liveQuote,
   onVouchersChange,
 }: ProductsOrderProps) {
   const [vouchersByShop, setVouchersByShop] = useState<
@@ -240,8 +244,10 @@ function ProductsOrder({
                           Giảm: -
                           <PriceTag
                             value={
-                              selectedVoucherByShop[shop.shopId]
-                                ?.discountAmount || 0
+                              liveQuote !== undefined
+                                ? liveQuote?.discount ?? 0
+                                : selectedVoucherByShop[shop.shopId]
+                                    ?.discountAmount || 0
                             }
                           />
                         </span>
@@ -473,7 +479,13 @@ function ProductsOrder({
                         </div>
                         <div className="text-teal-600 font-semibold text-base whitespace-nowrap">
                           +
-                          <PriceTag value={deliveryForShop?.totalAmount || 0} />
+                          <PriceTag
+                            value={
+                              liveQuote !== undefined
+                                ? liveQuote?.shippingFee ?? 0
+                                : deliveryForShop?.totalAmount || 0
+                            }
+                          />
                         </div>
                       </div>
                       <div className="text-gray-400 mt-2 text-sm">

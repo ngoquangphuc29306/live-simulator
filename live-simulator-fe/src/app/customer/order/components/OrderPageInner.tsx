@@ -91,9 +91,12 @@ function OrderPageInner() {
   const liveOrderId = searchParams.has("live") ? searchParams.get("livestreamId") : null;
   const [liveQuote, setLiveQuote] = useState<LiveQuote | null>(null);
   const [quoteRound, setQuoteRound] = useState(0);
+  const [quoteError, setQuoteError] = useState("");
+  const [placing, setPlacing] = useState(false);
 
   useEffect(() => {
     setLiveQuote(null);
+    setQuoteError("");
     if (!liveOrderId || !orderProduct) return;
     let current = true;
     const items = orderProduct.listCartItem.flatMap((shop) =>
@@ -106,7 +109,9 @@ function OrderPageInner() {
     const voucher = Object.values(selectedVouchersByShop).find((v) => v?.voucher?.code);
     getLiveQuote(liveOrderId, items, voucher?.voucher?.code ?? null)
       .then((quote) => current && setLiveQuote(quote))
-      .catch(() => current && toast.error("Không lấy được giá của phiên live."));
+      .catch((error: AxiosError<{ message?: string }>) => {
+        if (current) setQuoteError(error.response?.data?.message || "Lỗi mạng");
+      });
     return () => {
       current = false;
     };
@@ -155,7 +160,13 @@ function OrderPageInner() {
     }
 
     if (liveOrderId && !liveQuote) {
-      toast.error("Đang lấy giá của phiên live, thử lại sau giây lát.");
+      // A click retries a quote that failed, so the page can never stay stuck.
+      if (quoteError) setQuoteRound((round) => round + 1);
+      toast.error(
+        quoteError
+          ? `Không lấy được giá của phiên live (${quoteError}). Đang thử lại.`
+          : "Đang lấy giá của phiên live, thử lại sau giây lát."
+      );
       return;
     }
 
@@ -169,7 +180,9 @@ function OrderPageInner() {
         shippingProviderId: "3fa85f64-5717-4562-b3fc-2c963f66afa6",
         shippingFee: deliveryForShop?.totalAmount || null,
         expectedDeliveryDay: deliveryForShop?.expectedDeliveryDate || "",
-        voucherCode: selectedVouchersByShop[shop.shopId]?.voucher?.code || "",
+        voucherCode: liveOrderId
+          ? liveQuote?.voucherApplied ?? ""
+          : selectedVouchersByShop[shop.shopId]?.voucher?.code || "",
         customerNotes: shopNotes[shop.shopId] || "",
         items: shop.products.map((item) => ({
           productId: item.productId,
@@ -192,6 +205,7 @@ function OrderPageInner() {
     };
     console.log(payload);
 
+    setPlacing(true);
     try {
       const res = await createOrder(payload);
       toast.success("Đặt hàng thành công!");
@@ -234,6 +248,8 @@ function OrderPageInner() {
         return;
       }
       toast.error(message);
+    } finally {
+      setPlacing(false);
     }
   };
 
@@ -266,6 +282,7 @@ function OrderPageInner() {
         <ProductsOrder
           orderProduct={orderProduct}
           deliveryInfo={deliveryInfo}
+          liveQuote={liveOrderId ? liveQuote : undefined}
           shopNotes={shopNotes}
           onNoteChange={(shopId, note) => {
             setShopNotes((prev) => ({ ...prev, [shopId]: note }));
@@ -330,12 +347,19 @@ function OrderPageInner() {
                 );
               })()}
             </div>
+            {liveOrderId && liveQuote && liveQuote.reasons.length > 0 && (
+              <p role="alert" className="text-momo-accent text-right pt-3">
+                Voucher đã chọn không áp được (
+                {liveQuote.reasons.map((r) => r.split(":").pop()).join(", ")}), tổng trên chưa gồm giảm giá.
+              </p>
+            )}
             <div className="flex justify-between my-4 items-center">
               <div className="text-gray-600">
                 Nhấn đặt hàng đồng nghĩa với việc bạn đồng ý chính sách của
                 chúng tôi
               </div>
               <Button
+                disabled={placing}
                 onClick={handleOnClickOrder}
                 className="bg-momo text-white hover:bg-momo-accent py-5 px-12 text-base rounded-none cursor-pointer  hover:text-white"
               >
