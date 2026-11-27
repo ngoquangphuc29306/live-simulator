@@ -1,6 +1,44 @@
 {
   "Routes": [
     {
+      "DownstreamPathTemplate": "/agent-api/{everything}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [{ "Host": "agent-api-service", "Port": 80 }],
+      "UpstreamPathTemplate": "/agent-api/{everything}",
+      "UpstreamHttpMethod": ["GET", "POST", "DELETE"]
+    },
+    {
+      "DownstreamPathTemplate": "/api/demo/kit",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [{ "Host": "shop-service", "Port": 80 }],
+      "UpstreamPathTemplate": "/api/demo/kit",
+      "UpstreamHttpMethod": ["POST"],
+      "Priority": 2,
+      "UpstreamHeaderTransform": { "X-Demo-Client-IP": "{RemoteIpAddress}" },
+      "RateLimitOptions": {
+        "EnableRateLimiting": true,
+        "ClientIdHeader": "X-Demo-Client-IP",
+        "Period": "1h",
+        "PeriodTimespan": 3600,
+        "Limit": 3
+      }
+    },
+    {
+      "DownstreamPathTemplate": "/api/demo/_noncanonical-kit/{everything}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [{ "Host": "shop-service", "Port": 80 }],
+      "UpstreamPathTemplate": "/api/demo/kit/{everything}",
+      "UpstreamHttpMethod": ["POST"],
+      "Priority": 1
+    },
+    {
+      "DownstreamPathTemplate": "/api/demo/{everything}",
+      "DownstreamScheme": "http",
+      "DownstreamHostAndPorts": [{ "Host": "shop-service", "Port": 80 }],
+      "UpstreamPathTemplate": "/api/demo/{everything}",
+      "UpstreamHttpMethod": ["POST"]
+    },
+    {
       "DownstreamPathTemplate": "/api/accounts/{everything}",
       "DownstreamScheme": "https",
       "DownstreamHostAndPorts": [

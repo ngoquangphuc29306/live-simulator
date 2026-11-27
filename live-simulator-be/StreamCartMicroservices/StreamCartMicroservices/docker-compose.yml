@@ -85,6 +85,26 @@ services:
     networks:
     - app-network
 
+  agent-api-service:
+    build:
+      context: ./src
+      dockerfile: ./AgentApiService/AgentApiService.Api/Dockerfile
+    ports:
+      - "7090:80"
+    environment:
+      - ASPNETCORE_URLS=http://+:80
+      - ConnectionStrings__PostgreSQL=Host=${POSTGRES_HOST};Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+      - JwtSettings__SecretKey=${JWT_SECRET_KEY}
+      - JwtSettings__Issuer=${JWT_ISSUER}
+      - JwtSettings__Audience=${JWT_AUDIENCE}
+      - AGENT_APP_ID=${AGENT_APP_ID:-livedeal}
+      - AGENT_APP_SECRET_HASH=${AGENT_APP_SECRET_HASH:-change-me}
+      - AGENT_APP_REDIRECT_URI=${AGENT_APP_REDIRECT_URI:-http://localhost:8080/api/connect/callback}
+      - LIVEKIT_PUBLIC_URL=${LIVEKIT_PUBLIC_URL:-}
+    restart: unless-stopped
+    networks:
+      - app-network
+
   api-gateway:
     build:
       context: ./src
@@ -116,6 +136,7 @@ services:
       - APPWRITE_BUCKET_ID=${APPWRITE_BUCKET_ID}
       - APPWRITE_API_KEY=${APPWRITE_API_KEY}
     depends_on:
+      - agent-api-service
       - account-service
       - product-service
       - shop-service

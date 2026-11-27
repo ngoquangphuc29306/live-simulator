@@ -27,6 +27,16 @@ function Invoke-Sql([string]$database, [string[]]$arguments) {
 if (-not (Invoke-Sql $main '-At', '-c', "select 1 from pg_database where datname='$account'")) {
     Invoke-Sql $main '-c', "create database $account"
 }
+$restartAgentApi = $false
+if ($Reset) {
+    $restartAgentApi = 'agent-api-service' -in (docker @compose ps --status running --services agent-api-service)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not determine AgentApiService container status' }
+    if ($restartAgentApi) {
+        docker @compose stop agent-api-service
+        if ($LASTEXITCODE -ne 0) { throw 'Could not stop AgentApiService before resetting its schema' }
+    }
+    Invoke-Sql $main '-c', 'drop schema if exists agent_api cascade;'
+}
 foreach ($database in $main, $account) {
     $tables = Invoke-Sql $database '-At', '-c', "select count(*) from pg_tables where schemaname='public'"
     if ([int]$tables -gt 0) {
@@ -69,4 +79,15 @@ end $$;
 $sql | Set-Content (Join-Path $work 'drop-shop-keys.sql')
 docker @compose cp (Join-Path $work 'drop-shop-keys.sql') postgres:/tmp/init.sql 2>$null
 Invoke-Sql $account '-f', '/tmp/init.sql'
+
+# AgentApi has a complete migration chain and its own history table in agent_api.
+# Apply the migration instead of adding its metadata to the shared public history.
+Write-Host '== AgentApiService'
+$agent = 'src/AgentApiService'
+& $ef database update --project "$agent/AgentApiService.Infrastructure" --startup-project "$agent/AgentApiService.Api"
+if ($LASTEXITCODE -ne 0) { throw 'Could not migrate AgentApiService' }
+if ($restartAgentApi) {
+    docker @compose start agent-api-service
+    if ($LASTEXITCODE -ne 0) { throw 'Could not restart AgentApiService' }
+}
 Write-Host 'Database ready.'
