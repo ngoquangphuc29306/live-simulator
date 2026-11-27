@@ -46,6 +46,8 @@ namespace LivestreamService.Api.Controllers
                     return Conflict(new { code = "OUT_OF_STOCK" });
                 case ReserveResult.PriceChanged:
                     return Conflict(new { code = "PRICE_CHANGED" });
+                case ReserveResult.LiveEnded:
+                    return Conflict(new { code = "LIVE_ENDED" });
                 case ReserveResult.Released:
                     return Conflict(new { code = "RESERVATION_RELEASED" });
             }

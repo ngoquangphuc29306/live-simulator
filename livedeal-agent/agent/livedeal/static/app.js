@@ -35,6 +35,7 @@ async function run(button, action) {
     show(null)
     await action()
     await refresh()
+    await loadTasks()
   } catch (error) {
     show(error)
   } finally {
@@ -67,6 +68,27 @@ function render() {
   if (view.question_for_user) $('question-text').textContent = view.question_for_user.text
   $('order').hidden = !view.order
   if (view.order) $('order').textContent = `Đơn ${view.order.order_code || ''}: ${money(view.order.total)}`
+}
+
+// Every task of this connection, so a running one can always be reopened to confirm or stop it.
+async function loadTasks() {
+  const { tasks } = await api('/tasks')
+  $('history').hidden = tasks.length < 2
+  $('tasks').replaceChildren(...tasks.map((task) => {
+    const button = Object.assign(document.createElement('button'), {
+      type: 'button', className: 'ghost', textContent: `${task.text} · ${STATUS[task.status] || task.status}`,
+    })
+    button.setAttribute('aria-current', String(task.taskId === taskId))
+    button.onclick = () => {
+      follow(task.taskId)
+      show(null)
+      refresh().then(loadTasks).catch(show)
+    }
+    const item = document.createElement('li')
+    item.append(button)
+    return item
+  }))
+  return tasks
 }
 
 async function refresh() {
@@ -157,11 +179,15 @@ async function boot() {
     }
   }
   try {
+    // Open the task that is still running, even from another browser; else the last one looked at.
+    const tasks = await loadTasks()
+    const running = tasks.find((task) => task.status !== 'DRAFT' && !FINISHED.includes(task.status))
+    if (running) follow(running.taskId)
+    else if (!tasks.some((task) => task.taskId === taskId)) taskId = null
     await refresh()
+    await loadTasks()
   } catch (error) {
-    if (error.status === 404) localStorage.removeItem('taskId')
-    else show(error)
-    taskId = null
+    show(error)
   }
 }
 

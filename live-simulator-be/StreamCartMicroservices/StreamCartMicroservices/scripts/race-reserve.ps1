@@ -32,6 +32,8 @@ function Send-Request([string]$path, $payload) {
 
 $product = [guid]::NewGuid()
 $live = [guid]::NewGuid()
+# A reservation needs a live that is on air.
+Invoke-Sql "insert into ""Livestreams"" (""Id"",""Title"",""Description"",""SellerId"",""ShopId"",""LivestreamHostId"",""ScheduledStartTime"",""ActualStartTime"",""Status"",""StreamKey"",""PlaybackUrl"",""ThumbnailUrl"",""ApprovalStatusContent"",""IsPromoted"",""Tags"",""LivekitRoomId"",""CreatedAt"",""CreatedBy"",""IsDeleted"") values ('$live','race','','$live','$live','$live',now(),now(),true,'','','',true,false,'','race-$live',now(),'race-test',false);"
 Invoke-Sql "insert into ""LivestreamProducts"" (""Id"",""LivestreamId"",""ProductId"",""VariantId"",""IsPin"",""Price"",""OriginalPrice"",""Stock"",""Version"",""CreatedAt"",""CreatedBy"",""LastModifiedBy"",""IsDeleted"") values ('$product','$live','race-test','',false,1000,1000,1,0,now(),'race-test','race-test',false);"
 $failed = 0
 function Test-Case([string]$name, [bool]$ok, [string]$detail) {
@@ -62,6 +64,6 @@ try {
     Test-Case 'old expectedVersion' ($stale.Status -eq 409 -and $stale.Body -match 'PRICE_CHANGED') "status=$($stale.Status) $($stale.Body)"
 }
 finally {
-    Invoke-Sql "delete from ""StockReservations"" where ""LivestreamProductId""='$product'; delete from ""LivestreamProducts"" where ""Id""='$product';"
+    Invoke-Sql "delete from ""StockReservations"" where ""LivestreamProductId""='$product'; delete from ""LivestreamProducts"" where ""Id""='$product'; delete from ""Livestreams"" where ""Id""='$live';"
 }
 if ($failed) { exit 1 }

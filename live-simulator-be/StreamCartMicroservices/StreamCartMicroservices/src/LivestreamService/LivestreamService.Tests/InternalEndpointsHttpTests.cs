@@ -66,6 +66,20 @@ public class InternalEndpointsHttpTests : IAsyncLifetime
     private static LivestreamDbContext Db() =>
         new(new DbContextOptionsBuilder<LivestreamDbContext>().UseNpgsql(Connection).Options);
 
+    // A product on a live that is on air, which a reservation requires.
+    private static async Task<LivestreamProduct> SeedOnAir(int stock)
+    {
+        await using var db = Db();
+        var live = new Livestream("t", "d", Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), DateTime.UtcNow, "room");
+        live.Start("tester", live.LivestreamHostId);
+        var product = new LivestreamProduct(live.Id, "p", "", 1000m, 1000m, stock);
+        db.AddRange(live, product);
+        foreach (var p in db.Entry(live).Properties.Where(x => x.CurrentValue == null && !x.Metadata.IsNullable && x.Metadata.ClrType == typeof(string)))
+            p.CurrentValue = "";
+        await db.SaveChangesAsync();
+        return product;
+    }
+
     // agent: null = no token, false = ordinary user token, true = internal token
     private async Task<HttpStatusCode> Post(string path, object body, bool? agent)
     {
@@ -97,8 +111,7 @@ public class InternalEndpointsHttpTests : IAsyncLifetime
     [Fact]
     public async Task Reserve_and_release_status_codes()
     {
-        var product = new LivestreamProduct(Guid.NewGuid(), "p", "", 1000m, 1000m, 1);
-        await using (var db = Db()) { db.Add(product); await db.SaveChangesAsync(); }
+        var product = await SeedOnAir(1);
         var reserve = $"/internal/livestream-products/{product.Id}/reserve";
 
         Assert.Equal(HttpStatusCode.Forbidden, await Post(reserve, new { operationId = "a", quantity = 1, expectedVersion = 0 }, false));
@@ -113,8 +126,7 @@ public class InternalEndpointsHttpTests : IAsyncLifetime
     [Fact]
     public async Task Seller_update_saves_but_cannot_overwrite_a_newer_reservation()
     {
-        var product = new LivestreamProduct(Guid.NewGuid(), "p", "", 1000m, 1000m, 5);
-        await using (var db = Db()) { db.Add(product); await db.SaveChangesAsync(); }
+        var product = await SeedOnAir(5);
 
         await using var seller = Db();
         var loaded = (await seller.LivestreamProducts.FindAsync(product.Id))!;

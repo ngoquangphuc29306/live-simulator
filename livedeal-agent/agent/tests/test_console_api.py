@@ -324,6 +324,31 @@ async def test_failed_connect_goes_back_to_the_page(env, params):
         assert (response.status_code, response.headers["location"]) == (303, "/?error=connect")
 
 
+async def test_start_rechecks_the_current_connection(env):
+    app, platform, runtime, _ = env
+    async with browser(app) as full:
+        await connect(full)
+        task_id = (await full.post("/api/tasks/draft", json=draft())).json()["task"]["taskId"]
+    platform.scopes = ["live.read", "live.comment"]
+    async with browser(app) as limited:
+        await connect(limited, "code-a2")
+        response = await limited.post(f"/api/tasks/{task_id}/start", json={})
+        assert (response.status_code, response.json()["code"]) == (400, "PERMISSION_NOT_GRANTED")
+        assert runtime.started == []
+
+
+async def test_task_list_shows_what_the_runtime_says(env):
+    app, _, runtime, _ = env
+    async with browser(app) as client:
+        await connect(client)
+        one = (await client.post("/api/tasks/draft", json=draft())).json()["task"]["taskId"]
+        await client.post(f"/api/tasks/{one}/start", json={})
+        two = (await client.post("/api/tasks/draft", json=draft())).json()["task"]["taskId"]
+        runtime.states[one] = {"status": "AWAITING_CONFIRMATION"}
+        tasks = {t["taskId"]: t["status"] for t in (await client.get("/api/tasks")).json()["tasks"]}
+        assert tasks == {one: "AWAITING_CONFIRMATION", two: "DRAFT"}
+
+
 async def test_pages_are_served(env):
     async with browser(env[0]) as client:
         page = await client.get("/")

@@ -5,7 +5,7 @@ using Npgsql;
 
 namespace LivestreamService.Infrastructure.Services
 {
-    public enum ReserveResult { Reserved, NotFound, OutOfStock, PriceChanged, Released }
+    public enum ReserveResult { Reserved, NotFound, OutOfStock, PriceChanged, Released, LiveEnded }
 
     public class StockReservationService
     {
@@ -20,7 +20,9 @@ namespace LivestreamService.Infrastructure.Services
             await using var transaction = await _db.Database.BeginTransactionAsync();
             var now = DateTime.UtcNow;
             var updated = await _db.LivestreamProducts
-                .Where(p => p.Id == productId && !p.IsDeleted && p.Stock >= quantity && p.Version == expectedVersion)
+                .Where(p => p.Id == productId && !p.IsDeleted && p.Stock >= quantity && p.Version == expectedVersion
+                    // Checkout looked at the live earlier; the seller may have ended it since.
+                    && _db.Livestreams.Any(l => l.Id == p.LivestreamId && l.Status && l.ActualEndTime == null))
                 .ExecuteUpdateAsync(set => set
                     .SetProperty(p => p.Stock, p => p.Stock - quantity)
                     .SetProperty(p => p.Version, p => p.Version + 1)
@@ -48,6 +50,8 @@ namespace LivestreamService.Infrastructure.Services
 
             var current = await _db.LivestreamProducts.AsNoTracking().FirstOrDefaultAsync(p => p.Id == productId && !p.IsDeleted);
             if (current == null) return ReserveResult.NotFound;
+            if (!await _db.Livestreams.AnyAsync(l => l.Id == current.LivestreamId && l.Status && l.ActualEndTime == null))
+                return ReserveResult.LiveEnded;
             return current.Stock < quantity ? ReserveResult.OutOfStock : ReserveResult.PriceChanged;
         }
 

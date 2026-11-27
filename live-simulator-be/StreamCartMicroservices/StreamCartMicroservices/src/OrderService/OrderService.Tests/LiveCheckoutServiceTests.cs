@@ -216,6 +216,40 @@ public class LiveCheckoutServiceTests
     }
 
     [Fact]
+    public async Task Product_removed_mid_checkout_releases_and_fails_definitively()
+    {
+        _sales.ReserveError = "NOT_FOUND";
+        _sales.OnReserve = () => _sales.Removed = true;
+
+        Assert.Equal("OUT_OF_STOCK", await Fails(() => Checkout()));
+        Assert.Equal(new[] { "order:t1:1" }, _sales.Released);
+        Assert.Equal(OrderStatus.Failed, _orders.ByOperation["order:t1:1"].OrderStatus);
+        Assert.Equal("OUT_OF_STOCK", await Fails(() => Checkout()));
+    }
+
+    [Fact]
+    public async Task Product_removed_before_a_resend_releases_the_draft()
+    {
+        _sales.ReserveThrows = new HttpRequestException("timeout");
+        await Assert.ThrowsAsync<HttpRequestException>(() => Checkout());
+        _sales.ReserveThrows = null;
+        _sales.Removed = true;
+
+        Assert.Equal("OUT_OF_STOCK", await Fails(() => Checkout()));
+        Assert.Equal(new[] { "order:t1:1" }, _sales.Released);
+        Assert.Equal(OrderStatus.Failed, _orders.ByOperation["order:t1:1"].OrderStatus);
+    }
+
+    [Fact]
+    public async Task Live_ending_at_reservation_time_fails_with_live_ended()
+    {
+        _sales.ReserveError = "LIVE_ENDED";
+        Assert.Equal("LIVE_ENDED", await Fails(() => Checkout()));
+        Assert.Equal(OrderStatus.Failed, _orders.ByOperation["order:t1:1"].OrderStatus);
+        Assert.Single(_sales.Released);
+    }
+
+    [Fact]
     public async Task Web_checkout_without_expected_total_takes_the_server_price()
     {
         _sales.Price = 1_700_000m;

@@ -131,9 +131,7 @@ namespace OrderService.Application.Services
                 {
                     var code = order.CheckoutError ?? "CHECKOUT_FAILED";
                     // PRICE_CHANGED and VOUCHER_INVALID answers carry a current quote.
-                    var latest = code is "PRICE_CHANGED" or "VOUCHER_INVALID"
-                        ? await _pricing.QuoteAsync(request.LivestreamId, request.Items, request.VoucherCode, request.AccountId)
-                        : null;
+                    var latest = code is "PRICE_CHANGED" or "VOUCHER_INVALID" ? await TryQuoteAsync(request) : null;
                     throw new LiveCheckoutException(code, LiveCheckoutException.StatusFor(code), latest);
                 }
                 if (order.OrderStatus != OrderStatus.Draft)
@@ -151,8 +149,20 @@ namespace OrderService.Application.Services
                 order = await CreateDraftAsync(request);
             }
 
-            var quote = await _pricing.QuoteAsync(request.LivestreamId, request.Items, request.VoucherCode,
-                request.AccountId, request.OperationId);
+            LiveQuoteResult quote;
+            try
+            {
+                quote = await _pricing.QuoteAsync(request.LivestreamId, request.Items, request.VoucherCode,
+                    request.AccountId, request.OperationId);
+            }
+            catch (LiveCheckoutException e)
+            {
+                // A line the seller removed cannot be priced any more; for the buyer it is out of stock.
+                var code = e.Code == "NOT_FOUND" ? "OUT_OF_STOCK" : e.Code;
+                await _sales.ReleaseAsync(request.OperationId);
+                await FailAsync(order, code);
+                throw new LiveCheckoutException(code, LiveCheckoutException.StatusFor(code));
+            }
 
             // A resumed Draft may already hold stock, so every rejection releases by operation id.
             if (!string.IsNullOrWhiteSpace(request.VoucherCode) && quote.VoucherApplied == null)
@@ -166,10 +176,17 @@ namespace OrderService.Application.Services
                 var error = await _sales.ReserveAsync(line.LiveProductId, request.OperationId, line.Quantity, line.Version);
                 if (error != null)
                 {
+                    var code = error switch
+                    {
+                        "OUT_OF_STOCK" or "NOT_FOUND" => "OUT_OF_STOCK",
+                        "LIVE_ENDED" => "LIVE_ENDED",
+                        _ => "PRICE_CHANGED"
+                    };
+                    // Release first: pricing again can fail, and must not leave earlier lines held.
+                    await _sales.ReleaseAsync(request.OperationId);
                     // Price again so the caller is not handed the quote that just lost.
-                    var fresh = await _pricing.QuoteAsync(request.LivestreamId, request.Items, request.VoucherCode,
-                        request.AccountId, request.OperationId);
-                    throw await RejectAsync(order, error == "OUT_OF_STOCK" ? "OUT_OF_STOCK" : "PRICE_CHANGED", fresh);
+                    var fresh = code == "LIVE_ENDED" ? null : await TryQuoteAsync(request);
+                    throw await FailAsync(order, code, fresh);
                 }
             }
 
@@ -186,6 +203,19 @@ namespace OrderService.Application.Services
             order.VoucherCode = quote.VoucherApplied;
             await _orders.SaveAsync(order);
             return new LiveCheckoutResult(order, true);
+        }
+
+        // For an error answer only: null when the lines can no longer be priced.
+        private async Task<LiveQuoteResult?> TryQuoteAsync(LiveCheckoutRequest request)
+        {
+            try
+            {
+                return await _pricing.QuoteAsync(request.LivestreamId, request.Items, request.VoucherCode, request.AccountId);
+            }
+            catch (LiveCheckoutException)
+            {
+                return null;
+            }
         }
 
         private async Task<Orders> CreateDraftAsync(LiveCheckoutRequest request)

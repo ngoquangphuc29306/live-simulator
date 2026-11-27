@@ -21,6 +21,7 @@ public class StockReservationTests : IAsyncLifetime
     {
         await using var db = Db();
         var livestream = new Livestream("t", "d", Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), DateTime.UtcNow, "room", "key", "tester");
+        livestream.Start("tester", livestream.LivestreamHostId);
         var product = new LivestreamProduct(livestream.Id, "p", "", 100_000m, 100_000m, stock);
         db.AddRange(livestream, product);
         // Columns the constructor leaves null but the table requires.
@@ -87,6 +88,23 @@ public class StockReservationTests : IAsyncLifetime
         Assert.Equal((5, 2), await Read(second));
         // A released operation holds nothing, so it must not report success again.
         Assert.Equal(ReserveResult.Released, await Reserve(first, "op", 2, 2));
+    }
+
+    [Fact]
+    public async Task An_ended_live_reserves_nothing_but_still_releases()
+    {
+        var id = await Seed(5);
+        await Reserve(id, "before", 1, 0);
+        await using (var db = Db())
+        {
+            var live = await db.Livestreams.SingleAsync(l => db.LivestreamProducts.Any(p => p.Id == id && p.LivestreamId == l.Id));
+            live.End("seller");
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Equal(ReserveResult.LiveEnded, await Reserve(id, "after", 1, 1));
+        Assert.Equal((4, 1), await Read(id));
+        Assert.Equal(1, await Release("before"));
     }
 
     [Fact]

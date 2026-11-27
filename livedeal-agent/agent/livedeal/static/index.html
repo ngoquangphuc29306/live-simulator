@@ -24,6 +24,9 @@
     .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
     #timeline { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow: auto; }
     #timeline li { border-left: 3px solid var(--momo); padding: 4px 10px; margin: 6px 0; background: #fafafa; }
+    #tasks { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+    #tasks button { font-size: 13px; padding: 5px 10px; }
+    #tasks button[aria-current=true] { outline: 2px solid var(--momo); }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -77,6 +80,10 @@
       <h2>Task <span id="status"></span></h2>
       <p id="error" class="notice" role="alert" hidden></p>
       <p id="empty">Chưa có task nào. Điền bên trái rồi bấm “Xem lại task”.</p>
+      <details id="history" open hidden>
+        <summary>Các task của bạn</summary>
+        <ul id="tasks"></ul>
+      </details>
       <div id="task" hidden>
         <p id="summary"></p>
         <ul id="clarifications"></ul>

@@ -192,6 +192,17 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
 
     # ---- tasks ---------------------------------------------------------
 
+    def check_grant(permissions: Permissions, max_total_vnd: int, close_mode: str, grant: Grant):
+        """A task may never exceed the connection it runs under, at draft time and again at start."""
+        for name, scope in SCOPE_FOR.items():
+            if getattr(permissions, name) and scope not in grant.scopes:
+                raise ApiError(400, "PERMISSION_NOT_GRANTED", f"Kết nối hiện tại không có quyền {scope}")
+        limit = grant.limits.get("maxOrderTotalVnd")
+        if limit is not None and max_total_vnd > limit:
+            raise ApiError(400, "OVER_GRANT_LIMIT", f"Giá tối đa vượt giới hạn {limit:,}đ của kết nối")
+        if close_mode == "auto_order" and not permissions.place_order:
+            raise ApiError(400, "AUTO_ORDER_NEEDS_PERMISSION", "Tự đặt đơn cần quyền đặt đơn")
+
     async def own_task(task_id: str, grant: Grant) -> Task:
         async with db.session() as s:
             task = await s.get(Task, task_id)
@@ -214,14 +225,7 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
 
     @app.post("/api/tasks/draft")
     async def draft_task(body: DraftBody, grant: Grant = Depends(current_grant)):
-        for name, scope in SCOPE_FOR.items():
-            if getattr(body.permissions, name) and scope not in grant.scopes:
-                raise ApiError(400, "PERMISSION_NOT_GRANTED", f"Kết nối hiện tại không có quyền {scope}")
-        limit = grant.limits.get("maxOrderTotalVnd")
-        if limit is not None and body.max_total_vnd > limit:
-            raise ApiError(400, "OVER_GRANT_LIMIT", f"Giá tối đa vượt giới hạn {limit:,}đ của kết nối")
-        if body.close_mode == "auto_order" and not body.permissions.place_order:
-            raise ApiError(400, "AUTO_ORDER_NEEDS_PERMISSION", "Tự đặt đơn cần quyền đặt đơn")
+        check_grant(body.permissions, body.max_total_vnd, body.close_mode, grant)
 
         client = client_for(grant)
         try:
@@ -251,8 +255,10 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
     @app.get("/api/tasks")
     async def list_tasks(grant: Grant = Depends(current_grant)):
         async with db.session() as s:
-            rows = await s.scalars(select(Task).where(Task.grant_id == grant.id).order_by(Task.created_at.desc()).limit(20))
-            return {"tasks": [{"taskId": r.task_id, "status": r.status, "text": r.task.get("text")} for r in rows]}
+            rows = (await s.scalars(select(Task).where(Task.grant_id == grant.id)
+                                    .order_by(Task.created_at.desc()).limit(20))).all()
+        return {"tasks": [{"taskId": r.task_id, "text": r.task.get("text"),
+                           "status": r.status if r.status in NOT_RUNNING else (await status_of(r))[0]} for r in rows]}
 
     @app.post("/api/tasks/{task_id}/start", status_code=202)
     async def start_task(task_id: str, grant: Grant = Depends(current_grant)):
@@ -270,6 +276,7 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
                     raise ApiError(409, "TASK_RUNNING", "Tài khoản đang có một task chạy")
 
             shopping = ShoppingTask.model_validate(task.task)
+            check_grant(shopping.permissions, shopping.hard.max_total_vnd, shopping.close_mode, grant)
             deadline = task.task.get("deadlineAt")
             await runtime.start(shopping, grant.id, datetime.fromisoformat(deadline) if deadline else None)
             async with db.session.begin() as s:
