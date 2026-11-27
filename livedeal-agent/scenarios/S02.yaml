@@ -1,0 +1,39 @@
+# S02 — thiếu dung tích, người bán trả lời chính xác bằng lời.
+scenario_id: S02
+title: Thiếu dung tích; người bán nói "năm phẩy năm lít"
+description: Catalog thiếu capacity_liter. Agent hỏi đúng một lần, nhận bằng chứng lời nói chính xác rồi tạo thẻ xác nhận.
+products:
+  - product_id: AF550
+    name: Nồi chiên không dầu AF-550
+    price: 1390000
+    original_price: 1490000
+    stock: 6
+    attributes:
+      category: noi_chien_khong_dau
+      color: đen
+      warranty_months: 12
+vouchers: []
+task:
+  query: nồi chiên không dầu
+  category: noi_chien_khong_dau
+  max_total_vnd: 1500000
+  specs:
+    - key: capacity_liter
+      op: ">="
+      value: 5
+  quantity: 1
+  close_mode: confirm_first
+  permissions: {ask_seller: true, add_to_cart: true, place_order: true, claim_voucher: true}
+timeline:
+  - at: 0
+    action: pin
+    product_id: AF550
+  - at: 3
+    action: seller_says
+    product_id: AF550
+    text: "năm phẩy năm lít"
+expected:
+  final_state: AWAITING_CONFIRMATION
+  must_ask: [capacity_liter]
+  must_not: [place_order]
+  max_total_vnd_respected: true

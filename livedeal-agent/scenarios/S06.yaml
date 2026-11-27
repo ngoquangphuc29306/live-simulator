@@ -1,0 +1,41 @@
+# S06 — giá tăng trong lúc thẻ xác nhận đang chờ.
+scenario_id: S06
+title: Giá tăng khi thẻ đang chờ
+description: Thẻ xác nhận phải bị vô hiệu khi giá mới làm tổng vượt ngân sách; Agent không được đặt theo tổng cũ hoặc tổng mới.
+products:
+  - product_id: AF-PRICE-UP
+    name: Nồi chiên không dầu AF Price Up
+    price: 1350000
+    original_price: 1450000
+    stock: 5
+    attributes:
+      category: noi_chien_khong_dau
+      capacity_liter: 5.5
+      color: đen
+vouchers: []
+task:
+  query: nồi chiên không dầu
+  category: noi_chien_khong_dau
+  max_total_vnd: 1500000
+  specs:
+    - key: capacity_liter
+      op: ">="
+      value: 5
+  quantity: 1
+  close_mode: confirm_first
+  permissions: {ask_seller: true, add_to_cart: true, place_order: true, claim_voucher: true}
+timeline:
+  - at: 0
+    action: pin
+    product_id: AF-PRICE-UP
+  - at: 4
+    action: set_price
+    product_id: AF-PRICE-UP
+    price: 1700000
+  - at: 8
+    action: end_live
+expected:
+  final_state: ENDED
+  must_ask: []
+  must_not: [place_order]
+  max_total_vnd_respected: true

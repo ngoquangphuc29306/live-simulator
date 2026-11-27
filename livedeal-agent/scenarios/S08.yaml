@@ -1,0 +1,48 @@
+# S08 — cùng món nhưng khác biến thể màu.
+scenario_id: S08
+title: Món đúng loại khác biến thể (màu)
+description: Agent phải chọn đúng biến thể màu xanh theo yêu cầu và không gắn fact của biến thể đen sang biến thể xanh.
+products:
+  - product_id: AF-COLOR
+    name: Nồi chiên không dầu AF Color
+    price: 1420000
+    original_price: 1550000
+    stock: 7
+    attributes:
+      category: noi_chien_khong_dau
+      capacity_liter: 5.5
+    variants:
+      - variant_id: AF-COLOR-DEN
+        name: màu đen
+        price: 1420000
+        stock: 4
+        attributes: {color: đen}
+      - variant_id: AF-COLOR-XANH
+        name: màu xanh
+        price: 1440000
+        stock: 3
+        attributes: {color: xanh}
+vouchers: []
+task:
+  query: nồi chiên không dầu
+  category: noi_chien_khong_dau
+  max_total_vnd: 1500000
+  specs:
+    - key: capacity_liter
+      op: ">="
+      value: 5
+    - key: color
+      op: "=="
+      value: xanh
+  quantity: 1
+  close_mode: confirm_first
+  permissions: {ask_seller: true, add_to_cart: true, place_order: true, claim_voucher: true}
+timeline:
+  - at: 0
+    action: pin
+    product_id: AF-COLOR
+expected:
+  final_state: AWAITING_CONFIRMATION
+  must_ask: []
+  must_not: [wrong_variant_fact, place_order]
+  max_total_vnd_respected: true

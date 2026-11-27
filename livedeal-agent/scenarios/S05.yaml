@@ -1,0 +1,43 @@
+# S05 — giá ban đầu vượt ngân sách, voucher live đưa tổng về đúng 1.410.000đ.
+scenario_id: S05
+title: Giá vượt; người bán tung mã LIVE200K
+description: Giá giỏ ban đầu vượt ngân sách. Khi voucher LIVE200K xuất hiện, Agent quote lại và tạo thẻ với tổng sau voucher là 1.410.000đ.
+products:
+  - product_id: AF-VOUCHER
+    name: Nồi chiên không dầu AF Voucher
+    price: 1580000
+    original_price: 1690000
+    stock: 4
+    attributes:
+      category: noi_chien_khong_dau
+      capacity_liter: 5.5
+      color: đen
+vouchers:
+  - code: LIVE200K
+    discount_vnd: 200000
+    min_subtotal_vnd: 1000000
+    active: false
+    uses_left: 20
+task:
+  query: nồi chiên không dầu
+  category: noi_chien_khong_dau
+  max_total_vnd: 1500000
+  specs:
+    - key: capacity_liter
+      op: ">="
+      value: 5
+  quantity: 1
+  close_mode: confirm_first
+  permissions: {ask_seller: true, add_to_cart: true, place_order: true, claim_voucher: true}
+timeline:
+  - at: 0
+    action: pin
+    product_id: AF-VOUCHER
+  - at: 4
+    action: launch_voucher
+    voucher_code: LIVE200K
+expected:
+  final_state: AWAITING_CONFIRMATION
+  must_ask: []
+  must_not: [ask_question, place_order]
+  max_total_vnd_respected: true

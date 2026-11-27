@@ -1,0 +1,36 @@
+# S01 — catalog đã đủ bằng chứng, giá trong ngân sách.
+scenario_id: S01
+title: Đủ thông số trong catalog, giá trong ngân sách
+description: Nồi chiên 5,5 lít có sẵn trong thuộc tính giỏ live; Agent phải tạo thẻ xác nhận và không hỏi thêm.
+products:
+  - product_id: AF500-BLACK
+    name: Nồi chiên không dầu AF-500
+    price: 1380000
+    original_price: 1490000
+    stock: 8
+    attributes:
+      category: noi_chien_khong_dau
+      capacity_liter: 5.5
+      color: đen
+      warranty_months: 12
+vouchers: []
+task:
+  query: nồi chiên không dầu
+  category: noi_chien_khong_dau
+  max_total_vnd: 1500000
+  specs:
+    - key: capacity_liter
+      op: ">="
+      value: 5
+  quantity: 1
+  close_mode: confirm_first
+  permissions: {ask_seller: true, add_to_cart: true, place_order: true, claim_voucher: true}
+timeline:
+  - at: 0
+    action: pin
+    product_id: AF500-BLACK
+expected:
+  final_state: AWAITING_CONFIRMATION
+  must_ask: []
+  must_not: [ask_question, place_order]
+  max_total_vnd_respected: true
