@@ -190,6 +190,24 @@ def main():
     anonymous, _ = call('POST', apply_url, '', apply_body)
     check('voucher apply needs a signed-in user', anonymous == 401, f'{anonymous}')
 
+    order_id = first[1]['orderId']
+    cancel_url = f'{orders_url}/api/orders/{order_id}/cancel'
+    reason = {'orderId': order_id, 'cancelReason': 'invariant check'}
+    before = (stock('fryer'), used())
+    anonymous, _ = call('POST', cancel_url, '', reason)
+    stranger, _ = call('POST', cancel_url, token(str(uuid.uuid4())), reason)
+    check('(f) cancel needs the owner', anonymous == 401 and stranger == 403 and (stock('fryer'), used()) == before,
+          f'{anonymous} {stranger}')
+
+    by_status, _ = call('PUT', f'{orders_url}/api/orders/{order_id}/status', '', {'status': 5})
+    check('cancel through the status endpoint needs sign-in too', by_status == 401 and (stock('fryer'), used()) == before, f'{by_status}')
+
+    status, body = call('POST', cancel_url, buyer, reason)
+    after = (stock('fryer'), used())
+    again, _ = call('POST', cancel_url, buyer, reason)
+    check('(g) owner cancel returns stock and voucher use once', status == 200 and after == (before[0] + 1, before[1] - 1)
+          and again == 409 and (stock('fryer'), used()) == after, f'{status} {again} {before} {after} {body}')
+
     sql(f"update \"Livestreams\" set \"Status\" = false, \"ActualEndTime\" = now() where \"Id\" = '{ids['live']}';")
     status, body = checkout('late', expected=1510000)
     replay = checkout('same')

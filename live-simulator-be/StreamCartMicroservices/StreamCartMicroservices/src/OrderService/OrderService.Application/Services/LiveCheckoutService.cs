@@ -88,6 +88,16 @@ namespace OrderService.Application.Services
             }
         }
 
+        /// <summary>
+        /// Returns the live stock and voucher use a cancelled order holds. Safe to repeat, so a cancel that failed
+        /// here can simply be sent again.
+        /// </summary>
+        public async Task ReleaseCancelledAsync(Orders order)
+        {
+            if (order.OrderStatus == OrderStatus.Cancelled && order.OperationId != null)
+                await _sales.ReleaseAsync(order.OperationId);
+        }
+
         /// <summary>Gives up an operation nobody will resend: releases what a Draft holds and fails it.</summary>
         public async Task AbandonAsync(string operationId)
         {
