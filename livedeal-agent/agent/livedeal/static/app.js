@@ -66,7 +66,7 @@ function render() {
   $('question').hidden = !view.question_for_user
   if (view.question_for_user) $('question-text').textContent = view.question_for_user.text
   $('order').hidden = !view.order
-  if (view.order) $('order').textContent = `Đơn ${view.order.order_code || view.order.orderCode}: ${money(view.order.total)}`
+  if (view.order) $('order').textContent = `Đơn ${view.order.order_code || ''}: ${money(view.order.total)}`
 }
 
 async function refresh() {
@@ -122,13 +122,19 @@ $('form').addEventListener('submit', (event) => {
 
 $('start').onclick = (e) => run(e.target, () => api(`/tasks/${taskId}/start`, {}))
 $('stop').onclick = (e) => run(e.target, () => api(`/tasks/${taskId}/stop`, {}))
-$('confirm').onclick = (e) => run(e.target, () => api(`/tasks/${taskId}/confirm`, { card_id: view.card.card_id }))
-$('reject').onclick = (e) => run(e.target, () => api(`/tasks/${taskId}/reject`, { card_id: view.card.card_id }))
-const reply = (button, allowed) => run(button, () => api(`/tasks/${taskId}/answer`, {
-  question_id: view.question_for_user.question_id,
-  answer: allowed ? 'yes' : 'no',
-  grant_permission: allowed ? view.question_for_user.permission : null,
-}))
+// A poll may have removed the card or question just before the click; then there is nothing to send.
+const onCard = (action) => (e) => view.card && run(e.target, () => api(`/tasks/${taskId}/${action}`, { card_id: view.card.card_id }))
+$('confirm').onclick = onCard('confirm')
+$('reject').onclick = onCard('reject')
+const reply = (button, allowed) => {
+  const question = view.question_for_user
+  if (!question) return
+  run(button, () => api(`/tasks/${taskId}/answer`, {
+    question_id: question.question_id,
+    answer: allowed ? 'yes' : 'no',
+    grant_permission: allowed ? question.permission : null,
+  }))
+}
 $('allow').onclick = (e) => reply(e.target, true)
 $('deny').onclick = (e) => reply(e.target, false)
 
@@ -138,6 +144,7 @@ async function boot() {
     me = await api('/me')
   } catch (error) {
     $('connect').hidden = false
+    if (new URLSearchParams(location.search).has('error')) $('connect-error').hidden = false
     return
   }
   $('app').hidden = false

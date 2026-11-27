@@ -15,7 +15,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from livedeal.config import Settings
 from livedeal.db import Database, Grant, Task, TraceLogger
@@ -40,10 +40,20 @@ class RequestDraft(BaseModel):
 
 
 class ConsoleRuntime(Protocol):
-    """The seam to the agent runtime (B4, B7)."""
+    """The seam to the agent runtime (B4, B7).
+
+    `get_state` returns None for a task the runtime does not know, else a dict the page can draw:
+      status            TaskState value
+      candidate         product name, optional
+      evaluation        {condition label: "PASS" | "UNKNOWN" | "FAIL"}
+      card              {card_id, total, name}, only while waiting for confirmation
+      question_for_user {question_id, text, permission}, only while ASKING_USER
+      order             {order_code, total}
+    Field names are snake_case. B7's internal state is nested differently: adapt it here, do not pass it through.
+    """
 
     async def parse_request(self, text: str, max_total_vnd: int) -> RequestDraft: ...
-    async def start(self, task: ShoppingTask) -> None: ...
+    async def start(self, task: ShoppingTask, grant_id: str, deadline_at: datetime | None) -> None: ...
     async def submit_user_action(self, task_id: str, payload: dict) -> None: ...
     async def get_state(self, task_id: str) -> dict | None: ...
 
@@ -140,16 +150,27 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         return response
 
     @app.get("/api/connect/callback")
-    async def connect_callback(request: Request, code: str, state: str):
+    async def connect_callback(request: Request, state: str = "", code: str = ""):
         expected = request.cookies.get("connect_state", "")
         if not expected or not secrets.compare_digest(expected.encode(), state.encode()):
             raise ApiError(400, "BAD_STATE", "Yêu cầu kết nối không hợp lệ, hãy thử lại")
-        info = await exchange(code)
+        # This is a page the user lands on: send a refusal or a bad code back to the Console, not as raw JSON.
+        failed = RedirectResponse("/?error=connect", status_code=303)
+        if not code:
+            return failed
+        try:
+            info = await exchange(code)
+        except PlatformError:
+            return failed
         grant = Grant(id=uuid.uuid4().hex, account_id=info.account_id,
                       token_enc=cipher.encrypt(info.grant_token.encode()).decode(),
                       scopes=info.scopes, limits=info.limits, expires_at=info.expires_at)
         async with db.session.begin() as s:
             s.add(grant)
+            await s.flush()
+            # A new connection of the same account takes over its tasks, or a running one could never be stopped.
+            older = select(Grant.id).where(Grant.account_id == info.account_id, Grant.id != grant.id)
+            await s.execute(update(Task).where(Task.grant_id.in_(older)).values(grant_id=grant.id))
         response = RedirectResponse("/", status_code=303)
         cookie(response, "session", cipher.encrypt(grant.id.encode()).decode(), SESSION_SECONDS)
         response.delete_cookie("connect_state")
@@ -180,8 +201,12 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
 
     async def status_of(task: Task) -> tuple[str, dict]:
         """The runtime's checkpoint is the truth; the table only keeps a summary for lists."""
-        state = await runtime.get_state(task.task_id) or {}
-        status = str(state.get("status", task.status))
+        state = await runtime.get_state(task.task_id)
+        if state is None:
+            # Started but unknown to the runtime (lost on restart): it is over, not running forever.
+            state, status = {}, task.status if task.status in NOT_RUNNING else "ENDED"
+        else:
+            status = str(state.get("status", task.status))
         if status != task.status:
             async with db.session.begin() as s:
                 (await s.get(Task, task.task_id)).status = status
@@ -245,7 +270,8 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
                     raise ApiError(409, "TASK_RUNNING", "Tài khoản đang có một task chạy")
 
             shopping = ShoppingTask.model_validate(task.task)
-            await runtime.start(shopping)
+            deadline = task.task.get("deadlineAt")
+            await runtime.start(shopping, grant.id, datetime.fromisoformat(deadline) if deadline else None)
             async with db.session.begin() as s:
                 (await s.get(Task, task_id)).status = "WATCHING"
         return {"taskId": task_id}
@@ -285,7 +311,7 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         task = await own_task(task_id, grant)
         status, state = await status_of(task)
         shown = {key: state[key] for key in STATE_KEYS if key in state}
-        return jsonable_encoder({**shown, "status": status, "task": task.task})
+        return jsonable_encoder({**shown, "status": status}, by_alias=False) | {"task": task.task}
 
     @app.get("/api/tasks/{task_id}/timeline")
     async def timeline(task_id: str, request: Request, grant: Grant = Depends(current_grant)):

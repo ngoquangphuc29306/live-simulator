@@ -11,7 +11,8 @@ from sqlalchemy import text
 from livedeal.config import Settings
 from livedeal.console_api import RequestDraft, create_app
 from livedeal.db import Database, TraceLogger
-from livedeal.models import GrantInfo, ResolvedLink, SpecConstraint
+from livedeal.models import GrantInfo, ResolvedLink, SpecConstraint, Wire
+from livedeal.platform_client import PlatformError
 
 LIVE = "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b"
 SHOP = "9b1c7d2e-4f3a-4b5c-8d6e-7f8a9b0c1d2e"
@@ -45,13 +46,15 @@ class FakePlatform:
 class FakeRuntime:
     def __init__(self):
         self.states, self.actions, self.clarifications = {}, [], []
+        self.started = []
 
     async def parse_request(self, text_, max_total_vnd):
         return RequestDraft(product_query="nồi chiên không dầu", category="noi_chien_khong_dau",
                             specs=[SpecConstraint(key="capacity_liter", op=">=", value=5)],
                             clarifications=list(self.clarifications))
 
-    async def start(self, task):
+    async def start(self, task, grant_id, deadline_at):
+        self.started.append((task.task_id, grant_id, deadline_at))
         self.states[task.task_id] = {"status": "WATCHING"}
 
     async def submit_user_action(self, task_id, payload):
@@ -248,6 +251,77 @@ async def test_timeline_streams_trace_rows_and_ends_with_the_task(env):
         response = await client.get(f"/api/tasks/{task_id}/timeline")
         assert response.headers["content-type"].startswith("text/event-stream")
         assert response.text.count("ASK_SELLER") == 1 and response.text.endswith("event: end\ndata: {}\n\n")
+
+
+async def test_runtime_gets_the_grant_and_deadline(env):
+    app, _, runtime, db = env
+    async with browser(app) as client:
+        await connect(client)
+        body = draft(deadline_at="2027-01-01T10:00:00Z")
+        task_id = (await client.post("/api/tasks/draft", json=body)).json()["task"]["taskId"]
+        await client.post(f"/api/tasks/{task_id}/start", json={})
+    async with db.engine.connect() as conn:
+        grant_id = (await conn.execute(text("select id from grants"))).scalar_one()
+    assert runtime.started == [(task_id, grant_id, datetime(2027, 1, 1, 10, tzinfo=UTC))]
+
+
+async def test_state_is_shown_with_snake_case_names(env):
+    """B7 may hand back Wire models; the page always reads card_id, not cardId."""
+    app, _, runtime, _ = env
+    class Card(Wire):
+        card_id: str
+        total: int
+
+    async with browser(app) as client:
+        await connect(client)
+        task_id = (await client.post("/api/tasks/draft", json=draft())).json()["task"]["taskId"]
+        await client.post(f"/api/tasks/{task_id}/start", json={})
+        runtime.states[task_id] = {"status": "AWAITING_CONFIRMATION", "card": Card(card_id="c1", total=5),
+                                   "seen_event_ids": ["x"]}
+        shown = (await client.get(f"/api/tasks/{task_id}")).json()
+        assert shown["card"] == {"card_id": "c1", "total": 5}
+        assert "seen_event_ids" not in shown
+
+
+async def test_reconnecting_keeps_the_account_tasks(env):
+    app, _, runtime, _ = env
+    async with browser(app) as old:
+        await connect(old)
+        task_id = (await old.post("/api/tasks/draft", json=draft())).json()["task"]["taskId"]
+        await old.post(f"/api/tasks/{task_id}/start", json={})
+    async with browser(app) as new, browser(app) as stranger:
+        await connect(new, "code-a2")
+        await connect(stranger, "code-b")
+        assert (await new.post(f"/api/tasks/{task_id}/stop", json={})).status_code == 202
+        assert (await stranger.get(f"/api/tasks/{task_id}")).status_code == 404
+
+
+async def test_a_task_the_runtime_forgot_does_not_block_new_ones(env):
+    app, _, runtime, _ = env
+    async with browser(app) as client:
+        await connect(client)
+        one = (await client.post("/api/tasks/draft", json=draft())).json()["task"]["taskId"]
+        await client.post(f"/api/tasks/{one}/start", json={})
+        runtime.states.clear()
+        two = (await client.post("/api/tasks/draft", json=draft())).json()["task"]["taskId"]
+        assert (await client.post(f"/api/tasks/{two}/start", json={})).status_code == 202
+        assert (await client.get(f"/api/tasks/{one}")).json()["status"] == "ENDED"
+
+
+@pytest.mark.parametrize("params", [{"state": "$state", "code": "bad-code"}, {"state": "$state"}])
+async def test_failed_connect_goes_back_to_the_page(env, params):
+    app, platform, _, _ = env
+
+    async def refuse(code):
+        raise PlatformError("INVALID_CODE", 400)
+
+    app_failing = create_app(Settings(_env_file=None, token_enc_key=Fernet.generate_key().decode()), env[3],
+                             env[2], exchange=refuse, platform=platform.client)
+    async with browser(app_failing) as client:
+        start = await client.get("/api/connect/start")
+        state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
+        response = await client.get("/api/connect/callback", params={k: v.replace("$state", state) for k, v in params.items()})
+        assert (response.status_code, response.headers["location"]) == (303, "/?error=connect")
 
 
 async def test_pages_are_served(env):

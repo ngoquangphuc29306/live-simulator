@@ -31,7 +31,7 @@ class UnavailableRuntime:
     async def parse_request(self, text, max_total_vnd):
         self._fail()
 
-    async def start(self, task):
+    async def start(self, task, grant_id, deadline_at):
         self._fail()
 
     async def submit_user_action(self, task_id, payload):
@@ -70,8 +70,8 @@ class StubRuntime:
     async def _log(self, task_id, node, code, message):
         await self.trace.log(task_id, node, code, [message], {}, None)
 
-    async def start(self, task: ShoppingTask):
-        self.states[task.task_id] = {"status": "WATCHING", "evaluation": {"capacity_liter": "UNKNOWN", "budget": "UNKNOWN"}}
+    async def start(self, task: ShoppingTask, grant_id: str, deadline_at: datetime | None):
+        self.states[task.task_id] = {"status": "WATCHING", "evaluation": {"Dung tích ≥ 5 lít": "UNKNOWN", "Trong ngân sách": "UNKNOWN"}}
         self.jobs[task.task_id] = asyncio.create_task(self._story(task.task_id, task.hard.max_total_vnd))
 
     async def _story(self, task_id, budget):
@@ -83,7 +83,7 @@ class StubRuntime:
         await asyncio.sleep(self.step)
         await self._log(task_id, "perceive", "SELLER_SPEECH", "[Giả lập] Người bán nói: “năm phẩy năm lít”")
         total = 1_610_000
-        state["evaluation"] = {"capacity_liter": "PASS", "budget": "PASS" if total <= budget else "FAIL"}
+        state["evaluation"] = {"Dung tích ≥ 5 lít": "PASS", "Trong ngân sách": "PASS" if total <= budget else "FAIL"}
         if total > budget:
             state["status"] = "WATCHING"
             await self._log(task_id, "decide", "OVER_BUDGET", f"[Giả lập] Tổng {money(total)} vượt giá tối đa")
@@ -130,7 +130,7 @@ def build_app() -> FastAPI:
 
     platform = StubPlatform()
     app = create_app(settings, db, StubRuntime(db), exchange=platform.exchange,
-                     platform=lambda token: platform, web_url=settings.agent_public_url)
+                     platform=lambda token: platform, web_url="/")
 
     @app.get("/connect-agent")
     async def stub_consent(state: str):
