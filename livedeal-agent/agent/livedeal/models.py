@@ -202,6 +202,14 @@ class MediaToken(Wire):
     expires_at: datetime
 
 
+class SellerSpeech(Wire):
+    speech_id: str
+    text: str
+    started_at: datetime
+    ended_at: datetime
+    pinned_live_product_id: str | None = None
+
+
 class Offer(Wire):
     quote: Quote
     voucher_code: str | None = None
