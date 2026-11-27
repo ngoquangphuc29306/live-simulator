@@ -37,13 +37,19 @@ namespace OrderService.Application.Handlers.OrderCommandHandlers
             private readonly IOrderNotificationQueue _orderNotificationQueue;
             private readonly ILivestreamServiceClient _livestreamServiceClient; 
 
+        private readonly OrderService.Application.Services.LiveCheckoutService _liveCheckout;
+        private readonly MediatR.IPublisher _mediator;
+
         public CreateMultiOrderCommandHandler(
+                OrderService.Application.Services.LiveCheckoutService liveCheckout, MediatR.IPublisher mediator,
                 IOrderRepository orderRepository,
                 IProductServiceClient productServiceClient,
                 IShopServiceClient shopServiceClient,
                 ILogger<CreateMultiOrderCommandHandler> logger,
                 IPublishEndpoint publishEndpoint, IAdressServiceClient adressServiceClient, IMembershipServiceClient membershipServiceClient, IShopVoucherClientService shopVoucherClientService, IAccountServiceClient accountServiceClient, ICurrentUserService currentUserService, IOrderNotificationQueue notificationQueue, ILivestreamServiceClient livestreamServiceClient)
         {
+            _liveCheckout = liveCheckout;
+            _mediator = mediator;
             _orderRepository = orderRepository ?? throw new ArgumentNullException(nameof(orderRepository));
             _productServiceClient = productServiceClient ?? throw new ArgumentNullException(nameof(productServiceClient));
             _shopServiceClient = shopServiceClient ?? throw new ArgumentNullException(nameof(shopServiceClient));
@@ -60,6 +66,9 @@ namespace OrderService.Application.Handlers.OrderCommandHandlers
 
         public async Task<ApiResponse<List<OrderDto>>> Handle(CreateMultiOrderCommand request, CancellationToken cancellationToken)
         {
+            // A live order must be priced and stocked the same way as the agent's.
+            if (request.LivestreamId is { } livestreamId) return await HandleLiveAsync(request, livestreamId);
+
             var response = new ApiResponse<List<OrderDto>>
             {
                 Success = true,
@@ -566,6 +575,45 @@ namespace OrderService.Application.Handlers.OrderCommandHandlers
 
             return (originalPricePerUnit, discountPerUnit);
         }
+        // Prices, shipping fee and live stock come from the server; the browser's shipping fee is ignored.
+        private async Task<ApiResponse<List<OrderDto>>> HandleLiveAsync(CreateMultiOrderCommand request, Guid livestreamId)
+        {
+            ApiResponse<List<OrderDto>> Fail(string message) => new() { Success = false, Message = message, Data = new List<OrderDto>() };
+
+            // A live belongs to one shop.
+            if (request.OrdersByShop.Count != 1 || !Guid.TryParse(request.AddressId, out var addressId))
+                return Fail("Đơn trong livestream không hợp lệ");
+            var shopOrder = request.OrdersByShop[0];
+            try
+            {
+                var order = await _liveCheckout.CheckoutCartAsync(request.AccountId, livestreamId,
+                    shopOrder.Items.Select(i => new OrderService.Application.Services.WebCartLine(i.ProductId, i.VariantId, i.Quantity)).ToList(),
+                    shopOrder.VoucherCode, request.PaymentMethod, addressId, shopOrder.CustomerNotes, request.CreatedFromCommentId);
+
+                await _mediator.Publish(new OrderService.Application.Events.LiveOrderPlaced(order));
+                if (string.Equals(request.PaymentMethod, "COD", StringComparison.OrdinalIgnoreCase))
+                    SchedulePendingThenProcessingThenShippedDeadlines(order.Id);
+                else
+                    ScheduleBankTransferDeadlines(order.Id);
+
+                return new ApiResponse<List<OrderDto>>
+                {
+                    Success = true,
+                    Message = "Tạo đơn hàng thành công",
+                    Data = new List<OrderDto> { await BuildOrderDtoAsync(order) }
+                };
+            }
+            catch (OrderService.Application.Services.LiveCheckoutException e)
+            {
+                return Fail($"Không đặt được đơn: {e.Code}");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error creating live order");
+                return Fail("Lỗi khi tạo đơn hàng");
+            }
+        }
+
         private async Task<ApiResponse<VoucherApplicationDto>> ApplyVoucherAsync(Orders order, string code, string accessToken, Guid shopId)
         {
             try

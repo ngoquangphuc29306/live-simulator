@@ -16,15 +16,13 @@ namespace OrderService.Application.Handlers
     // Web checkout: same server-side pricing as the agent, whatever price or fee the browser sends.
     public class CreateLiveCartOrderCommandHandler : IRequestHandler<CreateLiveCartOrderCommand, ApiResponse<LivestreamOrderResult>>
     {
-        private readonly ILiveSalesGateway _sales;
         private readonly LiveCheckoutService _checkout;
         private readonly IMediator _mediator;
         private readonly ILogger<CreateLiveCartOrderCommandHandler> _logger;
 
-        public CreateLiveCartOrderCommandHandler(ILiveSalesGateway sales, LiveCheckoutService checkout, IMediator mediator,
+        public CreateLiveCartOrderCommandHandler(LiveCheckoutService checkout, IMediator mediator,
             ILogger<CreateLiveCartOrderCommandHandler> logger)
         {
-            _sales = sales;
             _checkout = checkout;
             _mediator = mediator;
             _logger = logger;
@@ -32,24 +30,12 @@ namespace OrderService.Application.Handlers
 
         public async Task<ApiResponse<LivestreamOrderResult>> Handle(CreateLiveCartOrderCommand request, CancellationToken cancellationToken)
         {
-            var operationId = $"web:{Guid.NewGuid():N}";
             try
             {
-                var sale = await _sales.GetSaleAsync(request.LivestreamId);
-                if (sale == null) return ApiResponse<LivestreamOrderResult>.ErrorResult("Không tìm thấy livestream");
-
-                var items = new List<LiveQuoteItem>();
-                foreach (var item in request.CartItems)
-                {
-                    var product = sale.Products.FirstOrDefault(p => p.ProductId == item.ProductId && p.VariantId == item.VariantId);
-                    if (product == null) return ApiResponse<LivestreamOrderResult>.ErrorResult("Sản phẩm không có trong livestream");
-                    items.Add(new LiveQuoteItem(product.Id, item.Quantity));
-                }
-
-                var result = await _checkout.CheckoutAsync(new LiveCheckoutRequest(operationId, request.UserId,
-                    request.LivestreamId, items, request.VoucherCode, request.PaymentMethod, null,
-                    request.DeliveryAddressId, request.CustomerNotes, request.CreatedFromCommentId));
-                var order = result.Order;
+                var order = await _checkout.CheckoutCartAsync(request.UserId, request.LivestreamId,
+                    request.CartItems.Select(i => new WebCartLine(i.ProductId, i.VariantId, i.Quantity)).ToList(),
+                    request.VoucherCode, request.PaymentMethod, request.DeliveryAddressId,
+                    request.CustomerNotes, request.CreatedFromCommentId);
                 await _mediator.Publish(new LiveOrderPlaced(order), cancellationToken);
 
                 return ApiResponse<LivestreamOrderResult>.SuccessResult(new LivestreamOrderResult
@@ -69,15 +55,6 @@ namespace OrderService.Application.Handlers
             catch (Exception ex)
             {
                 _logger.LogError(ex, "❌ Error creating live cart order");
-                try
-                {
-                    // The browser cannot resend this operation, so nothing may stay held for it.
-                    await _checkout.AbandonAsync(operationId);
-                }
-                catch (Exception release)
-                {
-                    _logger.LogError(release, "Could not release {OperationId}", operationId);
-                }
                 return ApiResponse<LivestreamOrderResult>.ErrorResult($"Lỗi hệ thống: {ex.Message}");
             }
         }

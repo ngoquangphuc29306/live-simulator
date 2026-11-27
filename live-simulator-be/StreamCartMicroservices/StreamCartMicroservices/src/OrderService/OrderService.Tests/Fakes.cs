@@ -9,6 +9,7 @@ public class FakeSales : ILiveSalesGateway
     public static readonly Guid Shop = Guid.NewGuid();
     public static readonly Guid Fryer = Guid.NewGuid();
 
+    public readonly Guid ProductId = Guid.NewGuid();
     public bool IsLive = true;
     public decimal Price = 1_590_000m;
     public int Stock = 5;
@@ -25,7 +26,7 @@ public class FakeSales : ILiveSalesGateway
 
     public Task<LiveSale?> GetSaleAsync(Guid livestreamId) => Task.FromResult<LiveSale?>(
         livestreamId == Live
-            ? new LiveSale(Live, Shop, IsLive, new[] { new LiveProduct(Fryer, Guid.NewGuid(), null, Price, Stock, 4) })
+            ? new LiveSale(Live, Shop, IsLive, new[] { new LiveProduct(Fryer, ProductId, null, Price, Stock, 4) })
             : null);
 
     public Task<ShopPricing> GetShopPricingAsync(Guid shopId, string? voucherCode, string? operationId) =>

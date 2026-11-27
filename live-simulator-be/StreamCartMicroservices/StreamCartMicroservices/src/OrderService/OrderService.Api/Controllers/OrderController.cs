@@ -473,6 +473,7 @@ namespace OrderService.Api.Controllers
                 {
                     AccountId = userId,
                     PaymentMethod = request.PaymentMethod,
+                    AddressId = request.AddressId,
                     LivestreamId = request.LivestreamId,
                     CreatedFromCommentId = request.CreatedFromCommentId,
                     OrdersByShop = request.OrdersByShop

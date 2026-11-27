@@ -176,11 +176,25 @@ def main():
     check('web checkout ignores the price and fee sent by the browser', status == 201 and total == '1710000' and order_count() == 3
           and stock('fryer') == 8, f'{status} {body} total={total}')
 
+    status, body = call('POST', 'http://localhost:8000/api/orders/multi', buyer, {
+        'paymentMethod': 'COD', 'addressId': ids['addr'], 'livestreamId': ids['live'], 'createdFromCommentId': None,
+        'ordersByShop': [{'shopId': ids['shop'], 'shippingProviderId': str(uuid.uuid4()), 'shippingFee': 0,
+                          'expectedDeliveryDay': '2027-01-01T00:00:00Z', 'voucherCode': '', 'customerNotes': '',
+                          'items': [{'productId': product_id, 'variantId': None, 'quantity': 1}]}]})
+    total = sql(f"select final_amount::bigint from orders where account_id = '{ids['buyer']}' order by created_at desc limit 1;")
+    check('the web order page (orders/multi) uses the same checkout', status in (200, 201) and total == '1710000'
+          and order_count() == 4 and stock('fryer') == 7, f'{status} {body} total={total} stock={stock("fryer")}')
+
+    apply_url = f'http://localhost:8000/api/vouchers/{CODE}/apply'
+    apply_body = {'code': CODE, 'orderId': str(uuid.uuid4()), 'orderAmount': 2000000, 'shopId': ids['shop']}
+    anonymous, _ = call('POST', apply_url, '', apply_body)
+    check('voucher apply needs a signed-in user', anonymous == 401, f'{anonymous}')
+
     sql(f"update \"Livestreams\" set \"Status\" = false, \"ActualEndTime\" = now() where \"Id\" = '{ids['live']}';")
     status, body = checkout('late', expected=1510000)
     replay = checkout('same')
     check('(e) after the live ended', status == 409 and body['code'] == 'LIVE_ENDED' and replay[0] == 200
-          and replay[1]['orderId'] == first[1]['orderId'] and order_count() == 3, f'{status} {body} {replay}')
+          and replay[1]['orderId'] == first[1]['orderId'] and order_count() == 4, f'{status} {body} {replay}')
 
 
 if __name__ == '__main__':

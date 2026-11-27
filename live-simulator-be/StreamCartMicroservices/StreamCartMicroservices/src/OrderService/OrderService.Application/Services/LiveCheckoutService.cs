@@ -21,6 +21,8 @@ namespace OrderService.Application.Services
         string? CustomerNotes = null,
         Guid? CreatedFromCommentId = null);
 
+    public record WebCartLine(Guid ProductId, Guid? VariantId, int Quantity);
+
     /// <param name="Created">False when the operation had already succeeded.</param>
     public record LiveCheckoutResult(Orders Order, bool Created);
 
@@ -58,6 +60,34 @@ namespace OrderService.Application.Services
             }
         }
 
+        /// <summary>
+        /// Checkout for the web, which knows products rather than live line ids, shows no quote to hold the server
+        /// to, and cannot resend: anything unfinished is released.
+        /// </summary>
+        public async Task<Orders> CheckoutCartAsync(Guid accountId, Guid livestreamId, IReadOnlyList<WebCartLine> cart,
+            string? voucherCode, string paymentMethod, Guid deliveryAddressId, string? notes = null, Guid? commentId = null)
+        {
+            var sale = await _sales.GetSaleAsync(livestreamId) ?? throw new LiveCheckoutException("NOT_FOUND", 404);
+            var items = cart.Select(line => new LiveQuoteItem(
+                sale.Products.FirstOrDefault(p => p.ProductId == line.ProductId && p.VariantId == line.VariantId)?.Id
+                    ?? throw new LiveCheckoutException("NOT_FOUND", 404),
+                line.Quantity)).ToList();
+
+            var operationId = $"web:{Guid.NewGuid():N}";
+            try
+            {
+                var result = await CheckoutAsync(new LiveCheckoutRequest(operationId, accountId, livestreamId, items,
+                    voucherCode, paymentMethod, null, deliveryAddressId, notes, commentId));
+                return result.Order;
+            }
+            catch (Exception e) when (e is not LiveCheckoutException)
+            {
+                try { await AbandonAsync(operationId); }
+                catch (Exception release) { throw new AggregateException($"Could not release {operationId}", e, release); }
+                throw;
+            }
+        }
+
         /// <summary>Gives up an operation nobody will resend: releases what a Draft holds and fails it.</summary>
         public async Task AbandonAsync(string operationId)
         {
@@ -82,13 +112,19 @@ namespace OrderService.Application.Services
             var order = await _orders.FindByOperationIdAsync(request.OperationId);
             if (order != null)
             {
-                if (order.AccountId != request.AccountId || order.LivestreamId != request.LivestreamId
-                    || order.RequestHash != Fingerprint(request))
-                    throw new LiveCheckoutException("OPERATION_CONFLICT");
+                // Someone else's operation id is answered like one that does not exist.
+                if (order.AccountId != request.AccountId)
+                    throw new LiveCheckoutException("NOT_FOUND", 404);
+                if (order.LivestreamId != request.LivestreamId || order.RequestHash != Fingerprint(request))
+                    throw new LiveCheckoutException("IDEMPOTENCY_KEY_REUSED", 422);
                 if (order.OrderStatus == OrderStatus.Failed)
                 {
                     var code = order.CheckoutError ?? "CHECKOUT_FAILED";
-                    throw new LiveCheckoutException(code, LiveCheckoutException.StatusFor(code));
+                    // PRICE_CHANGED and VOUCHER_INVALID answers carry a current quote.
+                    var latest = code is "PRICE_CHANGED" or "VOUCHER_INVALID"
+                        ? await _pricing.QuoteAsync(request.LivestreamId, request.Items, request.VoucherCode, request.AccountId)
+                        : null;
+                    throw new LiveCheckoutException(code, LiveCheckoutException.StatusFor(code), latest);
                 }
                 if (order.OrderStatus != OrderStatus.Draft)
                     return new LiveCheckoutResult(order, false);
@@ -110,7 +146,8 @@ namespace OrderService.Application.Services
 
             // A resumed Draft may already hold stock, so every rejection releases by operation id.
             if (!string.IsNullOrWhiteSpace(request.VoucherCode) && quote.VoucherApplied == null)
-                throw await RejectAsync(order, "VOUCHER_INVALID", quote);
+                throw await RejectAsync(order,
+                    quote.Reasons.Contains("VOUCHER_INVALID:EXHAUSTED") ? "VOUCHER_EXHAUSTED" : "VOUCHER_INVALID", quote);
             if (request.ExpectedTotal is { } expected && quote.Total != expected)
                 throw await RejectAsync(order, "PRICE_CHANGED", quote);
 
@@ -130,7 +167,8 @@ namespace OrderService.Application.Services
                 throw await RejectAsync(order, "VOUCHER_EXHAUSTED", quote);
 
             var by = request.AccountId.ToString();
-            order.OrderStatus = OrderStatus.Pending;
+            // As the ordinary order flow does: cash waits for the shop, online payment waits for the money.
+            order.OrderStatus = request.PaymentMethod == "COD" ? OrderStatus.Pending : OrderStatus.Waiting;
             order.AddItems(quote.Lines.Select(l =>
                 new OrderItem(order.Id, l.ProductId, l.Quantity, l.UnitPrice, 0, "", l.VariantId)).ToList());
             order.SetShippingFee(quote.ShippingFee, by);

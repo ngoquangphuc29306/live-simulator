@@ -43,7 +43,7 @@ namespace OrderService.Api.Controllers
             }
             catch (LiveCheckoutException e)
             {
-                return StatusCode(e.Status, new { code = e.Code, quote = e.Quote });
+                return StatusCode(e.Status, new { code = e.Code, reason = e.Reason, quote = e.Quote });
             }
         }
 

@@ -49,7 +49,18 @@ namespace OrderService.Application.Services
         public string Code { get; }
         public int Status { get; }
         public LiveQuoteResult? Quote { get; }
+        /// <summary>Why a voucher was refused (the contract's data.reason).</summary>
+        public string? Reason => Code == "VOUCHER_INVALID"
+            ? Quote?.Reasons.FirstOrDefault()?.Split(':').Last()
+            : null;
 
-        public static int StatusFor(string code) => code switch { "VOUCHER_INVALID" => 400, "NOT_FOUND" => 404, _ => 409 };
+        // Codes and statuses are the ones in docs/contract/agent-api-examples.json.
+        public static int StatusFor(string code) => code switch
+        {
+            "VOUCHER_INVALID" => 400,
+            "NOT_FOUND" => 404,
+            "IDEMPOTENCY_KEY_REUSED" => 422,
+            _ => 409
+        };
     }
 }

@@ -65,14 +65,15 @@ public class LiveCheckoutServiceTests
         Assert.Equal(0, _orders.Placed);
         // Replaying a failed operation repeats the failure, even if the price comes back.
         _sales.Price = 1_590_000m;
-        Assert.Equal("PRICE_CHANGED", await Fails(() => Checkout()));
+        var replay = await Assert.ThrowsAsync<LiveCheckoutException>(() => Checkout());
+        Assert.Equal(("PRICE_CHANGED", 1_610_000L), (replay.Code, replay.Quote!.Total));
     }
 
     [Fact]
     public async Task Invalid_voucher_is_400_and_creates_no_order()
     {
         var error = await Assert.ThrowsAsync<LiveCheckoutException>(() => Checkout(voucher: "NOPE"));
-        Assert.Equal(("VOUCHER_INVALID", 400), (error.Code, error.Status));
+        Assert.Equal(("VOUCHER_INVALID", 400, "NOT_FOUND"), (error.Code, error.Status, error.Reason));
         Assert.Equal(0, _orders.Placed);
         Assert.Empty(_sales.Reserved);
     }
@@ -136,7 +137,7 @@ public class LiveCheckoutServiceTests
     public async Task Another_account_cannot_reuse_an_operation_id()
     {
         await Checkout();
-        Assert.Equal("OPERATION_CONFLICT", await Fails(() => Checkout(account: Guid.NewGuid())));
+        Assert.Equal("NOT_FOUND", await Fails(() => Checkout(account: Guid.NewGuid())));
     }
 
     [Fact]
@@ -146,13 +147,13 @@ public class LiveCheckoutServiceTests
         await Assert.ThrowsAsync<HttpRequestException>(() => Checkout());
         _sales.ReserveThrows = null;
 
-        Assert.Equal("OPERATION_CONFLICT", await Fails(() => Checkout(expected: 1_000)));
-        Assert.Equal("OPERATION_CONFLICT", await Fails(() => Checkout(voucher: "LIVE200K")));
+        Assert.Equal("IDEMPOTENCY_KEY_REUSED", await Fails(() => Checkout(expected: 1_000)));
+        Assert.Equal("IDEMPOTENCY_KEY_REUSED", await Fails(() => Checkout(voucher: "LIVE200K")));
         Assert.Empty(_sales.Released);
         Assert.Equal(OrderStatus.Draft, _orders.ByOperation["order:t1:1"].OrderStatus);
 
         await Checkout();
-        Assert.Equal("OPERATION_CONFLICT", await Fails(() => Checkout(expected: 1_000)));
+        Assert.Equal("IDEMPOTENCY_KEY_REUSED", await Fails(() => Checkout(expected: 1_000)));
     }
 
     [Fact]
@@ -179,6 +180,39 @@ public class LiveCheckoutServiceTests
         await service.AbandonAsync("web:2");
         Assert.Single(_sales.Released);
         Assert.Equal(OrderStatus.Pending, _orders.ByOperation["web:2"].OrderStatus);
+    }
+
+    [Fact]
+    public async Task Voucher_used_up_is_409_voucher_exhausted()
+    {
+        _sales.Voucher = FakeSales.Fixed200k() with { Remaining = 0 };
+        var error = await Assert.ThrowsAsync<LiveCheckoutException>(() => Checkout(expected: 1_410_000, voucher: "LIVE200K"));
+        Assert.Equal(("VOUCHER_EXHAUSTED", 409), (error.Code, error.Status));
+    }
+
+    [Fact]
+    public async Task Online_payment_order_waits_for_payment()
+    {
+        var service = new LiveCheckoutService(_sales, new LiveOrderPricing(_sales), _orders);
+        var order = await service.CheckoutCartAsync(_buyer, FakeSales.Live,
+            new[] { new WebCartLine(_sales.ProductId, null, 2) }, null, "BankTransfer", Guid.NewGuid());
+        Assert.Equal((OrderStatus.Waiting, 3_200_000m), (order.OrderStatus, order.FinalAmount));
+    }
+
+    [Fact]
+    public async Task Web_cart_rejects_a_product_outside_the_live_and_abandons_on_failure()
+    {
+        var service = new LiveCheckoutService(_sales, new LiveOrderPricing(_sales), _orders);
+        Task<OrderService.Domain.Entities.Orders> Cart(Guid product) => service.CheckoutCartAsync(_buyer, FakeSales.Live,
+            new[] { new WebCartLine(product, null, 1) }, null, "COD", Guid.NewGuid());
+
+        Assert.Equal("NOT_FOUND", await Fails(() => Cart(Guid.NewGuid())));
+        Assert.Empty(_orders.ByOperation);
+
+        _sales.ReserveThrows = new HttpRequestException("timeout");
+        await Assert.ThrowsAsync<HttpRequestException>(() => Cart(_sales.ProductId));
+        Assert.Equal(OrderStatus.Failed, Assert.Single(_orders.ByOperation.Values).OrderStatus);
+        Assert.Single(_sales.Released);
     }
 
     [Fact]
