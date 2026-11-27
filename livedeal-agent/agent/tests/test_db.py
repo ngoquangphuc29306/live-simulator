@@ -26,7 +26,10 @@ async def db():
 
 
 def test_the_default_database_is_postgres():
-    assert Settings(_env_file=None).database_url.startswith("postgresql+asyncpg://")
+    s = Settings(_env_file=None)
+    assert s.database_url == "postgresql+asyncpg://livedeal:change-me@127.0.0.1:5433/livedeal"
+    assert Settings(_env_file=None, agent_db_password="secret").database_url.endswith(":secret@127.0.0.1:5433/livedeal")
+    assert Settings(_env_file=None, agent_db_password="secret", database_url="postgresql+asyncpg://u:p@db:5432/x").database_url == "postgresql+asyncpg://u:p@db:5432/x"
 
 
 def test_schema_only_keeps_summary_tables():
