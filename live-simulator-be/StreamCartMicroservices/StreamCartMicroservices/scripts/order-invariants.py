@@ -185,6 +185,20 @@ def main():
     check('the web order page (orders/multi) uses the same checkout', status in (200, 201) and total == '1710000'
           and order_count() == 4 and stock('fryer') == 7, f'{status} {body} total={total} stock={stock("fryer")}')
 
+    status, quoted = call('POST', f"http://localhost:8000/api/orders/livestream/{ids['live']}/quote", buyer,
+                          {'cartItems': [{'productId': product_id, 'variantId': None, 'quantity': 1}]})
+    data = quoted.get('data') if isinstance(quoted, dict) else None
+    count, held = order_count(), stock('fryer')
+    refused, body = call('POST', 'http://localhost:8000/api/orders/multi', buyer, {
+        'paymentMethod': 'COD', 'addressId': ids['addr'], 'livestreamId': ids['live'], 'createdFromCommentId': None,
+        'expectedTotal': 1000,
+        'ordersByShop': [{'shopId': ids['shop'], 'shippingProviderId': str(uuid.uuid4()), 'shippingFee': 0,
+                          'expectedDeliveryDay': '2027-01-01T00:00:00Z', 'voucherCode': '', 'customerNotes': '',
+                          'items': [{'productId': product_id, 'variantId': None, 'quantity': 1}]}]})
+    check('web page quotes by cart and a stale total is refused', status == 200 and data and data['total'] == 1710000
+          and refused == 400 and 'PRICE_CHANGED' in str(body) and order_count() == count and stock('fryer') == held,
+          f'{status} {quoted} / {refused} {body}')
+
     apply_url = f'http://localhost:8000/api/vouchers/{CODE}/apply'
     apply_body = {'code': CODE, 'orderId': str(uuid.uuid4()), 'orderAmount': 2000000, 'shopId': ids['shop']}
     anonymous, _ = call('POST', apply_url, '', apply_body)

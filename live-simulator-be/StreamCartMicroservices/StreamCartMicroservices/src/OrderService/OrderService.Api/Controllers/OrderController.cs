@@ -504,6 +504,7 @@ namespace OrderService.Api.Controllers
                     AccountId = userId,
                     PaymentMethod = request.PaymentMethod,
                     AddressId = request.AddressId,
+                    ExpectedTotal = request.ExpectedTotal,
                     LivestreamId = request.LivestreamId,
                     CreatedFromCommentId = request.CreatedFromCommentId,
                     OrdersByShop = request.OrdersByShop
@@ -902,11 +903,14 @@ namespace OrderService.Api.Controllers
         public async Task<IActionResult> QuoteLiveOrder(
             Guid livestreamId,
             [FromBody] LiveQuoteRequest request,
-            [FromServices] OrderService.Application.Services.LiveOrderPricing pricing)
+            [FromServices] OrderService.Application.Services.LiveOrderPricing pricing,
+            [FromServices] OrderService.Application.Services.LiveCheckoutService checkout)
         {
             try
             {
-                var quote = await pricing.QuoteAsync(livestreamId, request.Items, request.VoucherCode, _currentUserService.GetUserId());
+                var quote = request.CartItems is { Count: > 0 }
+                    ? await checkout.QuoteCartAsync(_currentUserService.GetUserId(), livestreamId, request.CartItems, request.VoucherCode)
+                    : await pricing.QuoteAsync(livestreamId, request.Items, request.VoucherCode, _currentUserService.GetUserId());
                 return Ok(ApiResponse<LiveQuoteResult>.SuccessResult(quote, "OK"));
             }
             catch (OrderService.Application.Services.LiveCheckoutException e)

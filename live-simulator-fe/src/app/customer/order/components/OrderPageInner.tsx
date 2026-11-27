@@ -13,8 +13,8 @@ import { previewOrder } from "@/services/api/cart/cart";
 import { PreviewOrder } from "@/types/Cart/Cart";
 import { previewOrderLive } from "@/services/api/livestream/livestreamCart";
 import { PreviewOrderLive } from "@/types/livestream/cartLive";
-import { CreateOrder, Order } from "@/types/order/order";
-import { createOrder } from "@/services/api/order/order";
+import { CreateOrder, LiveQuote, Order } from "@/types/order/order";
+import { createOrder, getLiveQuote } from "@/services/api/order/order";
 import { Address } from "@/types/address/address";
 import {
   PreviewDeliveries,
@@ -87,6 +87,31 @@ function OrderPageInner() {
     fetchPreview();
   }, [cartItemIds, searchParams]);
 
+  // A live order is priced by the server (live price, the shop's shipping fee), not by the cart or carrier preview.
+  const liveOrderId = searchParams.has("live") ? searchParams.get("livestreamId") : null;
+  const [liveQuote, setLiveQuote] = useState<LiveQuote | null>(null);
+  const [quoteRound, setQuoteRound] = useState(0);
+
+  useEffect(() => {
+    setLiveQuote(null);
+    if (!liveOrderId || !orderProduct) return;
+    let current = true;
+    const items = orderProduct.listCartItem.flatMap((shop) =>
+      shop.products.map((item) => ({
+        productId: item.productId,
+        variantId: item.variantID || null,
+        quantity: item.quantity,
+      }))
+    );
+    const voucher = Object.values(selectedVouchersByShop).find((v) => v?.voucher?.code);
+    getLiveQuote(liveOrderId, items, voucher?.voucher?.code ?? null)
+      .then((quote) => current && setLiveQuote(quote))
+      .catch(() => current && toast.error("Không lấy được giá của phiên live."));
+    return () => {
+      current = false;
+    };
+  }, [liveOrderId, orderProduct, selectedVouchersByShop, quoteRound]);
+
   useEffect(() => {
     const fetchDeliveries = async () => {
       if (!AddressInfo || !orderProduct) return;
@@ -129,6 +154,11 @@ function OrderPageInner() {
       return;
     }
 
+    if (liveOrderId && !liveQuote) {
+      toast.error("Đang lấy giá của phiên live, thử lại sau giây lát.");
+      return;
+    }
+
     const ordersByShop = orderProduct.listCartItem.map((shop) => {
       const deliveryForShop = deliveryInfo?.serviceResponses?.find(
         (res) => res.shopId === shop.shopId
@@ -157,6 +187,7 @@ function OrderPageInner() {
       addressId: AddressInfo.id,
       livestreamId: isLive ? liveId : null,
       createdFromCommentId: null,
+      expectedTotal: liveOrderId ? liveQuote?.total : undefined,
       ordersByShop,
     };
     console.log(payload);
@@ -196,6 +227,12 @@ function OrderPageInner() {
         err?.response?.data?.errors?.[0] ||
         err?.response?.data?.message ||
         "Đặt hàng thất bại!";
+      if (message.includes("PRICE_CHANGED")) {
+        // Show the new total and let the buyer decide again.
+        setQuoteRound((round) => round + 1);
+        toast.error("Giá vừa thay đổi. Kiểm tra tổng mới rồi đặt lại.");
+        return;
+      }
       toast.error(message);
     }
   };
@@ -252,15 +289,21 @@ function OrderPageInner() {
             />
             <div className="flex w-full justify-end py-8 gap-16 text-gray-600 border-b">
               {(() => {
-                const shippingTotal = deliveryInfo?.totalAmount || 0;
-                const productsTotal = orderProduct?.totalAmount || 0;
-                const vouchersTotal = Object.values(
-                  selectedVouchersByShop
-                ).reduce((sum, v) => sum + (v?.discountAmount || 0), 0);
-                const grandTotal = Math.max(
-                  0,
-                  productsTotal + shippingTotal - vouchersTotal
-                );
+                const shippingTotal = liveOrderId
+                  ? liveQuote?.shippingFee ?? 0
+                  : deliveryInfo?.totalAmount || 0;
+                const productsTotal = liveOrderId
+                  ? liveQuote?.subtotal ?? 0
+                  : orderProduct?.totalAmount || 0;
+                const vouchersTotal = liveOrderId
+                  ? liveQuote?.discount ?? 0
+                  : Object.values(selectedVouchersByShop).reduce(
+                      (sum, v) => sum + (v?.discountAmount || 0),
+                      0
+                    );
+                const grandTotal = liveOrderId
+                  ? liveQuote?.total ?? 0
+                  : Math.max(0, productsTotal + shippingTotal - vouchersTotal);
                 return (
                   <>
                     <div className="space-y-4">

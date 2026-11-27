@@ -259,6 +259,35 @@ public class LiveCheckoutServiceTests
     }
 
     [Fact]
+    public async Task Web_cart_quote_matches_what_checkout_then_charges()
+    {
+        var service = new LiveCheckoutService(_sales, new LiveOrderPricing(_sales), _orders);
+        var cart = new[] { new WebCartLine(_sales.ProductId, null, 2) };
+
+        var quote = await service.QuoteCartAsync(_buyer, FakeSales.Live, cart, null);
+        Assert.Equal((3_180_000L, 20_000L, 3_200_000L), (quote.Subtotal, quote.ShippingFee, quote.Total));
+        Assert.Empty(_orders.ByOperation);
+
+        var order = await service.CheckoutCartAsync(_buyer, FakeSales.Live, cart, null, "COD", Guid.NewGuid(), expectedTotal: quote.Total);
+        Assert.Equal(3_200_000m, order.FinalAmount);
+    }
+
+    [Fact]
+    public async Task Web_cart_is_refused_when_the_price_moved_since_the_quote()
+    {
+        var service = new LiveCheckoutService(_sales, new LiveOrderPricing(_sales), _orders);
+        var cart = new[] { new WebCartLine(_sales.ProductId, null, 1) };
+        var quote = await service.QuoteCartAsync(_buyer, FakeSales.Live, cart, null);
+        _sales.Price = 1_700_000m;
+
+        var error = await Assert.ThrowsAsync<LiveCheckoutException>(() =>
+            service.CheckoutCartAsync(_buyer, FakeSales.Live, cart, null, "COD", Guid.NewGuid(), expectedTotal: quote.Total));
+        Assert.Equal("PRICE_CHANGED", error.Code);
+        Assert.Equal(0, _orders.Placed);
+        Assert.Empty(_sales.Reserved);
+    }
+
+    [Fact]
     public async Task Web_checkout_without_expected_total_takes_the_server_price()
     {
         _sales.Price = 1_700_000m;

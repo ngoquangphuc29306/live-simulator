@@ -24,6 +24,7 @@ from livedeal.platform_client import AgentApiClient, PlatformError
 
 STATIC = Path(__file__).parent / "static"
 SESSION_SECONDS = 7 * 24 * 3600
+MAX_RUNNING_TASKS = 10  # whole system (spec 11)
 NOT_RUNNING = {"DRAFT", "ORDERED", "CANCELLED", "ENDED"}
 FINISHED = {"ORDERED", "CANCELLED", "ENDED"}
 SCOPE_FOR = {"ask_seller": "live.comment", "add_to_cart": "cart.write", "place_order": "order", "claim_voucher": "voucher.claim"}
@@ -269,11 +270,17 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             if task.task.get("clarifications"):
                 raise ApiError(409, "CLARIFICATIONS_PENDING", "Còn câu cần làm rõ")
             async with db.session() as s:
-                others = (await s.scalars(select(Task).join(Grant, Grant.id == Task.grant_id)
-                                          .where(Grant.account_id == grant.account_id, Task.status != "DRAFT"))).all()
-            for other in others:
-                if (await status_of(other))[0] not in NOT_RUNNING:
+                active = (await s.execute(select(Task, Grant.account_id).join(Grant, Grant.id == Task.grant_id)
+                                          .where(Task.status.not_in(NOT_RUNNING)))).all()
+            running = 0
+            for other, account_id in active:
+                if (await status_of(other))[0] in NOT_RUNNING:
+                    continue
+                if account_id == grant.account_id:
                     raise ApiError(409, "TASK_RUNNING", "Tài khoản đang có một task chạy")
+                running += 1
+            if running >= MAX_RUNNING_TASKS:
+                raise ApiError(409, "SYSTEM_BUSY", "Đang có quá nhiều task chạy, thử lại sau ít phút")
 
             shopping = ShoppingTask.model_validate(task.task)
             check_grant(shopping.permissions, shopping.hard.max_total_vnd, shopping.close_mode, grant)

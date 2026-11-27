@@ -10,6 +10,8 @@ namespace OrderService.Application.DTOs.OrderDTOs
         public string AddressId { get; set; }
         public Guid? LivestreamId { get; set; }
         public Guid? CreatedFromCommentId { get; set; }
+        // Live orders: the total the buyer was shown; a different server total is refused.
+        public long? ExpectedTotal { get; set; }
         public List<CreateOrderByShopDto> OrdersByShop { get; set; } = new();
     }
 

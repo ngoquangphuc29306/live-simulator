@@ -60,24 +60,35 @@ namespace OrderService.Application.Services
             }
         }
 
-        /// <summary>
-        /// Checkout for the web, which knows products rather than live line ids, shows no quote to hold the server
-        /// to, and cannot resend: anything unfinished is released.
-        /// </summary>
-        public async Task<Orders> CheckoutCartAsync(Guid accountId, Guid livestreamId, IReadOnlyList<WebCartLine> cart,
-            string? voucherCode, string paymentMethod, Guid deliveryAddressId, string? notes = null, Guid? commentId = null)
+        // The web cart knows products, not live line ids.
+        private async Task<List<LiveQuoteItem>> ToLiveLinesAsync(Guid livestreamId, IReadOnlyList<WebCartLine> cart)
         {
             var sale = await _sales.GetSaleAsync(livestreamId) ?? throw new LiveCheckoutException("NOT_FOUND", 404);
-            var items = cart.Select(line => new LiveQuoteItem(
+            return cart.Select(line => new LiveQuoteItem(
                 sale.Products.FirstOrDefault(p => p.ProductId == line.ProductId && p.VariantId == line.VariantId)?.Id
                     ?? throw new LiveCheckoutException("NOT_FOUND", 404),
                 line.Quantity)).ToList();
+        }
+
+        /// <summary>The price the web page shows before the buyer places the order.</summary>
+        public async Task<LiveQuoteResult> QuoteCartAsync(Guid accountId, Guid livestreamId, IReadOnlyList<WebCartLine> cart,
+            string? voucherCode) =>
+            await _pricing.QuoteAsync(livestreamId, await ToLiveLinesAsync(livestreamId, cart), voucherCode, accountId);
+
+        /// <summary>
+        /// Checkout for the web, which cannot resend: anything unfinished is released.
+        /// </summary>
+        public async Task<Orders> CheckoutCartAsync(Guid accountId, Guid livestreamId, IReadOnlyList<WebCartLine> cart,
+            string? voucherCode, string paymentMethod, Guid deliveryAddressId, string? notes = null, Guid? commentId = null,
+            long? expectedTotal = null)
+        {
+            var items = await ToLiveLinesAsync(livestreamId, cart);
 
             var operationId = $"web:{Guid.NewGuid():N}";
             try
             {
                 var result = await CheckoutAsync(new LiveCheckoutRequest(operationId, accountId, livestreamId, items,
-                    voucherCode, paymentMethod, null, deliveryAddressId, notes, commentId));
+                    voucherCode, paymentMethod, expectedTotal, deliveryAddressId, notes, commentId));
                 return result.Order;
             }
             catch (Exception e) when (e is not LiveCheckoutException)

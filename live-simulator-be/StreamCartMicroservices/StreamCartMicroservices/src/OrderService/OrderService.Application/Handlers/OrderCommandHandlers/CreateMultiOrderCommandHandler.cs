@@ -588,7 +588,8 @@ namespace OrderService.Application.Handlers.OrderCommandHandlers
             {
                 var order = await _liveCheckout.CheckoutCartAsync(request.AccountId, livestreamId,
                     shopOrder.Items.Select(i => new OrderService.Application.Services.WebCartLine(i.ProductId, i.VariantId, i.Quantity)).ToList(),
-                    shopOrder.VoucherCode, request.PaymentMethod, addressId, shopOrder.CustomerNotes, request.CreatedFromCommentId);
+                    shopOrder.VoucherCode, request.PaymentMethod, addressId, shopOrder.CustomerNotes, request.CreatedFromCommentId,
+                    request.ExpectedTotal);
 
                 await _mediator.Publish(new OrderService.Application.Events.LiveOrderPlaced(order));
                 if (string.Equals(request.PaymentMethod, "COD", StringComparison.OrdinalIgnoreCase))

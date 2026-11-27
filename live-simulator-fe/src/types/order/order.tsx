@@ -3,7 +3,16 @@ export interface CreateOrder {
   addressId: string
   livestreamId: string | null
   createdFromCommentId: string | null
+  expectedTotal?: number
   ordersByShop: ShopOrderCreate[]
+}
+
+export interface LiveQuote {
+  subtotal: number
+  discount: number
+  shippingFee: number
+  total: number
+  reasons: string[]
 }
 
 export interface ShopOrderCreate {

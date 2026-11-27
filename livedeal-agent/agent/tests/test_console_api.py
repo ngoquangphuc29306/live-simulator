@@ -349,6 +349,25 @@ async def test_task_list_shows_what_the_runtime_says(env):
         assert tasks == {one: "AWAITING_CONFIRMATION", two: "DRAFT"}
 
 
+async def test_the_eleventh_running_task_in_the_system_is_refused(env):
+    app, platform, runtime, _ = env
+    platform.accounts |= {f"code-{n}": f"account-{n}" for n in range(11)}
+    statuses = []
+    for n in range(11):
+        async with browser(app) as client:
+            await connect(client, f"code-{n}")
+            task_id = (await client.post("/api/tasks/draft", json=draft())).json()["task"]["taskId"]
+            response = await client.post(f"/api/tasks/{task_id}/start", json={})
+            statuses.append(response.status_code)
+    assert statuses == [202] * 10 + [409] and response.json()["code"] == "SYSTEM_BUSY"
+    # A finished task frees its place.
+    runtime.states[next(iter(runtime.states))] = {"status": "ENDED"}
+    async with browser(app) as client:
+        await connect(client, "code-10")
+        task_id = (await client.post("/api/tasks/draft", json=draft())).json()["task"]["taskId"]
+        assert (await client.post(f"/api/tasks/{task_id}/start", json={})).status_code == 202
+
+
 async def test_pages_are_served(env):
     async with browser(env[0]) as client:
         page = await client.get("/")

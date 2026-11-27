@@ -1,5 +1,20 @@
 import rootApi from '../../rootApi'
-import { CreateOrder, OrderSearchParams } from '@/types/order/order'
+import { CreateOrder, LiveQuote, OrderSearchParams } from '@/types/order/order'
+
+// The server's price for a live cart: what the order will actually charge.
+export const getLiveQuote = async (
+  livestreamId: string,
+  cartItems: { productId: string; variantId: string | null; quantity: number }[],
+  voucherCode: string | null
+): Promise<LiveQuote> => {
+  const token = localStorage.getItem('token')
+  const response = await rootApi.post(
+    `orders/livestream/${livestreamId}/quote`,
+    { cartItems, voucherCode },
+    { headers: { Authorization: `Bearer ${token}` } }
+  )
+  return response.data.data
+}
 
 export const createOrder = async (data: CreateOrder) => {
   try {

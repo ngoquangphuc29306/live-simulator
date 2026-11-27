@@ -13,6 +13,7 @@ namespace OrderService.Application.Commands.OrderCommands
         public string AddressId { get; set; }
         public Guid? LivestreamId { get; set; }
         public Guid? CreatedFromCommentId { get; set; }
+        public long? ExpectedTotal { get; set; }
         public List<CreateOrderByShopDto> OrdersByShop { get; set; } = new();
     }
 }
