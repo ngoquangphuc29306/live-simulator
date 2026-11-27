@@ -57,7 +57,7 @@ namespace OrderService.Application.Services
         // Codes and statuses are the ones in docs/contract/agent-api-examples.json.
         public static int StatusFor(string code) => code switch
         {
-            "VOUCHER_INVALID" => 400,
+            "VOUCHER_INVALID" or "INVALID_ITEMS" => 400,
             "NOT_FOUND" => 404,
             "IDEMPOTENCY_KEY_REUSED" => 422,
             _ => 409

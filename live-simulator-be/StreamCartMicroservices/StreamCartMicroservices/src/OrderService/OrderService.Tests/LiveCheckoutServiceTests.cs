@@ -250,6 +250,15 @@ public class LiveCheckoutServiceTests
     }
 
     [Fact]
+    public async Task Invalid_items_stay_a_400_through_checkout()
+    {
+        var error = await Assert.ThrowsAsync<LiveCheckoutException>(() => new LiveCheckoutService(_sales, new LiveOrderPricing(_sales), _orders)
+            .CheckoutAsync(new LiveCheckoutRequest("op-bad", _buyer, FakeSales.Live,
+                new[] { new LiveQuoteItem(FakeSales.Fryer, 0) }, null, "COD", 1)));
+        Assert.Equal(("INVALID_ITEMS", 400), (error.Code, error.Status));
+    }
+
+    [Fact]
     public async Task Web_checkout_without_expected_total_takes_the_server_price()
     {
         _sales.Price = 1_700_000m;

@@ -13,6 +13,7 @@ let taskId = localStorage.getItem('taskId')
 let view = null
 let source = null
 let poll = null
+let listTimer = null
 
 async function api(path, body) {
   const response = await fetch(`/api${path}`, body === undefined ? undefined : {
@@ -74,6 +75,10 @@ function render() {
 async function loadTasks() {
   const { tasks } = await api('/tasks')
   $('history').hidden = tasks.length < 2
+  clearTimeout(listTimer)
+  if (tasks.some((task) => task.status !== 'DRAFT' && !FINISHED.includes(task.status))) {
+    listTimer = setTimeout(() => loadTasks().catch(show), 4000)
+  }
   $('tasks').replaceChildren(...tasks.map((task) => {
     const button = Object.assign(document.createElement('button'), {
       type: 'button', className: 'ghost', textContent: `${task.text} · ${STATUS[task.status] || task.status}`,
@@ -93,7 +98,11 @@ async function loadTasks() {
 
 async function refresh() {
   if (!taskId) return
-  view = await api(`/tasks/${taskId}`)
+  const id = taskId
+  const next = await api(`/tasks/${id}`)
+  // The user may have opened another task while this answer was on its way.
+  if (id !== taskId) return
+  view = next
   render()
   if (view.status !== 'DRAFT' && !source) listen()
   if (view.status !== 'DRAFT' && !FINISHED.includes(view.status) && !poll) poll = setInterval(() => refresh().catch(show), 1500)
