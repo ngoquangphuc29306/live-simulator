@@ -383,13 +383,20 @@ namespace OrderService.Api.Controllers
         [ProducesResponseType(StatusCodes.Status404NotFound)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
         public async Task<ActionResult<OrderDto>> CancelOrder(Guid id, [FromBody] CancelOrderDto cancelDto,
-            [FromServices] OrderService.Application.Interfaces.IRepositories.IOrderRepository orders)
+            [FromServices] OrderService.Application.Interfaces.IRepositories.IOrderRepository orders,
+            [FromServices] OrderService.Application.Services.LiveCheckoutService liveCheckout)
         {
             try
             {
                 var existing = await orders.GetByIdAsync(id.ToString());
                 if (existing == null) return NotFound();
                 if (!MayCancel(existing)) return Forbid();
+                // A retry after a lost answer must not tell the buyer the cancel failed.
+                if (existing.OrderStatus == OrderStatus.Cancelled)
+                {
+                    await liveCheckout.ReleaseCancelledAsync(existing);
+                    return Ok(await _orderService.GetOrderByIdAsync(id));
+                }
 
                 var cancelledBy = _currentUserService.GetUserId().ToString();
                 var order = await _orderService.CancelOrderAsync(id, cancelDto.CancelReason, cancelledBy);

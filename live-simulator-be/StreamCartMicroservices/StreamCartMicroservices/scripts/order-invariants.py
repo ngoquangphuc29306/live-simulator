@@ -206,7 +206,7 @@ def main():
     after = (stock('fryer'), used())
     again, _ = call('POST', cancel_url, buyer, reason)
     check('(g) owner cancel returns stock and voucher use once', status == 200 and after == (before[0] + 1, before[1] - 1)
-          and again == 409 and (stock('fryer'), used()) == after, f'{status} {again} {before} {after} {body}')
+          and again == 200 and (stock('fryer'), used()) == after, f'{status} {again} {before} {after} {body}')
 
     sql(f"update \"Livestreams\" set \"Status\" = false, \"ActualEndTime\" = now() where \"Id\" = '{ids['live']}';")
     status, body = checkout('late', expected=1510000)

@@ -56,7 +56,7 @@ namespace OrderService.Application.Handlers.OrderCommandHandlers
                 // A repeated cancel finishes a release that failed the first time, then is refused as before.
                 await _liveCheckout.ReleaseCancelledAsync(order);
 
-                if (order.OrderStatus == OrderStatus.Delivered || order.OrderStatus == OrderStatus.Cancelled)
+                if (!OrderService.Application.Services.CancelPermission.StatusAllows(order.OrderStatus))
                 {
                     _logger.LogWarning("Cannot cancel order {OrderId} with status {Status}", request.OrderId, order.OrderStatus);
                     throw new InvalidOperationException($"Cannot cancel order with status {order.OrderStatus}");

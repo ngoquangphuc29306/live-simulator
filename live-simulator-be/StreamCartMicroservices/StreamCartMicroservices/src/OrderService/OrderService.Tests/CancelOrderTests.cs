@@ -31,6 +31,19 @@ public class CancelOrderTests
         Assert.False(CancelPermission.Allows(order, other, shop, isSeller: false, isAdmin: false));
     }
 
+    [Theory]
+    [InlineData(OrderStatus.Waiting, true)]
+    [InlineData(OrderStatus.Pending, true)]
+    [InlineData(OrderStatus.Processing, true)]
+    [InlineData(OrderStatus.Shipped, false)]
+    [InlineData(OrderStatus.OnDelivere, false)]
+    [InlineData(OrderStatus.Delivered, false)]
+    [InlineData(OrderStatus.Completed, false)]
+    [InlineData(OrderStatus.Returning, false)]
+    [InlineData(OrderStatus.Refunded, false)]
+    public void Only_orders_not_yet_sent_can_be_cancelled(OrderStatus status, bool allowed) =>
+        Assert.Equal(allowed, CancelPermission.StatusAllows(status));
+
     [Fact]
     public async Task Cancelled_live_order_gives_back_what_its_operation_held()
     {
