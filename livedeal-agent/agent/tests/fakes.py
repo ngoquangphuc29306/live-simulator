@@ -569,3 +569,33 @@ class FakePlatform:
         finally:
             if queue in self._event_queues:
                 self._event_queues.remove(queue)
+
+
+class FakeLlm:
+    """Deterministic fake matching LlmGateway.json(...) for unit & integration tests."""
+
+    def __init__(self, responses: dict[str, Any] | Callable[[str, str, str, type], Any] | None = None):
+        self._responses = responses
+        self.calls: list[dict[str, Any]] = []
+
+    async def json(self, prompt_id: str, system: str, user: str, schema: type):
+        self.calls.append({"prompt_id": prompt_id, "system": system, "user": user, "schema": schema})
+        if self._responses is None:
+            return None
+        if callable(self._responses):
+            raw = self._responses(prompt_id, system, user, schema)
+        else:
+            entry = self._responses.get(prompt_id)
+            if isinstance(entry, list):
+                raw = entry.pop(0) if entry else None
+            elif callable(entry):
+                raw = entry(system, user, schema)
+            else:
+                raw = entry
+        if raw is None:
+            return None
+        if isinstance(raw, schema):
+            return raw
+        if isinstance(raw, dict):
+            return schema.model_validate(raw)
+        return raw
