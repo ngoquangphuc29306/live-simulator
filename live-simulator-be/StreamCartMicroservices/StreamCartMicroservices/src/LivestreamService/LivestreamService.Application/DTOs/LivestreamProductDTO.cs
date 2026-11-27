@@ -17,6 +17,7 @@ namespace LivestreamService.Application.DTOs
         public decimal OriginalPrice { get; set; }
         public decimal Price { get; set; }
         public int Stock { get; set; }
+        public int Version { get; set; }
         public int ProductStock { get; set; }
         public DateTime CreatedAt { get; set; }
         public DateTime? LastModifiedAt { get; set; }

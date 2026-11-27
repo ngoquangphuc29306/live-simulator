@@ -113,6 +113,7 @@ namespace LivestreamService.Application.Handlers.LivestreamProduct
                     ProductId = livestreamProduct.ProductId,
                     VariantId = livestreamProduct.VariantId,
                     IsPin = livestreamProduct.IsPin,
+                    Version = livestreamProduct.Version,
                     Price = livestreamProduct.Price,
                     Stock = livestreamProduct.Stock,
                     CreatedAt = livestreamProduct.CreatedAt,

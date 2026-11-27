@@ -39,6 +39,7 @@ builder.Services.AddHostedService<DatabaseInitializer>();
 builder.Services.AddScoped<ILivestreamRepository, LivestreamRepository>();
 builder.Services.AddAutoMapper(typeof(Program));
 builder.Services.AddScoped<ILivekitService, LivekitService>();
+builder.Services.AddScoped<StockReservationService>();
 
 builder.Services.AddAppSettings(builder.Configuration);
 

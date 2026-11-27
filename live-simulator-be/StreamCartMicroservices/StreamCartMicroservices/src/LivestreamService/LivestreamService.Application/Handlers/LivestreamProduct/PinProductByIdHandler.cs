@@ -116,6 +116,7 @@ namespace LivestreamService.Application.Handlers.LivestreamProduct
                     Stock = livestreamProduct.Stock,
                     ProductStock = productStock,
                     IsPin = livestreamProduct.IsPin,
+                    Version = livestreamProduct.Version,
                     CreatedAt = livestreamProduct.CreatedAt,
                     LastModifiedAt = livestreamProduct.LastModifiedAt,
                     ProductImageUrl = product?.PrimaryImageUrl ?? product?.ImageUrl ?? string.Empty,

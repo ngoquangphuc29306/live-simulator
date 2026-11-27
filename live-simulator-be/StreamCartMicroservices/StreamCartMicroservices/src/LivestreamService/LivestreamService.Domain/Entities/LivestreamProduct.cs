@@ -13,6 +13,8 @@ namespace LivestreamService.Domain.Entities
         public decimal Price { get; private set; }
         public decimal OriginalPrice { get; private set; } // Giá gốc từ sản phẩm
         public int Stock { get; private set; }
+        // Changes whenever a buyer-visible field changes; reservations compare against it.
+        public int Version { get; private set; }
         //public int DisplayOrder { get; private set; }
 
         // Private constructor for EF Core
@@ -46,6 +48,7 @@ namespace LivestreamService.Domain.Entities
                 throw new ArgumentException("Original price cannot be negative");
             }
 
+            if (OriginalPrice != originalPrice) Version++;
             OriginalPrice = originalPrice;
             SetModifier(modifiedBy);
         }
@@ -56,18 +59,21 @@ namespace LivestreamService.Domain.Entities
                 throw new ArgumentException("Price cannot be negative");
             }
 
+            if (Price != price) Version++;
             Price = price;
             SetModifier(modifiedBy);
         }
 
         public void UpdateStock(int stock, string modifiedBy)
         {
+            if (Stock != stock) Version++;
             Stock = stock;
             SetModifier(modifiedBy);
         }
 
         public void SetPin(bool isPin, string modifiedBy)
         {
+            if (IsPin != isPin) Version++;
             IsPin = isPin;
             SetModifier(modifiedBy);
         }
