@@ -42,7 +42,7 @@ public sealed class CommentLimiter(TimeProvider clock)
             var cutoff = now.AddMinutes(-1);
             if (now >= sweepAt)
             {
-                foreach (var pair in windows.Where(x => x.Value.Last() <= cutoff).ToArray())
+                foreach (var pair in windows.Where(x => x.Value.Count == 0 || x.Value.Last() <= cutoff).ToArray())
                     windows.Remove(pair.Key);
                 sweepAt = now.AddMinutes(1);
             }
