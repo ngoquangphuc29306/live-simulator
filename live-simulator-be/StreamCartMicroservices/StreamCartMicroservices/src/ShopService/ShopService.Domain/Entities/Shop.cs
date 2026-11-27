@@ -26,6 +26,8 @@ namespace ShopService.Domain.Entities
 
         public int TotalProduct { get; private set; }
         public decimal CompleteRate { get; private set; }
+        // Flat fee the demo charges instead of calling a carrier; 0 means free shipping.
+        public decimal SimulatedShippingFee { get; private set; } = 20000;
         public ICollection<ShopMembership> ShopMemberships { get; set; }
 
 

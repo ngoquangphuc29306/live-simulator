@@ -189,6 +189,12 @@ namespace ShopService.Infrastructure.Migrations
                         .HasColumnType("character varying(200)")
                         .HasColumnName("shop_name");
 
+                    b.Property<decimal>("SimulatedShippingFee")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("decimal(18,2)")
+                        .HasDefaultValue(20000m)
+                        .HasColumnName("simulated_shipping_fee");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasColumnType("text")
@@ -501,6 +507,7 @@ namespace ShopService.Infrastructure.Migrations
                         .HasColumnName("type");
 
                     b.Property<int>("UsedQuantity")
+                        .IsConcurrencyToken()
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
                         .HasDefaultValue(0)
@@ -535,6 +542,23 @@ namespace ShopService.Infrastructure.Migrations
                         .HasDatabaseName("ix_shop_vouchers_active_lookup");
 
                     b.ToTable("shop_vouchers", (string)null);
+                });
+
+            modelBuilder.Entity("ShopService.Domain.Entities.VoucherUsage", b =>
+                {
+                    b.Property<string>("OperationId")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid>("VoucherId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("UsedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("OperationId", "VoucherId");
+
+                    b.ToTable("voucher_usages", (string)null);
                 });
 
             modelBuilder.Entity("ShopService.Domain.Entities.Wallet", b =>

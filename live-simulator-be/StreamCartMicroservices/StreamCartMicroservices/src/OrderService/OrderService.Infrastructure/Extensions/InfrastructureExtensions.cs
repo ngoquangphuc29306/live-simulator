@@ -59,6 +59,11 @@ namespace OrderService.Infrastructure.Extensions
             });
             // Đăng ký Repository & Services
             services.AddScoped<IOrderRepository, OrderRepository>();
+            services.AddScoped<OrderService.Application.Services.ILiveOrderStore, OrderService.Infrastructure.Services.LiveOrderStore>();
+            services.AddHttpClient<OrderService.Application.Services.ILiveSalesGateway, OrderService.Infrastructure.Services.LiveSalesGateway>(
+                client => client.Timeout = TimeSpan.FromSeconds(10));
+            services.AddScoped<OrderService.Application.Services.LiveOrderPricing>();
+            services.AddScoped<OrderService.Application.Services.LiveCheckoutService>();
             services.AddScoped<IOrderItemRepository, OrderItemRepository>();
             services.AddScoped<IOrderService, OrderManagementService>();
             services.AddScoped<IOrderItemService, OrderItemManagementService>();

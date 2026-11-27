@@ -43,6 +43,7 @@ builder.Services.AddAppwriteServices(builder.Configuration);
 builder.Services.AddCurrentUserService();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddAuthorization();
+builder.Services.AddScoped<ShopService.Infrastructure.Services.VoucherUsageService>();
 
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();

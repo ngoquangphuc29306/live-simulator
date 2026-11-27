@@ -864,6 +864,27 @@ namespace OrderService.Api.Controllers
             }
         }
         /// <summary>
+        /// Báo giá đơn trong livestream (không giữ hàng)
+        /// </summary>
+        [HttpPost("livestream/{livestreamId}/quote")]
+        [Authorize(Roles = "Customer")]
+        public async Task<IActionResult> QuoteLiveOrder(
+            Guid livestreamId,
+            [FromBody] LiveQuoteRequest request,
+            [FromServices] OrderService.Application.Services.LiveOrderPricing pricing)
+        {
+            try
+            {
+                var quote = await pricing.QuoteAsync(livestreamId, request.Items, request.VoucherCode, _currentUserService.GetUserId());
+                return Ok(ApiResponse<LiveQuoteResult>.SuccessResult(quote, "OK"));
+            }
+            catch (OrderService.Application.Services.LiveCheckoutException e)
+            {
+                return StatusCode(e.Status, ApiResponse<object>.ErrorResult(e.Code));
+            }
+        }
+
+        /// <summary>
         /// 🚀 Tạo đơn hàng từ cart live trong livestream
         /// </summary>
         [HttpPost("livestream/{livestreamId}/checkout")]

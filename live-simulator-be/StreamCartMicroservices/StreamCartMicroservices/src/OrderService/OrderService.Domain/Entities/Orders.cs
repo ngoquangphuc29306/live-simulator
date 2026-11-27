@@ -9,6 +9,9 @@ namespace OrderService.Domain.Entities
     {
         #region Properties    
         public string? VoucherCode { get; set; } = string.Empty;
+        // One order per operation id; CheckoutError keeps the code a Failed operation answers with.
+        public string? OperationId { get; set; }
+        public string? CheckoutError { get; set; }
 
         public string OrderCode { get; private set; }
         public DateTime OrderDate { get; private set; }

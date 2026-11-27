@@ -116,6 +116,11 @@ namespace OrderService.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("actual_delivery_date");
 
+                    b.Property<string>("CheckoutError")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("checkout_error");
+
                     b.Property<decimal>("CommissionFee")
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("commission_fee");
@@ -214,6 +219,11 @@ namespace OrderService.Infrastructure.Migrations
                     b.Property<decimal>("NetAmount")
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("net_amount");
+
+                    b.Property<string>("OperationId")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("operation_id");
 
                     b.Property<string>("OrderCode")
                         .IsRequired()
@@ -319,6 +329,9 @@ namespace OrderService.Infrastructure.Migrations
 
                     b.HasIndex("AccountId")
                         .HasDatabaseName("ix_orders_account_id");
+
+                    b.HasIndex("OperationId")
+                        .IsUnique();
 
                     b.HasIndex("OrderCode")
                         .IsUnique()
