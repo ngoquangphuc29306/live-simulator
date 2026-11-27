@@ -27,9 +27,13 @@ namespace OrderService.Infrastructure.Services
         {
             var pending = await _db.Orders
                 .Where(o => o.OrderStatus == OrderStatus.Cancelled && o.OperationId != null && o.ReleasedAt == null)
+                // Random order and a small batch: rows that keep failing cannot starve the rest.
+                .OrderBy(o => EF.Functions.Random())
                 .Select(o => new { o.Id, o.OperationId })
-                .Take(50)
+                .Take(20)
                 .ToListAsync();
+
+            var failures = 0;
 
             foreach (var order in pending)
             {
@@ -43,6 +47,8 @@ namespace OrderService.Infrastructure.Services
                 catch (Exception e)
                 {
                     _logger.LogWarning(e, "Release of {OperationId} failed; will retry", order.OperationId);
+                    // Several failures in one run mean a service is down; do not wait out a timeout per row.
+                    if (++failures >= 3) break;
                 }
             }
         }

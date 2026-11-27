@@ -54,6 +54,19 @@ public class LiveReleaseSweepTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task One_order_that_always_fails_does_not_hold_back_the_others()
+    {
+        var sales = new FakeSales { BrokenOperation = "op-broken" };
+        // More failing-or-good rows than one run takes, so a fixed order could never reach the later ones.
+        await Cancel(await Place(sales, "op-broken"));
+        for (var n = 0; n < 25; n++) await Cancel(await Place(sales, $"op-{n}"));
+
+        for (var run = 0; run < 6; run++) await Sweep(sales);
+
+        Assert.Equal(25, sales.Released.Distinct().Count());
+    }
+
+    [Fact]
     public async Task A_failed_release_is_tried_again_next_time()
     {
         var sales = new FakeSales();

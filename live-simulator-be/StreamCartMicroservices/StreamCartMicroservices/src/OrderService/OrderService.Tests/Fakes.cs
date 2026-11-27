@@ -42,9 +42,11 @@ public class FakeSales : ILiveSalesGateway
     }
 
     public Exception? ReleaseThrows;
+    public string? BrokenOperation;
     public Task ReleaseAsync(string operationId)
     {
         if (ReleaseThrows != null) throw ReleaseThrows;
+        if (operationId == BrokenOperation) throw new HttpRequestException("always");
         Released.Add(operationId);
         return Task.CompletedTask;
     }
