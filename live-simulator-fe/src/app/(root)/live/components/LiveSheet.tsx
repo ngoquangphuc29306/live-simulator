@@ -1,9 +1,11 @@
 "use client";
 /* eslint-disable @next/next/no-img-element */
 import React from "react";
+import { useRouter } from "next/navigation";
 import { Minus, Plus, ShoppingCart, Trash2 } from "lucide-react";
 import type { ProductLiveStream } from "@/types/livestream/productLivestream";
 import type { UseLivestreamCartReturn } from "@/services/signalr/useLivestreamCart";
+import { getAddressDefaultShipping } from "@/services/api/address/address";
 import { discountPercent, formatVnd, shortAmount } from "./liveFormat";
 
 export type SheetView = "products" | "cart";
@@ -20,6 +22,21 @@ export default function LiveSheet({ view, shopName, products, cart, onView }: Li
   const items = cart.cart?.items ?? [];
   // pinned product first, but each keeps its number in the shop list
   const numbered = products.map((p, i) => ({ p, no: i + 1 })).sort((a, b) => Number(b.p.isPin) - Number(a.p.isPin));
+
+  const router = useRouter();
+
+  // The order page prices the cart on the server and takes the address and voucher.
+  const checkout = async () => {
+    const live = cart.cart?.livestreamId;
+    if (!live || items.length === 0) return;
+    const params = new URLSearchParams();
+    for (const it of items) params.append("cartItemIds", it.id);
+    params.set("live", "1");
+    params.set("livestreamId", live);
+    const address = await getAddressDefaultShipping().catch(() => null);
+    if (address?.id) params.set("addressId", address.id);
+    router.push(`/customer/order?${params.toString()}`);
+  };
 
   const buy = async (id: string) => {
     await cart.addOne(id);
@@ -136,7 +153,9 @@ export default function LiveSheet({ view, shopName, products, cart, onView }: Li
               <p className="flex justify-between text-sm">
                 Tạm tính <span className="text-base font-bold text-momo">{formatVnd(cart.cart?.totalAmount ?? 0)}</span>
               </p>
-              <p className="text-xs text-gray-400">Bản thử chưa có bước thanh toán.</p>
+              <button onClick={checkout} className="mt-2 w-full cursor-pointer rounded-lg bg-momo py-2.5 font-semibold text-white">
+                Đặt hàng
+              </button>
             </footer>
           </>
         )}

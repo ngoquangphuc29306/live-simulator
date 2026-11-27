@@ -178,8 +178,11 @@ function OrderPageInner() {
       return {
         shopId: shop.shopId,
         shippingProviderId: "3fa85f64-5717-4562-b3fc-2c963f66afa6",
-        shippingFee: deliveryForShop?.totalAmount || null,
-        expectedDeliveryDay: deliveryForShop?.expectedDeliveryDate || "",
+        // The carrier preview may be unavailable; the API needs a number and a date, and ignores the fee for a live order.
+        shippingFee: deliveryForShop?.totalAmount || 0,
+        expectedDeliveryDay:
+          deliveryForShop?.expectedDeliveryDate ||
+          new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString(),
         voucherCode: liveOrderId
           ? liveQuote?.voucherApplied ?? ""
           : selectedVouchersByShop[shop.shopId]?.voucher?.code || "",
