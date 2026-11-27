@@ -192,3 +192,11 @@ class GrantInfo(Wire):
     scopes: list[str]
     limits: dict[str, Any] = Field(default_factory=dict)
     expires_at: datetime
+
+
+class MediaToken(Wire):
+    url: str
+    token: str
+    identity: str
+    host_identity: str
+    expires_at: datetime
