@@ -5,8 +5,13 @@ before AgentApi (A7-A10) and the runtime (B4, B7) exist. It never touches a real
 """
 import asyncio
 import os
+import sys
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
+
+if sys.platform == "win32":
+    # psycopg async (AsyncPostgresSaver) does not support ProactorEventLoop on Windows.
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
@@ -14,6 +19,7 @@ from fastapi.responses import RedirectResponse
 
 from livedeal.config import Settings
 from livedeal.console_api import ApiError, RequestDraft, create_app
+from livedeal.console_runtime import LiveConsoleRuntime
 from livedeal.db import Database, TraceLogger
 from livedeal.models import GrantInfo, ResolvedLink, ShoppingTask, SpecConstraint
 
@@ -126,7 +132,7 @@ def build_app() -> FastAPI:
     db = Database(settings.database_url)
     web_url = os.environ.get("PLATFORM_WEB_URL") or None
     if not stub:
-        return create_app(settings, db, UnavailableRuntime(), web_url=web_url)
+        return create_app(settings, db, LiveConsoleRuntime(settings, db), web_url=web_url)
 
     platform = StubPlatform()
     app = create_app(settings, db, StubRuntime(db), exchange=platform.exchange,

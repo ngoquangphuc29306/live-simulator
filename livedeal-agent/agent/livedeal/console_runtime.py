@@ -1,0 +1,337 @@
+"""Real ConsoleRuntime implementation bridging P1's Console API (B8) to P3's Agent Core (B4/B5/B6/B7/B3)."""
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Callable
+from contextlib import AsyncExitStack
+from datetime import UTC, datetime
+from typing import Any
+
+from cryptography.fernet import Fernet
+from langgraph.checkpoint.memory import MemorySaver
+from sqlalchemy import select
+
+from livedeal.config import Settings
+from livedeal.console_api import ApiError, NOT_RUNNING, RequestDraft
+from livedeal.db import Database, Grant, Task, TraceLogger
+from livedeal.gateway import ATTRIBUTE_LABEL
+from livedeal.graph import make_serde
+from livedeal.llm import LlmGateway, LlmProtocol, make_chat_model, parse_request as llm_parse_request
+from livedeal.models import ConfirmCard, SellerSpeech, ShoppingTask, TaskState, WorldModel
+from livedeal.platform_client import AgentApiClient
+from livedeal.runtime import Supervisor, TaskLimitError, open_postgres_checkpointer
+from livedeal.stt import OpenAiSpeechToText, SpeechToText
+
+log = logging.getLogger(__name__)
+
+_PERMISSION_PROMPT = {
+    "ask_seller": "Cho phép Agent comment hỏi người bán thông số còn thiếu?",
+    "place_order": "Cho phép Agent đặt đơn COD khi đạt đủ điều kiện?",
+    "add_to_cart": "Cho phép Agent thêm sản phẩm vào giỏ live?",
+    "claim_voucher": "Cho phép Agent lưu voucher công khai?",
+}
+
+
+def adapt_state_for_console(raw: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Converts nested LangGraph AgentState into the flat snake_case view expected by Console API & UI."""
+    if not raw:
+        return None
+
+    world: WorldModel = raw.get("world") or WorldModel()
+    task: ShoppingTask | None = raw.get("task")
+    status = str(raw.get("status", TaskState.WATCHING))
+    evaluations: dict[str, dict[str, Any]] = raw.get("evaluations") or {}
+    card: ConfirmCard | None = raw.get("card")
+    order: dict[str, Any] | None = raw.get("order")
+    user_question: dict[str, Any] | None = raw.get("user_question")
+
+    # Pick focal candidate for display: active card -> pinned item -> first evaluated matching item
+    focus_id: str | None = None
+    if card is not None:
+        focus_id = card.live_product_id
+    elif world.pinned and world.pinned in world.cart:
+        focus_id = world.pinned
+    elif evaluations:
+        focus_id = next(
+            (lp_id for lp_id, ev in evaluations.items() if ev.get("category") == "PASS" and lp_id in world.cart),
+            next(iter(evaluations.keys()), None),
+        )
+
+    candidate_name: str | None = None
+    eval_view: dict[str, str] = {}
+    if focus_id and focus_id in world.cart:
+        candidate_name = world.cart[focus_id].name
+    if focus_id and focus_id in evaluations:
+        ev = evaluations[focus_id]
+        if ev.get("category"):
+            eval_view["Loại sản phẩm"] = str(ev["category"])
+        for spec_key, verdict in (ev.get("specs") or {}).items():
+            label = ATTRIBUTE_LABEL.get(spec_key, spec_key)
+            eval_view[label] = str(verdict)
+        if ev.get("stock"):
+            eval_view["Còn hàng"] = str(ev["stock"])
+        if ev.get("budget"):
+            budget_label = (
+                f"Trong ngân sách ≤ {task.hard.max_total_vnd:,}đ".replace(",", ".")
+                if task is not None
+                else "Trong ngân sách"
+            )
+            eval_view[budget_label] = str(ev["budget"])
+
+    view: dict[str, Any] = {
+        "status": status,
+        "reasons": list(raw.get("reasons") or []),
+    }
+    if candidate_name:
+        view["candidate"] = candidate_name
+    if eval_view:
+        view["evaluation"] = eval_view
+
+    if card is not None:
+        card_item = world.cart.get(card.live_product_id)
+        view["card"] = {
+            "card_id": card.card_id,
+            "live_product_id": card.live_product_id,
+            "variant_id": card_item.variant_id if card_item else None,
+            "name": card_item.name if card_item else (candidate_name or card.live_product_id),
+            "total": card.total,
+            "voucher_applied": card.offer.voucher_code,
+            "expires_at": card.expires_at.isoformat(),
+            "evidence": list(card.evidence),
+        }
+
+    if user_question is not None:
+        perm = (user_question.get("data") or {}).get("permission")
+        text = _PERMISSION_PROMPT.get(perm or "", user_question.get("reason_code", "Cần bạn xác nhận"))
+        view["question_for_user"] = {
+            "question_id": user_question.get("question_id", ""),
+            "text": text,
+            "permission": perm,
+        }
+
+    if order is not None:
+        view["order"] = {
+            "order_id": order.get("orderId") or order.get("order_id"),
+            "order_code": order.get("orderCode") or order.get("order_code") or "",
+            "operation_id": order.get("operationId") or order.get("operation_id"),
+            "total": order.get("total", 0),
+            "status": order.get("status", "Pending"),
+        }
+
+    return view
+
+
+class LiveConsoleRuntime:
+    """Connects FastAPI Console API (B8) with P3's Supervisor, LangGraph, LLM Gateway, and STT."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        db: Database,
+        *,
+        llm: LlmProtocol | None = None,
+        checkpointer: Any = None,
+        platform_factory: Callable[[str], Any] | None = None,
+        stt_factory: Callable[[], SpeechToText | None] | None = None,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ):
+        self.settings = settings
+        self.db = db
+        self._cipher = Fernet(settings.token_enc_key)
+        self._trace = TraceLogger(db)
+        self._now = now
+        self._llm = llm
+        self._injected_checkpointer = checkpointer
+        self._platform_factory = platform_factory or (
+            lambda token: AgentApiClient(settings.platform_base_url, settings.agent_client_id, token)
+        )
+        self._stt_factory = stt_factory
+        self._exit_stack = AsyncExitStack()
+        self._supervisor: Supervisor | None = None
+        self._clients: dict[str, Any] = {}
+
+    def _get_llm(self) -> LlmProtocol:
+        if self._llm is None:
+            if not self.settings.openai_api_key:
+                raise ApiError(503, "LLM_NOT_CONFIGURED", "Thiếu OPENAI_API_KEY cho Agent")
+            model = make_chat_model(self.settings.openai_api_key, self.settings.llm_model)
+            self._llm = LlmGateway(model)
+        return self._llm
+
+    def _make_stt(self) -> SpeechToText | None:
+        if self._stt_factory is not None:
+            return self._stt_factory()
+        if not self.settings.openai_api_key:
+            return None
+        return OpenAiSpeechToText(api_key=self.settings.openai_api_key, model=self.settings.stt_model)
+
+    def _ensure_supervisor(self) -> Supervisor:
+        if self._supervisor is None:
+            checkpointer = self._injected_checkpointer or MemorySaver(serde=make_serde())
+            self._supervisor = Supervisor(
+                checkpointer=checkpointer,
+                llm=self._llm,
+                trace=self._trace,
+                speech_needs_confirm=self.settings.speech_needs_confirm,
+                now=self._now,
+            )
+        return self._supervisor
+
+    async def startup(self) -> None:
+        checkpointer = self._injected_checkpointer
+        if checkpointer is None:
+            try:
+                checkpointer = await self._exit_stack.enter_async_context(
+                    open_postgres_checkpointer(self.settings.database_url)
+                )
+            except Exception as exc:
+                log.warning("Falling back to MemorySaver because Postgres checkpointer failed: %s", exc)
+                checkpointer = MemorySaver(serde=make_serde())
+
+        self._supervisor = Supervisor(
+            checkpointer=checkpointer,
+            llm=self._llm,
+            trace=self._trace,
+            speech_needs_confirm=self.settings.speech_needs_confirm,
+            now=self._now,
+        )
+        await self._recover_running_tasks()
+
+    async def _recover_running_tasks(self) -> None:
+        sup = self._ensure_supervisor()
+        try:
+            async with self.db.session() as s:
+                rows = (
+                    await s.execute(
+                        select(Task, Grant)
+                        .join(Grant, Grant.id == Task.grant_id)
+                        .where(Task.status.not_in(NOT_RUNNING))
+                    )
+                ).all()
+        except Exception as exc:
+            log.warning("Skipping task recovery on startup: %s", exc)
+            return
+
+        for task_row, grant in rows:
+            try:
+                state = await sup.get_state(task_row.task_id)
+                if state is None:
+                    continue
+                shopping = ShoppingTask.model_validate(task_row.task)
+                deadline = task_row.task.get("deadlineAt")
+                if deadline and shopping.deadline_at is None:
+                    shopping = shopping.model_copy(update={"deadline_at": datetime.fromisoformat(deadline)})
+                token = self._cipher.decrypt(grant.token_enc.encode()).decode()
+                client = self._platform_factory(token)
+                self._clients[shopping.task_id] = client
+                llm = self._llm if self._llm is not None else (
+                    self._get_llm() if self.settings.openai_api_key else None
+                )
+                await sup.start(
+                    shopping,
+                    account_id=grant.account_id,
+                    client=client,
+                    llm=llm,
+                    stt=self._make_stt(),
+                    grant_scopes=set(grant.scopes),
+                )
+            except Exception as exc:
+                log.warning("Could not recover task %s: %s", task_row.task_id, exc)
+
+    async def shutdown(self) -> None:
+        if self._supervisor is not None:
+            await self._supervisor.stop_all()
+        for client in list(self._clients.values()):
+            close_fn = getattr(client, "aclose", None)
+            if close_fn is not None:
+                try:
+                    await close_fn()
+                except Exception:
+                    pass
+        self._clients.clear()
+        await self._exit_stack.aclose()
+
+    async def parse_request(self, text: str, max_total_vnd: int) -> RequestDraft:
+        draft = await llm_parse_request(self._get_llm(), text, max_total_vnd)
+        return RequestDraft(
+            product_query=draft.product_query,
+            category=draft.category,
+            specs=draft.specs,
+            soft=draft.soft,
+            clarifications=draft.clarifications,
+        )
+
+    async def start(
+        self,
+        task: ShoppingTask,
+        grant_id: str,
+        deadline_at: datetime | None,
+        *,
+        no_listen: bool = False,
+    ) -> None:
+        async with self.db.session() as s:
+            grant = await s.get(Grant, grant_id)
+        if grant is None:
+            raise ApiError(401, "NOT_CONNECTED", "Không tìm thấy kết nối hợp lệ")
+
+        token = self._cipher.decrypt(grant.token_enc.encode()).decode()
+        client = self._platform_factory(token)
+        if deadline_at is not None and task.deadline_at is None:
+            task = task.model_copy(update={"deadline_at": deadline_at})
+
+        llm = self._llm if self._llm is not None else (
+            self._get_llm() if self.settings.openai_api_key else None
+        )
+        stt = None if no_listen else self._make_stt()
+        sup = self._ensure_supervisor()
+        try:
+            await sup.start(
+                task,
+                account_id=grant.account_id,
+                client=client,
+                llm=llm,
+                stt=stt,
+                grant_scopes=set(grant.scopes),
+            )
+        except TaskLimitError as exc:
+            close_fn = getattr(client, "aclose", None)
+            if close_fn is not None:
+                await close_fn()
+            code = "SYSTEM_BUSY" if exc.code == "SYSTEM_LIMIT_EXCEEDED" else exc.code
+            raise ApiError(409, code, str(exc)) from exc
+        self._clients[task.task_id] = client
+
+    async def submit_user_action(self, task_id: str, payload: dict[str, Any]) -> None:
+        sup = self._ensure_supervisor()
+        try:
+            await sup.submit_user_action(task_id, payload)
+        except KeyError as exc:
+            raise ApiError(409, "NOT_RUNNING", "Task không còn chạy") from exc
+
+    async def submit_speech(
+        self,
+        task_id: str,
+        text: str,
+        *,
+        product_id: str | None = None,
+        occurred_at: datetime | None = None,
+    ) -> None:
+        sup = self._ensure_supervisor()
+        ts = occurred_at or self._now()
+        speech = SellerSpeech(
+            speech_id=f"s_{uuid.uuid4().hex[:8]}",
+            text=text,
+            started_at=ts,
+            ended_at=ts,
+            pinned_live_product_id=product_id,
+        )
+        try:
+            await sup.submit_speech(task_id, speech)
+        except KeyError as exc:
+            raise ApiError(409, "NOT_RUNNING", "Task không còn chạy") from exc
+
+    async def get_state(self, task_id: str) -> dict[str, Any] | None:
+        sup = self._ensure_supervisor()
+        raw = await sup.get_state(task_id)
+        return adapt_state_for_console(raw)

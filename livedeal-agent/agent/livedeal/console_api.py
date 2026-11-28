@@ -86,6 +86,18 @@ class AnswerBody(BaseModel):
     grant_permission: str | None = None
 
 
+class SpeechBody(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+    product_id: str | None = Field(default=None, alias="productId")
+    occurred_at: datetime | None = Field(default=None, alias="occurredAt")
+
+    model_config = {"populate_by_name": True}
+
+
+class CancelBody(BaseModel):
+    reason: str = Field(default="Người dùng huỷ trên LiveDeal Console", max_length=300)
+
+
 def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exchange=None, platform=None,
                web_url: str | None = None) -> FastAPI:
     """`web_url` is where the platform's /connect-agent page lives; it equals the API host once deployed."""
@@ -101,8 +113,16 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
     @asynccontextmanager
     async def lifespan(_):
         await db.init()
-        yield
-        await db.close()
+        startup_fn = getattr(runtime, "startup", None)
+        if startup_fn is not None:
+            await startup_fn()
+        try:
+            yield
+        finally:
+            shutdown_fn = getattr(runtime, "shutdown", None)
+            if shutdown_fn is not None:
+                await shutdown_fn()
+            await db.close()
 
     app = FastAPI(title="LiveDeal Console", lifespan=lifespan, docs_url=None, redoc_url=None)
 
@@ -318,7 +338,43 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             raise ApiError(400, "PERMISSION_NOT_GRANTED", "Kết nối không có quyền này")
         return await act(task_id, grant, {"type": "USER_ANSWERED", **body.model_dump()})
 
-    # No cancel-order route yet: the platform's cancel opens only after A6 and A10 (docs/team/TASKS.md).
+    @app.post("/api/tasks/{task_id}/seller-speech", status_code=202)
+    async def inject_seller_speech(task_id: str, body: SpeechBody, grant: Grant = Depends(current_grant)):
+        """Injects pre-transcribed seller speech into the task's inbox (used by B9 Scenario Runner)."""
+        task = await own_task(task_id, grant)
+        if task.status == "DRAFT":
+            raise ApiError(409, "NOT_STARTED", "Task chưa bắt đầu")
+        submit_speech = getattr(runtime, "submit_speech", None)
+        if submit_speech is None:
+            raise ApiError(501, "SPEECH_INJECT_UNSUPPORTED", "Runtime không hỗ trợ nạp lời người bán")
+        await submit_speech(task_id, body.text, product_id=body.product_id, occurred_at=body.occurred_at)
+        return {"taskId": task_id}
+
+    @app.post("/api/tasks/{task_id}/orders/{order_id}/cancel")
+    async def cancel_order(task_id: str, order_id: str, body: CancelBody | None = None,
+                           grant: Grant = Depends(current_grant)):
+        task = await own_task(task_id, grant)
+        if "order" not in grant.scopes:
+            raise ApiError(403, "PERMISSION_NOT_GRANTED", "Kết nối không có quyền huỷ đơn")
+        client = client_for(grant)
+        try:
+            result = await client.cancel_order(
+                order_id,
+                f"cancel:{order_id}",
+                reason=(body.reason if body else "Người dùng huỷ trên LiveDeal Console"),
+            )
+        finally:
+            await client.aclose()
+        async with db.session.begin() as s:
+            row = await s.get(Task, task.task_id)
+            if row is not None:
+                row.status = "CANCELLED"
+        return result
+
+    @app.get("/api/tasks/{task_id}/trace")
+    async def task_trace(task_id: str, grant: Grant = Depends(current_grant)):
+        await own_task(task_id, grant)
+        return {"trace": await trace.list(task_id)}
 
     @app.get("/api/tasks/{task_id}")
     async def show_task(task_id: str, grant: Grant = Depends(current_grant)):

@@ -29,6 +29,7 @@ from livedeal.models import (
     HardConstraints,
     ProductQuery,
     Quote,
+    QuoteLine,
     ShoppingTask,
     TaskState,
 )
@@ -230,19 +231,22 @@ class DryRunScenarioDriver:
                         elif "lit" in _plain(event.text):
                             notes.append("seller capacity claim rejected as approximate or ambiguous")
                     if target_product and attribute is not None and value is not None:
+                        target_lp_id = (
+                            f"{target_product}:{event.variant_id}" if event.variant_id else target_product
+                        )
                         # Newer exact seller evidence replaces older speech for that attribute;
                         # catalog attributes remain separate and can still conflict by design.
                         facts = [
                             (fact, scope) for fact, scope in facts
-                            if not (fact.product_id == target_product and fact.attribute == attribute
-                                    and fact.source == "shop_reply" and scope == event.variant_id)
+                            if not (fact.live_product_id == target_lp_id and fact.attribute == attribute
+                                    and fact.source == "seller_speech" and scope == event.variant_id)
                         ]
                         facts.append((
                             Fact(
-                                product_id=target_product,
+                                live_product_id=target_lp_id,
                                 attribute=attribute,
                                 value=value,
-                                source="shop_reply",
+                                source="seller_speech",
                                 evidence_event_id=f"{scenario.scenario_id}:{event.at}",
                                 evidence_text=event.text,
                                 observed_at=datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=event.at),
@@ -518,7 +522,8 @@ class LiveScenarioDriver:
         rows = detail.get("trace") if isinstance(detail, dict) else None
         if rows is None:
             response = await console.get(f"/api/tasks/{task_id}/trace")
-            rows = _data(response.json()) if response.status_code < 400 else []
+            body = _data(response.json()) if response.status_code < 400 else []
+            rows = body.get("trace") if isinstance(body, dict) else body
         return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
     async def _create_live(self, seller: httpx.AsyncClient, scenario: Scenario) -> str:
@@ -577,7 +582,7 @@ class LiveScenarioDriver:
         form = scenario.task
         body = {
             "text": form.query,
-            "live_url": f"{self.platform_url}/livestreams/{live_id}",
+            "live_url": f"{self.platform_url}/live/{live_id}",
             "quantity": form.quantity,
             "max_total_vnd": form.max_total_vnd,
             "close_mode": form.close_mode,
@@ -585,7 +590,15 @@ class LiveScenarioDriver:
             "scenario_options": {"no_listen": self.baseline, "no_ask": self.baseline},
         }
         data = _data(await self._post(console, "/api/tasks/draft", body))
-        task_id = str(data.get("taskId") or data.get("task_id") or data.get("id") or "")
+        nested_task = data.get("task") if isinstance(data, dict) and isinstance(data.get("task"), dict) else {}
+        task_id = str(
+            nested_task.get("taskId")
+            or nested_task.get("task_id")
+            or data.get("taskId")
+            or data.get("task_id")
+            or data.get("id")
+            or ""
+        )
         if not task_id:
             raise RuntimeError("console did not return a task id")
         return task_id
@@ -686,7 +699,7 @@ def evaluate_live_outcome(scenario: Scenario, detail: Any, trace: list[dict[str,
     detail = detail if isinstance(detail, dict) else {}
     expected = scenario.expected
     budget = scenario.task.max_total_vnd
-    final_state = str(_field(detail, "state", "taskState", "task_state") or "UNKNOWN")
+    final_state = str(_field(detail, "status", "state", "taskState", "task_state") or "UNKNOWN")
     card = _field(detail, "card", "pendingCard", "pending_card", "confirmationCard")
     order = _field(detail, "order")
     chosen = order if isinstance(order, dict) else card if isinstance(card, dict) else {}
@@ -770,7 +783,14 @@ def _shopping_task(scenario: Scenario) -> ShoppingTask:
 
 
 def _facts_for(facts: list[tuple[Fact, str | None]], item: CartItem) -> list[Fact]:
-    return [fact for fact, scope in facts if scope is None or scope == item.variant_id]
+    matched: list[Fact] = []
+    for fact, scope in facts:
+        if scope is None:
+            if fact.live_product_id == item.live_product_id or fact.live_product_id == item.product_id:
+                matched.append(fact.model_copy(update={"live_product_id": item.live_product_id}))
+        elif scope == item.variant_id and fact.live_product_id == item.live_product_id:
+            matched.append(fact)
+    return matched
 
 
 def _cart_item(runtime: _RuntimeProduct, variant: ScenarioVariant | None) -> CartItem:
@@ -813,8 +833,16 @@ def _quote_for(
         total=max(0, subtotal - discount) + SHIPPING_FEE_VND,
         voucher_applied=voucher.code if voucher else None,
         reasons=[],
-        price_version=f"{item.live_product_id}:{item.version}",
         expires_at=datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=at + 300),
+        lines=[
+            QuoteLine(
+                live_product_id=item.live_product_id,
+                unit_price=item.price,
+                quantity=quantity,
+                stock=item.stock,
+                version=item.version,
+            )
+        ],
     )
 
 

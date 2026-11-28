@@ -47,6 +47,7 @@ async def test_trace_is_stored_in_order(db):
     assert rows[0]["evidence"] == ["e1"] and rows[0]["data"] == {"a": 1}
 
 
+@pytest.mark.postgres
 async def test_trace_after_an_id_returns_only_newer_rows(db):
     log = TraceLogger(db)
     await log.log("t1", "a", "ONE", [], {}, None)

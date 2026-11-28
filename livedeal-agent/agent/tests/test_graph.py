@@ -153,8 +153,9 @@ async def test_confirm_with_changed_total_makes_new_card():
     fp = FakePlatform(now=clock)
     fp.vouchers.clear()
     fp.items[AF500_ID] = fp.items[AF500_ID].model_copy(
-        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000, "is_pinned": True}
+        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000}
     )
+    fp.pin(AF500_ID)
     sup = Supervisor(checkpointer=MemorySaver(serde=make_serde()), now=clock)
     task = make_task("t_changed", max_total=1_500_000)
 
@@ -186,8 +187,9 @@ async def test_confirm_rechecks_constraints_and_expiry():
     fp = FakePlatform(now=clock)
     fp.vouchers.clear()
     fp.items[AF500_ID] = fp.items[AF500_ID].model_copy(
-        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000, "is_pinned": True}
+        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000}
     )
+    fp.pin(AF500_ID)
     task = make_task("t_exp_card", max_total=1_500_000)
     deps = GraphDeps(client=fp, now=clock)
     graph = build_graph(deps, checkpointer=MemorySaver(serde=make_serde()))
@@ -252,8 +254,9 @@ async def test_stop_while_ordering_only_reconciles():
     fp = FakePlatform(now=clock)
     fp.vouchers.clear()
     fp.items[AF500_ID] = fp.items[AF500_ID].model_copy(
-        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000, "is_pinned": True}
+        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000}
     )
+    fp.pin(AF500_ID)
     # First place_order times out before server commits
     fp.order_side_effects = [PlatformError("NETWORK_ERROR", 0)]
 
@@ -292,8 +295,9 @@ async def test_restart_in_ordering_resends_saved_request():
     fp = FakePlatform(now=clock)
     fp.vouchers.clear()
     fp.items[AF500_ID] = fp.items[AF500_ID].model_copy(
-        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000, "is_pinned": True}
+        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000}
     )
+    fp.pin(AF500_ID)
     fp.order_side_effects = [PlatformError("NETWORK_ERROR", 0)]
 
     saver = MemorySaver(serde=make_serde())
@@ -362,8 +366,9 @@ async def test_price_changed_then_confirm_uses_next_attempt():
     fp = FakePlatform(now=clock)
     fp.vouchers.clear()
     fp.items[AF500_ID] = fp.items[AF500_ID].model_copy(
-        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000, "is_pinned": True}
+        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000}
     )
+    fp.pin(AF500_ID)
     # Simulate price jumping right between confirm's re-quote and place_order -> definitive PRICE_CHANGED
     fp.order_side_effects = [PlatformError("PRICE_CHANGED", 409, {"quote": {"total": 1_720_000}})]
 
@@ -425,8 +430,9 @@ async def test_state_roundtrip_postgres():
     fp = FakePlatform(now=clock)
     fp.vouchers.clear()
     fp.items[AF500_ID] = fp.items[AF500_ID].model_copy(
-        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000, "is_pinned": True}
+        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000}
     )
+    fp.pin(AF500_ID)
     task = make_task(f"t_pg_{int(datetime.now(UTC).timestamp())}")
 
     async with open_postgres_checkpointer(url) as saver:

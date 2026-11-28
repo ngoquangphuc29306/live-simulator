@@ -14,6 +14,8 @@ from livedeal.db import Database, TraceLogger
 from livedeal.models import GrantInfo, ResolvedLink, SpecConstraint, Wire
 from livedeal.platform_client import PlatformError
 
+pytestmark = pytest.mark.postgres
+
 LIVE = "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b"
 SHOP = "9b1c7d2e-4f3a-4b5c-8d6e-7f8a9b0c1d2e"
 ALL_SCOPES = ["live.read", "live.comment", "cart.write", "order"]
