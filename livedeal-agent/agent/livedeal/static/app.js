@@ -24,6 +24,8 @@ async function api(path, body) {
   return data
 }
 
+const listItem = (text) => Object.assign(document.createElement('li'), { textContent: text })
+
 function show(error) {
   $('error').textContent = error ? error.message : ''
   $('error').hidden = !error
@@ -50,8 +52,8 @@ function render() {
   $('task').hidden = false
   $('status').textContent = `· ${STATUS[status] || status}`
   $('summary').textContent = `“${task.text}” — tối đa ${money(task.hard.maxTotalVnd)}, số lượng ${task.quantity}` +
-    (task.hard.specs.length ? ` · ${task.hard.specs.map((s) => `${s.key} ${s.op} ${s.value}`).join(', ')}` : '')
-  $('clarifications').replaceChildren(...task.clarifications.map((text) => Object.assign(document.createElement('li'), { textContent: text })))
+    (view.spec_labels?.length ? ` · ${view.spec_labels.join(', ')}` : '')
+  $('clarifications').replaceChildren(...task.clarifications.map(listItem))
   $('open-live').href = /^https?:\/\//.test(task.liveUrl) ? task.liveUrl : '#'
   $('start').hidden = status !== 'DRAFT'
   $('start').disabled = task.clarifications.length > 0
@@ -60,9 +62,12 @@ function render() {
   const conditions = Object.entries(view.evaluation || {}).map(([key, verdict]) => `${key} ${VERDICT[verdict] || verdict}`)
   $('conditions').textContent = [view.candidate && `Ứng viên: ${view.candidate}`, conditions.join(' · ')].filter(Boolean).join(' — ')
 
+  $('notes').replaceChildren(...(view.notes || []).map(listItem))
   $('card').hidden = !view.card
   if (view.card) {
-    $('card-text').textContent = `${view.card.name || 'Đề xuất đặt đơn'}: tổng ${money(view.card.total)}, thanh toán khi nhận hàng.`
+    const voucher = view.card.voucher_applied ? `, đã áp mã ${view.card.voucher_applied}` : ''
+    $('card-text').textContent = `${view.card.name || 'Đề xuất đặt đơn'}: tổng ${money(view.card.total)}${voucher}, thanh toán khi nhận hàng.`
+    $('card-evidence').replaceChildren(...(view.card.evidence || []).map(listItem))
     $('confirm').textContent = `Xác nhận ${money(view.card.total)}`
   }
   $('question').hidden = !view.question_for_user
@@ -119,8 +124,9 @@ function listen() {
   source.onopen = () => $('timeline').replaceChildren()
   source.onmessage = (message) => {
     const entry = JSON.parse(message.data)
-    const item = document.createElement('li')
-    item.textContent = entry.evidence.join(' · ') || entry.reason_code
+    const time = new Date(entry.at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    const item = listItem(entry.text)
+    item.prepend(Object.assign(document.createElement('time'), { textContent: `${time} `, dateTime: entry.at }))
     $('timeline').append(item)
     item.scrollIntoView({ block: 'nearest' })
   }

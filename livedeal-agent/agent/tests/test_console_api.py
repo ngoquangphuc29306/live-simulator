@@ -1,4 +1,6 @@
 """Console API against a fake platform and runtime. Needs the Agent's PostgreSQL, like test_db."""
+import asyncio
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlparse
@@ -9,9 +11,11 @@ from cryptography.fernet import Fernet
 from sqlalchemy import text
 
 from livedeal.config import Settings
-from livedeal.console_api import RequestDraft, create_app
+from livedeal.console_api import RequestDraft, create_app, describe
+from livedeal.console_runtime import LiveConsoleRuntime
 from livedeal.db import Database, TraceLogger
-from livedeal.models import GrantInfo, ResolvedLink, SpecConstraint, Wire
+from livedeal.models import (GrantInfo, HardConstraints, Permissions, ProductQuery, ResolvedLink, ShoppingTask,
+                             SpecConstraint, Wire)
 from livedeal.platform_client import PlatformError
 
 pytestmark = pytest.mark.postgres
@@ -375,3 +379,148 @@ async def test_pages_are_served(env):
         page = await client.get("/")
         assert page.status_code == 200 and "LiveDeal" in page.text
         assert (await client.get("/static/app.js")).status_code == 200
+
+
+# ---- what the buyer reads (spec 8.9) -------------------------------------
+
+
+async def test_conditions_and_reasons_are_shown_in_plain_words(env):
+    app, _, runtime, _ = env
+    async with browser(app) as client:
+        await connect(client)
+        task_id = (await client.post("/api/tasks/draft", json=draft())).json()["task"]["taskId"]
+        await client.post(f"/api/tasks/{task_id}/start", json={})
+        runtime.states[task_id] = {
+            "status": "WATCHING",
+            "evaluation": {"Loại sản phẩm": "PASS", "dung tích bao nhiêu lít": "UNKNOWN"},
+            "reasons": ["OUT_OF_QUESTIONS", "lp-1:SPEC_FAIL:capacity_liter", "ORDER_REJECTED:PRICE_CHANGED"],
+        }
+        shown = (await client.get(f"/api/tasks/{task_id}")).json()
+    assert shown["evaluation"] == {"Loại sản phẩm": "PASS", "Dung tích ≥ 5 L": "UNKNOWN"}
+    assert shown["spec_labels"] == ["Dung tích ≥ 5 L"]
+    # Internal ids and codes with no sentence are not shown.
+    assert shown["notes"] == ["Đã hỏi hết lượt, vẫn đang nghe người bán", "Nền tảng từ chối đơn: giá hoặc sản phẩm vừa đổi"]
+
+
+async def test_card_shows_the_sentence_it_relies_on(env):
+    app, _, runtime, _ = env
+    async with browser(app) as client:
+        await connect(client)
+        task_id = (await client.post("/api/tasks/draft", json=draft())).json()["task"]["taskId"]
+        await client.post(f"/api/tasks/{task_id}/start", json={})
+        runtime.states[task_id] = {"status": "AWAITING_CONFIRMATION", "card": {
+            "card_id": "c1", "total": 1_410_000, "voucher_applied": "LIVE200K",
+            "evidence": ["catalog:color=đen", "seller_speech:capacity_liter=5.5 (dung tích 5,5 lít)"]}}
+        card = (await client.get(f"/api/tasks/{task_id}")).json()["card"]
+    assert card["evidence"] == ["Thông tin sản phẩm: Màu đen", "Người bán nói: “dung tích 5,5 lít”"]
+    assert card["voucher_applied"] == "LIVE200K"
+
+
+@pytest.mark.parametrize("node, code, evidence, data, text", [
+    ("perceive", "SNAPSHOT_APPLIED", [], {}, "Đã vào live, đang theo dõi"),
+    ("gateway", "ASK_SELLER_SENT", [], {"text": "Shop ơi, mấy lít ạ?"}, "Đã hỏi shop: “Shop ơi, mấy lít ạ?”"),
+    ("perceive", "SPEECH_FACTS_EXTRACTED", ["s_1:Dạ 5,5 lít nha"], {}, "Người bán: “Dạ 5,5 lít nha”"),
+    ("act", "PROPOSE_CARD", [], {"total": 1_410_000, "voucher": "LIVE200K"},
+     "Đạt điều kiện: tổng 1.410.000đ, đã áp mã LIVE200K. Chờ bạn xác nhận"),
+    ("gateway", "ADD_TO_CART_TRANSIENT_ERROR", [], {"code": "DOWNSTREAM_UNAVAILABLE"},
+     "Chưa thêm được vào giỏ, vẫn đặt đơn được"),
+    ("send_order", "ORDER_SUCCESS", [], {}, "Đã đặt đơn thành công"),
+    ("perceive", "LIVE_VOUCHER_STARTED", ["evt_1"], {}, "Shop vừa tung mã giảm giá"),
+])
+def test_timeline_rows_read_as_sentences(node, code, evidence, data, text):
+    assert describe(node, code, evidence, data) == text
+
+
+@pytest.mark.parametrize("node, code", [("evaluate", "EVALUATED"), ("decide", "MISSING_HARD_SPEC"),
+                                        ("act", "ASK_SELLER_SUCCESS"), ("gateway", "PLACE_ORDER_SUCCESS"),
+                                        ("perceive", "DUPLICATE_EVENT")])
+def test_internal_steps_stay_off_the_timeline(node, code):
+    assert describe(node, code, [], {}) is None
+
+
+async def test_timeline_sends_sentences_with_the_time(env):
+    app, _, runtime, db = env
+    async with browser(app) as client:
+        await connect(client)
+        task_id = (await client.post("/api/tasks/draft", json=draft())).json()["task"]["taskId"]
+        await TraceLogger(db).log(task_id, "evaluate", "EVALUATED", [], {}, 1)
+        await TraceLogger(db).log(task_id, "perceive", "SNAPSHOT_APPLIED", [], {}, 1)
+        runtime.states[task_id] = {"status": "ENDED"}
+        body = (await client.get(f"/api/tasks/{task_id}/timeline")).text
+    rows = [json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: {\"")]
+    assert [(row["text"], row["reason_code"]) for row in rows] == [("Đã vào live, đang theo dõi", "SNAPSHOT_APPLIED")]
+    assert datetime.fromisoformat(rows[0]["at"]).tzinfo is not None
+
+
+async def test_a_task_that_has_not_checkpointed_yet_is_running_not_ended(db):
+    """Right after Start the real runtime has no checkpoint: it is still reading the live."""
+
+    class SlowPlatform:
+        async def get_snapshot(self, live_id):
+            await asyncio.Event().wait()
+
+    runtime = LiveConsoleRuntime(Settings(_env_file=None, token_enc_key=Fernet.generate_key().decode()), db)
+    supervisor = runtime._ensure_supervisor()
+    task = ShoppingTask(task_id="task-slow", live_id=LIVE, shop_id=SHOP, quantity=1, close_mode="confirm_first",
+                        product=ProductQuery(query="nồi chiên", category="noi_chien_khong_dau"),
+                        hard=HardConstraints(max_total_vnd=1_500_000), permissions=Permissions())
+    await supervisor.start(task, account_id="account-a", client=SlowPlatform())
+    try:
+        assert (await runtime.get_state(task.task_id))["status"] == "WATCHING"
+        assert await runtime.get_state("never-started") is None
+    finally:
+        for job in list(supervisor._tasks.values()):
+            job.cancel()
+
+
+async def test_a_lost_task_says_why_it_ended(env):
+    app, _, runtime, _ = env
+    async with browser(app) as client:
+        await connect(client)
+        task_id = (await client.post("/api/tasks/draft", json=draft())).json()["task"]["taskId"]
+        assert (await client.get(f"/api/tasks/{task_id}")).json()["notes"] == []
+        await client.post(f"/api/tasks/{task_id}/start", json={})
+        runtime.states.clear()
+        shown = (await client.get(f"/api/tasks/{task_id}")).json()
+        again = (await client.get(f"/api/tasks/{task_id}")).json()
+    assert shown["status"] == again["status"] == "ENDED"
+    assert shown["notes"] == again["notes"] == ["Không còn dữ liệu của task này: Agent không đọc được live hoặc đã khởi động lại. Cần thì tạo task mới"]
+
+
+@pytest.mark.parametrize("node, code, data, text", [
+    ("perceive", "CONFIRM_TOTAL_CHANGED", {}, "Chưa đặt đơn: Tổng tiền đã đổi, chờ đề xuất mới"),
+    ("perceive", "QUOTE_ERROR:DOWNSTREAM_UNAVAILABLE", {}, "Chưa đặt đơn: Không lấy được giá mới từ nền tảng"),
+    ("perceive", "TASK_OR_LIVE_STOPPED", {}, "Chưa đặt đơn: Task hoặc live đã dừng"),
+    ("send_order", "ORDER_REJECTED", {"code": "NO_DEFAULT_ADDRESS"},
+     "Nền tảng từ chối đơn: tài khoản chưa có địa chỉ mặc định, hãy thêm trên nền tảng"),
+    ("send_order", "ORDER_REJECTED", {"code": "LIMIT_EXCEEDED"}, "Nền tảng từ chối đơn: vượt giới hạn của kết nối"),
+    ("reconcile_order", "GRANT_EXPIRED", {},
+     "Chưa rõ đơn đã đặt được chưa, hãy kiểm tra đơn trên nền tảng"),
+    ("reconcile_order", "RECONCILE_ERROR", {}, "Chưa kiểm tra được đơn, sẽ thử lại"),
+    ("listener", "LISTENER_STOPPED_AUTH", {}, "Không còn quyền nghe live"),
+])
+def test_order_problems_say_what_happened(node, code, data, text):
+    assert describe(node, code, [], data) == text
+
+
+async def test_a_task_whose_worker_died_is_ended_not_running(db):
+    """A crashed worker leaves a non-terminal checkpoint; it must not look running or block the account."""
+
+    class Checkpoint:
+        def __init__(self, values):
+            self.values = values
+
+        async def get_state(self, task_id):
+            return self.values
+
+        _workers: dict = {}
+
+    runtime = LiveConsoleRuntime(Settings(_env_file=None, token_enc_key=Fernet.generate_key().decode()), db)
+    runtime._supervisor = Checkpoint({"status": "WATCHING", "reasons": []})
+    state = await runtime.get_state("task-dead")
+    assert state["status"] == "ENDED" and state["reasons"] == ["WORKER_LOST"]
+
+    runtime._supervisor = Checkpoint({"status": "ORDERING", "pending_order": {"operation_id": "op"}})
+    assert (await runtime.get_state("task-ordering"))["status"] == "ORDERING"
+    runtime._supervisor = Checkpoint({"status": "ORDERED"})
+    assert (await runtime.get_state("task-done"))["status"] == "ORDERED"
