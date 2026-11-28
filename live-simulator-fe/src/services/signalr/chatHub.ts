@@ -743,6 +743,13 @@ class ChatHubService {
     })
   }
 
+  onLiveVoucher(cb: (event: 'started' | 'ended', payload: unknown) => void) {
+    for (const [name, event] of [['LivestreamVoucherStarted', 'started'], ['LivestreamVoucherEnded', 'ended']] as const) {
+      this.connection?.off(name)
+      this.connection?.on(name, (payload: unknown) => cb(event, payload))
+    }
+  }
+
   onProductPinStatusChanged(
     cb: (payload: ProductPinStatusChangedEvent) => void
   ) {

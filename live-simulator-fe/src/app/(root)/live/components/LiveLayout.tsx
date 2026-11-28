@@ -30,6 +30,7 @@ function useLiveChat(livestreamId: string) {
           if (mounted && typeof total === "number") setViewers(total);
         });
         chatHubService.onReceiveLivestreamMessage((m) => mounted && setMessages((prev) => [...prev, m]));
+        chatHubService.onLiveVoucher((event, voucher) => console.log(`Live voucher ${event}`, voucher));
         await chatHubService.startViewingLivestream(livestreamId);
         await chatHubService.joinLivestream(livestreamId);
       } catch (e) {

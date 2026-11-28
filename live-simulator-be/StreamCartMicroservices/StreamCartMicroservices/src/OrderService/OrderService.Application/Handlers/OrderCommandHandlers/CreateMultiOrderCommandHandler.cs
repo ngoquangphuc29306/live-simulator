@@ -227,7 +227,7 @@ namespace OrderService.Application.Handlers.OrderCommandHandlers
                         _logger.LogInformation("Applying voucher {Code} for shop {ShopId}, order amount: {Amount}đ",
                             shopOrder.VoucherCode, shopOrder.ShopId, order.FinalAmount);
 
-                        var voucherResult = await ApplyVoucherAsync(order, shopOrder.VoucherCode, accessToken, shopOrder.ShopId);
+                        var voucherResult = await ApplyVoucherAsync(order, shopOrder.VoucherCode, request.AccountId, shopOrder.ShopId);
                         if (!voucherResult.Success)
                         {
                             _logger.LogWarning("Lỗi khi dùng voucher", voucherResult.Message);
@@ -615,7 +615,7 @@ namespace OrderService.Application.Handlers.OrderCommandHandlers
             }
         }
 
-        private async Task<ApiResponse<VoucherApplicationDto>> ApplyVoucherAsync(Orders order, string code, string accessToken, Guid shopId)
+        private async Task<ApiResponse<VoucherApplicationDto>> ApplyVoucherAsync(Orders order, string code, Guid accountId, Guid shopId)
         {
             try
             {
@@ -631,7 +631,7 @@ namespace OrderService.Application.Handlers.OrderCommandHandlers
 
                 _logger.LogInformation("✅ Voucher validation passed. Discount: {Discount}đ", validation.DiscountAmount);
 
-                var applied = await _shopVoucherClientService.ApplyVoucherAsync(code, order.Id, order.FinalAmount, shopId, accessToken);
+                var applied = await _shopVoucherClientService.ApplyVoucherAsync(code, order.Id, order.FinalAmount, shopId, accountId);
                 if (applied != null && applied.IsApplied)
                 {
                     _logger.LogInformation("🎉 Voucher applied successfully! Code: {Code}, Discount: {Discount}đ, Final: {Final}đ",

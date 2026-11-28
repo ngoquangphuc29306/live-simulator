@@ -38,6 +38,12 @@ namespace ShopService.Infrastructure.Services
             return ClaimResult.Ok;
         }
 
+        public Task<ShopVoucher?> FindAsync(Guid voucherId) =>
+            _db.ShopVouchers.AsNoTracking().FirstOrDefaultAsync(v => v.Id == voucherId && !v.IsDeleted);
+
+        public Task<bool> OwnsAsync(Guid voucherId, Guid shopId) =>
+            _db.ShopVouchers.AnyAsync(v => v.Id == voucherId && v.ShopId == shopId && !v.IsDeleted);
+
         /// <summary>The caller must already have checked that the live belongs to this shop.</summary>
         public async Task<LaunchResult> LaunchAsync(Guid voucherId, Guid shopId, Guid livestreamId)
         {

@@ -1,6 +1,8 @@
-﻿using Microsoft.Extensions.Logging;
+﻿using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using OrderService.Application.DTOs;
 using OrderService.Application.Interfaces;
+using OrderService.Infrastructure.Services;
 using Shared.Common.Models;
 using System;
 using System.Collections.Generic;
@@ -17,8 +19,11 @@ namespace OrderService.Infrastructure.Clients
         private readonly HttpClient _httpClient;
         private readonly ILogger<ShopVoucherServiceClient> _logger;
 
-        public ShopVoucherServiceClient(HttpClient client, ILogger<ShopVoucherServiceClient> logger)
+        private readonly IConfiguration _configuration;
+
+        public ShopVoucherServiceClient(HttpClient client, ILogger<ShopVoucherServiceClient> logger, IConfiguration configuration)
         {
+            _configuration = configuration;
             var handler = new HttpClientHandler
             {
                 ServerCertificateCustomValidationCallback =
@@ -32,7 +37,7 @@ namespace OrderService.Infrastructure.Clients
         }
 
         // ✅ FIX: Update method signature to match interface
-        public async Task<VoucherApplicationDto> ApplyVoucherAsync(string code, Guid orderId, decimal orderAmount, Guid shopId, string accessToken)
+        public async Task<VoucherApplicationDto> ApplyVoucherAsync(string code, Guid orderId, decimal orderAmount, Guid shopId, Guid accountId)
         {
             try
             {
@@ -52,7 +57,7 @@ namespace OrderService.Infrastructure.Clients
                 // ✅ ADD: Enhanced logging
                 _logger.LogInformation("🎫 Sending voucher apply request - URL: {Url}, Body: {Body}", url, json);
 
-                _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ServiceToken.Internal(_configuration, accountId));
 
                 var response = await _httpClient.PostAsync(url, content);
 

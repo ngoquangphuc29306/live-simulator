@@ -1,12 +1,8 @@
-using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Security.Claims;
-using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
-using Microsoft.IdentityModel.Tokens;
 using OrderService.Application.Interfaces;
 using OrderService.Application.Services;
 
@@ -35,21 +31,8 @@ namespace OrderService.Infrastructure.Services
         {
             var request = new HttpRequestMessage(method, url);
             if (body != null) request.Content = JsonContent.Create(body, options: Json);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", InternalToken(accountId));
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ServiceToken.Internal(_configuration, accountId));
             return _http.SendAsync(request);
-        }
-
-        // Short-lived service token; the agent=true claim is what /internal endpoints require.
-        private string InternalToken(Guid accountId)
-        {
-            var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_configuration["JwtSettings:SecretKey"]!));
-            var token = new JwtSecurityToken(
-                _configuration["JwtSettings:Issuer"],
-                _configuration["JwtSettings:Audience"],
-                new[] { new Claim("id", accountId.ToString()), new Claim(ClaimTypes.Role, "Customer"), new Claim("agent", "true") },
-                expires: DateTime.UtcNow.AddMinutes(5),
-                signingCredentials: new SigningCredentials(key, SecurityAlgorithms.HmacSha256));
-            return new JwtSecurityTokenHandler().WriteToken(token);
         }
 
         private static async Task<T> ReadAsync<T>(HttpResponseMessage response)

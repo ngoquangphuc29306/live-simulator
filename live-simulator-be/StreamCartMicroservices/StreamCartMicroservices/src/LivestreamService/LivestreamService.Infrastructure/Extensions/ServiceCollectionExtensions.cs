@@ -125,6 +125,7 @@ namespace LivestreamService.Infrastructure.Extensions
             services.AddMassTransit(x =>
             {
                 x.AddConsumer<LivestreamOrderStatsUpdatedConsumer>();
+                x.AddConsumer<LivestreamVoucherChangedConsumer>();
 
                 x.UsingRabbitMq((context, cfg) =>
                 {
@@ -132,6 +133,11 @@ namespace LivestreamService.Infrastructure.Extensions
                     {
                         h.Username(configuration["RabbitMQ:Username"] ?? "guest");
                         h.Password(configuration["RabbitMQ:Password"] ?? "guest");
+                    });
+
+                    cfg.ReceiveEndpoint("livestream-voucher-changed", e =>
+                    {
+                        e.ConfigureConsumer<LivestreamVoucherChangedConsumer>(context);
                     });
 
                     cfg.ReceiveEndpoint("livestream-order-stats-updated", e =>

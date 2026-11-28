@@ -88,12 +88,14 @@ namespace ShopService.Infrastructure.Services
                 """).ToListAsync();
             foreach (var (voucherId, accountId) in released.OrderBy(r => r.VoucherId).Select(r => (r.VoucherId, r.AccountId)))
             {
-                // Back in the wallet, unless another of the account's orders still holds a use.
+                await _db.ShopVouchers.Where(v => v.Id == voucherId && v.UsedQuantity > 0)
+                    .ExecuteUpdateAsync(set => set.SetProperty(v => v.UsedQuantity, v => v.UsedQuantity - 1));
+
+                // Back in the wallet, unless another of the account's orders still holds a use. After the decrement:
+                // it waits for a concurrent use of this voucher to commit, so that use is visible here.
                 if (accountId != null && !await _db.VoucherUsages.AnyAsync(u => u.VoucherId == voucherId && u.AccountId == accountId))
                     await _db.CustomerVouchers.Where(c => c.VoucherId == voucherId && c.AccountId == accountId)
                         .ExecuteUpdateAsync(set => set.SetProperty(c => c.UsedAt, (DateTime?)null));
-                await _db.ShopVouchers.Where(v => v.Id == voucherId && v.UsedQuantity > 0)
-                    .ExecuteUpdateAsync(set => set.SetProperty(v => v.UsedQuantity, v => v.UsedQuantity - 1));
             }
             await transaction.CommitAsync();
         }

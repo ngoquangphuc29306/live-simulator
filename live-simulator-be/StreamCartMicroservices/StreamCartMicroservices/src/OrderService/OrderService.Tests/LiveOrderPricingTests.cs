@@ -39,6 +39,14 @@ public class LiveOrderPricingTests
     }
 
     [Fact]
+    public async Task Quote_OtherAccountsCodeRevealsNothingAboutIt()
+    {
+        // Spent and below the minimum order too: the answer must still only say it is not theirs.
+        _sales.Voucher = FakeSales.Fixed200k() with { TargetAccountId = Guid.NewGuid(), Remaining = 0, MinOrderAmount = 99_000_000m };
+        Assert.Equal(["VOUCHER_INVALID:NOT_TARGETED"], (await Quote("LIVE200K")).Reasons);
+    }
+
+    [Fact]
     public async Task Quote_VoucherOfThisLiveAndAccount()
     {
         var me = Guid.NewGuid();

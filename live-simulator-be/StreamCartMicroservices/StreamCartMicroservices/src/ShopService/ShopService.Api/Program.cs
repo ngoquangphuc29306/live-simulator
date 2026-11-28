@@ -45,6 +45,7 @@ builder.Services.AddHttpContextAccessor();
 builder.Services.AddAuthorization();
 builder.Services.AddScoped<ShopService.Infrastructure.Services.VoucherUsageService>();
 builder.Services.AddScoped<ShopService.Infrastructure.Services.VoucherWalletService>();
+builder.Services.AddScoped<ShopService.Api.VoucherAnnouncer>();
 
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();

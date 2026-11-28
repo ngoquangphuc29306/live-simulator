@@ -18,9 +18,12 @@ namespace ShopService.Api.Controllers
         private readonly VoucherWalletService _wallet;
         private readonly ILivestreamServiceClient _livestreams;
         private readonly ICurrentUserService _currentUser;
+        private readonly VoucherAnnouncer _announcer;
 
-        public VoucherWalletController(VoucherWalletService wallet, ILivestreamServiceClient livestreams, ICurrentUserService currentUser)
+        public VoucherWalletController(VoucherWalletService wallet, ILivestreamServiceClient livestreams, ICurrentUserService currentUser,
+            VoucherAnnouncer announcer)
         {
+            _announcer = announcer;
             _wallet = wallet;
             _livestreams = livestreams;
             _currentUser = currentUser;
@@ -52,10 +55,12 @@ namespace ShopService.Api.Controllers
         public async Task<IActionResult> Launch(Guid id, [FromBody] LaunchVoucherRequest request)
         {
             if (!Guid.TryParse(_currentUser.GetShopId(), out var shopId) ||
-                await _livestreams.GetShopIdAsync(request.LivestreamId) != shopId)
-                return StatusCode(403, ApiResponse<object>.ErrorResult("Livestream không thuộc shop của bạn"));
+                await _livestreams.GetRunningShopIdAsync(request.LivestreamId) != shopId)
+                return StatusCode(403, ApiResponse<object>.ErrorResult("Livestream không thuộc shop của bạn hoặc không đang phát"));
 
-            return await _wallet.LaunchAsync(id, shopId, request.LivestreamId) switch
+            var result = await _wallet.LaunchAsync(id, shopId, request.LivestreamId);
+            if (result == LaunchResult.Ok) await _announcer.AnnounceAsync(id, started: true);
+            return result switch
             {
                 LaunchResult.Ok => Ok(ApiResponse<object>.SuccessResult(new { voucherId = id }, "Đã tung mã")),
                 LaunchResult.Expired => BadRequest(ApiResponse<object>.ErrorResult("Voucher đã hết hạn")),

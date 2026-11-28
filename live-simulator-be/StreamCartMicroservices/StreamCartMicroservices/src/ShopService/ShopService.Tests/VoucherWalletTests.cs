@@ -129,6 +129,33 @@ public class VoucherWalletTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Only_the_owning_shop_owns_the_voucher()
+    {
+        var voucher = await Seed("MINE");
+        Assert.True(await Wallet(s => s.OwnsAsync(voucher, _shop)));
+        Assert.False(await Wallet(s => s.OwnsAsync(voucher, Guid.NewGuid())));
+        Assert.False(await Wallet(s => s.OwnsAsync(Guid.NewGuid(), _shop)));
+    }
+
+    [Fact]
+    public async Task Releasing_one_order_while_another_takes_the_voucher_keeps_it_used()
+    {
+        var voucher = await Seed("SHOP5");
+        await Wallet(s => s.ClaimAsync(voucher, _me));
+
+        for (var round = 0; round < 20; round++)
+        {
+            await using (var db = Db()) Assert.True(await new VoucherUsageService(db).UseAsync(voucher, $"a{round}", _me));
+            await Task.WhenAll(
+                Task.Run(async () => { await using var db = Db(); await new VoucherUsageService(db).UseAsync(voucher, $"b{round}", _me); }),
+                Task.Run(async () => { await using var db = Db(); await new VoucherUsageService(db).ReleaseAsync($"a{round}"); }));
+            Assert.Empty(await WalletCodes(_me));
+            await using (var db = Db()) await new VoucherUsageService(db).ReleaseAsync($"b{round}");
+        }
+        Assert.Equal(["SHOP5"], await WalletCodes(_me));
+    }
+
+    [Fact]
     public async Task Claiming_twice_keeps_one_wallet_entry()
     {
         var voucher = await Seed("SHOP5");
