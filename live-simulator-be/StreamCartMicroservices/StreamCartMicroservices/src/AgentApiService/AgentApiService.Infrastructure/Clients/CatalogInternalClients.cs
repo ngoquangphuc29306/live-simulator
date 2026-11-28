@@ -109,7 +109,7 @@ public sealed class AccountInternalClient(HttpClient http, InternalJwt jwt) : Pl
     public async Task<string> DisplayName(Guid account, CancellationToken ct)
     {
         var data = await Get(account, $"/api/accounts/{account}", ct);
-        var name = data.Either("displayName", "fullname").Text();
+        var name = data.Field("displayName").Text() ?? data.Field("fullname").Text();
         return string.IsNullOrWhiteSpace(name) ? data.Field("username").As<string>() : name;
     }
 

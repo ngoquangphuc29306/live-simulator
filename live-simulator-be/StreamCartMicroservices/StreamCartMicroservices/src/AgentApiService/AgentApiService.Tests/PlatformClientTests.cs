@@ -91,6 +91,35 @@ public class PlatformClientTests
         Assert.Equal(502, error.Status);
     }
 
+    [Fact]
+    public async Task Products_EmptyVariantIdMeansNoVariant()
+    {
+        // LivestreamService writes "" (not null) for a product without a variant.
+        using var http = Client(_ => Task.FromResult(Reply(HttpStatusCode.OK, Envelope.Ok(new[]
+        {
+            new
+            {
+                id = TestPlatform.ProductId, livestreamId = TestPlatform.LiveId, productId = TestPlatform.OrderId,
+                variantId = "", isPin = true, originalPrice = 1_590_000.00m, price = 1_590_000.00m, stock = 5,
+                version = 1, productName = "AF-500"
+            }
+        }))));
+        var livestream = new LivestreamInternalClient(http, Jwt());
+        var product = Assert.Single(await livestream.GetProducts(TestPlatform.AccountId, TestPlatform.LiveId, default));
+        Assert.Null(product.VariantId);
+    }
+
+    [Theory]
+    [InlineData(null, "Demo buyer")]
+    [InlineData("Chi Lan", "Chi Lan")]
+    public async Task DisplayName_FallsBackToFullNameWhenNull(string? displayName, string expected)
+    {
+        using var http = Client(_ => Task.FromResult(Reply(HttpStatusCode.OK,
+            new { success = true, data = new { displayName, fullname = "Demo buyer", username = "demo01" } })));
+        var accounts = new AccountInternalClient(http, Jwt());
+        Assert.Equal(expected, await accounts.DisplayName(TestPlatform.AccountId, default));
+    }
+
     private static InternalJwt Jwt() => new(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
     {
         ["JwtSettings:SecretKey"] = "fake-internal-key-for-unit-tests",

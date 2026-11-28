@@ -7,6 +7,8 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.22" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="9.0.5" PrivateAssets="all" />
+    <!-- The Design package above is not published; without this the app compiles against System.Text.Json 9 and crashes. -->
+    <PackageReference Include="System.Text.Json" Version="9.0.5" />
     <ProjectReference Include="../AgentApiService.Infrastructure/AgentApiService.Infrastructure.csproj" />
   </ItemGroup>
 </Project>
