@@ -15,6 +15,7 @@ namespace ShopService.Infrastructure.Data
         public DbSet<WalletTransaction> WalletTransactions { get; set; }
         public DbSet<ShopVoucher> ShopVouchers { get; set; }
         public DbSet<VoucherUsage> VoucherUsages { get; set; }
+        public DbSet<CustomerVoucher> CustomerVouchers { get; set; }
         public DbSet<ShopDashboard> ShopDashboards { get; set; }
         public ShopContext(DbContextOptions<ShopContext> options) : base(options)
         {
@@ -35,6 +36,13 @@ namespace ShopService.Infrastructure.Data
                 entity.ToTable("voucher_usages");
                 entity.HasKey(e => new { e.OperationId, e.VoucherId });
                 entity.Property(e => e.OperationId).HasMaxLength(200);
+            });
+
+            modelBuilder.Entity<CustomerVoucher>(entity =>
+            {
+                entity.ToTable("customer_vouchers");
+                entity.HasKey(e => e.Id);
+                entity.HasIndex(e => new { e.AccountId, e.VoucherId }).IsUnique();
             });
 
             // Configure Shop entity for PostgreSQL
@@ -286,6 +294,14 @@ namespace ShopService.Infrastructure.Data
                 entity.Property(e => e.IsDeleted)
                     .HasColumnName("is_deleted")
                     .HasDefaultValue(false);
+
+                entity.Property(e => e.LivestreamId)
+                    .HasColumnName("livestream_id");
+
+                entity.Property(e => e.TargetAccountId)
+                    .HasColumnName("target_account_id");
+
+                entity.Ignore(e => e.IsPublic);
 
                 // Foreign key relationship
                 entity.HasOne(v => v.Shop)

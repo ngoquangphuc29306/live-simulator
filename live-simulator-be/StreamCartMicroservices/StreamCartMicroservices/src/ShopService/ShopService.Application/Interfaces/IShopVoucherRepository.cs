@@ -22,7 +22,8 @@ namespace ShopService.Application.Interfaces
             VoucherType? type = null,
             bool? isExpired = null,
             int pageNumber = 1,
-            int pageSize = 10);
+            int pageSize = 10,
+            bool includePrivate = true);
         Task<IEnumerable<ShopVoucher>> GetValidVouchersForOrderAsync(Guid? shopId, decimal orderAmount, VoucherType? voucherType = null);
         Task<int> GetUsageStatisticsAsync(Guid voucherId);
     }

@@ -35,5 +35,8 @@ namespace ShopService.Application.DTOs.Voucher
         [Required(ErrorMessage = "Số lượng không được để trống")]
         [Range(1, int.MaxValue, ErrorMessage = "Số lượng phải lớn hơn 0")]
         public int AvailableQuantity { get; set; }
+
+        /// <summary>Only this account may see and use the code.</summary>
+        public Guid? TargetAccountId { get; set; }
     }
 }

@@ -55,6 +55,8 @@ namespace ShopService.Application.Handlers.Voucher
                 var voucherDtos = pagedVouchers.Items.Select(v => new ShopVoucherDto
                 {
                     Id = v.Id,
+                    LivestreamId = v.LivestreamId,
+                    TargetAccountId = v.TargetAccountId,
                     ShopId = v.ShopId,
                     Code = v.Code,
                     Description = v.Description,

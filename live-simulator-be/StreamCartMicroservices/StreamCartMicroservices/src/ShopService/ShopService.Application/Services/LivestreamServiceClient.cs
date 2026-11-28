@@ -34,6 +34,15 @@ namespace ShopService.Infrastructure.Services
             };
         }
 
+        public async Task<Guid?> GetShopIdAsync(Guid livestreamId)
+        {
+            var response = await _httpClient.GetAsync($"api/livestreams/{livestreamId}");
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+            response.EnsureSuccessStatusCode();
+            using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            return body.RootElement.GetProperty("data").GetProperty("shopId").GetGuid();
+        }
+
         public async Task<LivestreamStatisticsDTO> GetLivestreamStatisticsAsync(Guid shopId, DateTime fromDate, DateTime toDate)
         {
             try

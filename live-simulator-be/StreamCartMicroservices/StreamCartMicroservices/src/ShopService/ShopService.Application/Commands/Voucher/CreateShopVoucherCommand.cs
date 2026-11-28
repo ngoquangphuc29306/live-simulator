@@ -21,6 +21,7 @@ namespace ShopService.Application.Commands.Voucher
         public DateTime StartDate { get; set; }
         public DateTime EndDate { get; set; }
         public int AvailableQuantity { get; set; }
+        public Guid? TargetAccountId { get; set; }
         public string CreatedBy { get; set; } = string.Empty;
     }
 }

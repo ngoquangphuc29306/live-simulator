@@ -115,7 +115,11 @@ namespace ShopService.Api.Controllers
         {
             try
             {
-                var query = new GetActiveVouchersByShopQuery { ShopId = shopId };
+                var query = new GetActiveVouchersByShopQuery
+                {
+                    ShopId = shopId,
+                    CallerAccountId = User.Identity?.IsAuthenticated == true ? _currentUserService.GetUserId() : null
+                };
                 var result = await _mediator.Send(query);
                 return Ok(ApiResponse<List<ShopVoucherDto>>.SuccessResult(result, "Lấy danh sách voucher thành công"));
             }
@@ -215,6 +219,7 @@ namespace ShopService.Api.Controllers
                     StartDate = request.StartDate,
                     EndDate = request.EndDate,
                     AvailableQuantity = request.AvailableQuantity,
+                    TargetAccountId = request.TargetAccountId,
                     CreatedBy = userId.ToString()
                 };
 
@@ -416,6 +421,7 @@ namespace ShopService.Api.Controllers
                 var query = new GetShopVouchersQuery
                 {
                     ShopId = shopId,
+                    IncludePrivate = Guid.TryParse(_currentUserService.GetShopId(), out var own) && own == shopId,
                     IsActive = isActive,
                     Type = type,
                     IsExpired = isExpired,

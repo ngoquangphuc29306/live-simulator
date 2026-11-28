@@ -21,7 +21,7 @@ namespace ShopService.Application.Handlers.Voucher
             // Tìm voucher theo mã
             var voucher = await _voucherRepository.GetByCodeAsync(request.Code);
 
-            if (voucher == null)
+            if (voucher == null || !voucher.IsPublic)
             {
                 return new VoucherValidationDto
                 {
@@ -73,6 +73,8 @@ namespace ShopService.Application.Handlers.Voucher
                 Voucher = new ShopVoucherDto
                 {
                     Id = voucher.Id,
+                    LivestreamId = voucher.LivestreamId,
+                    TargetAccountId = voucher.TargetAccountId,
                     ShopId = voucher.ShopId,
                     Code = voucher.Code,
                     Description = voucher.Description,

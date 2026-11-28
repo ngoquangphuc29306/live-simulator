@@ -11,5 +11,6 @@ namespace ShopService.Application.Queries.Voucher
     public class GetActiveVouchersByShopQuery : IRequest<List<ShopVoucherDto>>
     {
         public Guid ShopId { get; set; }
+        public Guid? CallerAccountId { get; set; }
     }
 }

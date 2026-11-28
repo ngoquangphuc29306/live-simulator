@@ -7,6 +7,8 @@ namespace ShopService.Application.Interfaces
     public interface ILivestreamServiceClient
     {
         Task<LivestreamStatisticsDTO> GetLivestreamStatisticsAsync(Guid shopId, DateTime fromDate, DateTime toDate);
+        /// <summary>The shop that runs the live, or null when there is no such live.</summary>
+        Task<Guid?> GetShopIdAsync(Guid livestreamId);
     }
 
     public class LivestreamStatisticsDTO

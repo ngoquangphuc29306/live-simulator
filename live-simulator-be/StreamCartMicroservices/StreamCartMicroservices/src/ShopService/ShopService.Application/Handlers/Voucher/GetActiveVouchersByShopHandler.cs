@@ -27,9 +27,11 @@ namespace ShopService.Application.Handlers.Voucher
             var vouchers = await _voucherRepository.GetActiveVouchersByShopAsync(request.ShopId);
             var shop = await _shopRepository.GetByIdAsync(request.ShopId.ToString());
 
-            return vouchers.Select(v => new ShopVoucherDto
+            return vouchers.Where(v => v.TargetAccountId == null || v.TargetAccountId == request.CallerAccountId).Select(v => new ShopVoucherDto
             {
                 Id = v.Id,
+                LivestreamId = v.LivestreamId,
+                TargetAccountId = v.TargetAccountId,
                 ShopId = v.ShopId,
                 Code = v.Code,
                 Description = v.Description,

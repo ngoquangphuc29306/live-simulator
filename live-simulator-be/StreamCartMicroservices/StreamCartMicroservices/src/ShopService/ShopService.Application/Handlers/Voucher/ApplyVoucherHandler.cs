@@ -21,7 +21,7 @@ namespace ShopService.Application.Handlers.Voucher
         {
             var voucher = await _voucherRepository.GetByCodeAsync(request.Code);
 
-            if (voucher == null)
+            if (voucher == null || !voucher.IsPublic)
             {
                 return new VoucherApplicationDto
                 {
