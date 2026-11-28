@@ -13,11 +13,14 @@ namespace ShopService.Application.Handlers.Voucher
     {
         private readonly IShopVoucherRepository _voucherRepository;
         private readonly IShopRepository _shopRepository;
+        private readonly IAccountServiceClient _accounts;
 
         public GetMyShopVouchersHandler(
             IShopVoucherRepository voucherRepository,
-            IShopRepository shopRepository)
+            IShopRepository shopRepository,
+            IAccountServiceClient accounts)
         {
+            _accounts = accounts;
             _voucherRepository = voucherRepository;
             _shopRepository = shopRepository;
         }
@@ -25,8 +28,8 @@ namespace ShopService.Application.Handlers.Voucher
         public async Task<PagedResult<ShopVoucherDto>> Handle(GetMyShopVouchersQuery request, CancellationToken cancellationToken)
         {
             // Lấy shops của user
-            var userShops = await _shopRepository.GetShopsByAccountIdAsync(request.UserId);
-            var shopIds = userShops.Select(s => s.Id).ToList();
+            var account = await _accounts.GetAccountByAccountIdAsync(request.UserId);
+            var shopIds = Guid.TryParse(account?.ShopId, out var ownShop) ? new List<Guid> { ownShop } : new List<Guid>();
 
             if (!shopIds.Any())
             {
@@ -51,7 +54,7 @@ namespace ShopService.Application.Handlers.Voucher
                     1,
                     int.MaxValue); // Get all vouchers first
 
-                var shop = userShops.First(s => s.Id == shopId);
+                var shop = await _shopRepository.GetByIdAsync(shopId.ToString());
                 var voucherDtos = pagedVouchers.Items.Select(v => new ShopVoucherDto
                 {
                     Id = v.Id,
@@ -74,7 +77,7 @@ namespace ShopService.Application.Handlers.Voucher
                     CreatedBy = v.CreatedBy,
                     LastModifiedAt = v.LastModifiedAt,
                     LastModifiedBy = v.LastModifiedBy,
-                    ShopName = shop.ShopName
+                    ShopName = shop?.ShopName
                 });
 
                 allVouchers.AddRange(voucherDtos);

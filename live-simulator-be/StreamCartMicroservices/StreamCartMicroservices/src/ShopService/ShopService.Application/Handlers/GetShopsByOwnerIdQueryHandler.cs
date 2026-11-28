@@ -13,14 +13,21 @@ namespace ShopService.Application.Handlers
     {
         private readonly IShopRepository _shopRepository;
 
-        public GetShopsByOwnerIdQueryHandler(IShopRepository shopRepository)
+        private readonly IAccountServiceClient _accounts;
+
+        public GetShopsByOwnerIdQueryHandler(IShopRepository shopRepository, IAccountServiceClient accounts)
         {
+            _accounts = accounts;
             _shopRepository = shopRepository;
         }
 
         public async Task<IEnumerable<ShopDto>> Handle(GetShopsByOwnerIdQuery request, CancellationToken cancellationToken)
         {
-            var shops = await _shopRepository.GetShopsByAccountIdAsync(request.AccountId);
+            var account = await _accounts.GetAccountByAccountIdAsync(request.AccountId);
+            var shop = Guid.TryParse(account?.ShopId, out var shopId)
+                ? await _shopRepository.GetByIdAsync(shopId.ToString())
+                : null;
+            var shops = shop == null || shop.IsDeleted ? [] : new[] { shop };
 
             return shops.Select(shop => new ShopDto
             {

@@ -23,7 +23,8 @@ function useLiveChat(livestreamId: string) {
     (async () => {
       try {
         const history = await getChatLiveStream(livestreamId).catch(() => null);
-        if (mounted && Array.isArray(history?.items)) setMessages(history.items);
+        if (mounted && Array.isArray(history?.items))
+          setMessages(history.items.map((m: LivestreamMessagePayload) => ({ ...m, isAgent: m.isAgent || m.senderType === "Agent" })));
         await chatHubService.ensureStarted();
         chatHubService.onViewerStats((s) => {
           const total = (s as unknown as { totalViewers?: number }).totalViewers;

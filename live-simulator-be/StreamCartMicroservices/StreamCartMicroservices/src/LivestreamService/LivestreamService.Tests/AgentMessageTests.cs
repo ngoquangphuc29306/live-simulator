@@ -1,6 +1,9 @@
 using System.Security.Claims;
 using System.Text.Json;
 using LivestreamService.Api.Controllers;
+using LivestreamService.Application.Interfaces;
+using LivestreamService.Domain.Entities;
+using Microsoft.Extensions.Logging.Abstractions;
 using LivestreamService.Infrastructure.Hubs;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -27,8 +30,17 @@ public class AgentMessageTests
         hub.Setup(h => h.Clients.Group($"livestream_{Live}")).Returns(proxy.Object);
         var sender = Guid.NewGuid();
 
-        var result = await new InternalChatController(hub.Object)
+        LivestreamChat? stored = null;
+        var chats = new Mock<ILivestreamChatRepository>();
+        chats.Setup(c => c.InsertAsync(It.IsAny<LivestreamChat>())).Callback<LivestreamChat>(m => stored = m)
+            .Returns(Task.CompletedTask);
+
+        var result = await new InternalChatController(hub.Object, chats.Object, NullLogger<InternalChatController>.Instance)
             .AgentMessage(new AgentMessageRequest(Live, sender, "An (Agent)", "Dung tích bao nhiêu ạ?"));
+
+        // Kept in the history, so someone opening the page later still sees the question.
+        Assert.Equal(("Agent", "An (Agent)", "Dung tích bao nhiêu ạ?", Live, sender),
+            (stored!.SenderType, stored.SenderName, stored.Message, stored.LivestreamId, stored.SenderId));
 
         Assert.IsType<OkObjectResult>(result);
         var json = JsonSerializer.SerializeToElement(sent![0], new JsonSerializerOptions(JsonSerializerDefaults.Web));
@@ -37,6 +49,22 @@ public class AgentMessageTests
         Assert.Equal("An (Agent)", json.GetProperty("senderName").GetString());
         Assert.Equal("Dung tích bao nhiêu ạ?", json.GetProperty("message").GetString());
         Assert.True(json.TryGetProperty("timestamp", out _));
+    }
+
+    [Fact]
+    public async Task A_history_that_cannot_be_written_does_not_stop_the_question()
+    {
+        var proxy = new Mock<IClientProxy>();
+        var hub = new Mock<IHubContext<SignalRChatHub>>();
+        hub.Setup(h => h.Clients.Group($"livestream_{Live}")).Returns(proxy.Object);
+        var chats = new Mock<ILivestreamChatRepository>();
+        chats.Setup(c => c.InsertAsync(It.IsAny<LivestreamChat>())).ThrowsAsync(new TimeoutException());
+
+        var result = await new InternalChatController(hub.Object, chats.Object, NullLogger<InternalChatController>.Instance)
+            .AgentMessage(new AgentMessageRequest(Live, Guid.NewGuid(), "An (Agent)", "Còn hàng không ạ?"));
+
+        Assert.IsType<OkObjectResult>(result);
+        proxy.Verify(p => p.SendCoreAsync("ReceiveLivestreamMessage", It.IsAny<object?[]>(), It.IsAny<CancellationToken>()));
     }
 
     [Theory]

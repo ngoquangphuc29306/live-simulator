@@ -95,6 +95,7 @@ function ChatLive({
               senderName: h.senderName || "Anonymous",
               message: h.message || "",
               senderType: h.senderType,
+              isAgent: h.senderType === "Agent",
               senderAvatarUrl: h.senderAvatarUrl,
               timestamp:
                 h.sentAt ||

@@ -4,6 +4,20 @@ namespace LivestreamService.Application.DTOs
 {
     public class LivestreamDTO
     {
+        /// <summary>
+        /// The stored join token publishes as the host (the voice the Agent takes as proof) and the stream key
+        /// broadcasts: only the seller and the host may read them. Viewers get their own token from /join.
+        /// </summary>
+        public LivestreamDTO HideHostSecretsFrom(Guid? callerId)
+        {
+            if (callerId != SellerId && callerId != LivestreamHostId)
+            {
+                JoinToken = null;
+                StreamKey = null;
+            }
+            return this;
+        }
+
         public Guid Id { get; set; }
         public string Title { get; set; }
         public string? Description { get; set; }
