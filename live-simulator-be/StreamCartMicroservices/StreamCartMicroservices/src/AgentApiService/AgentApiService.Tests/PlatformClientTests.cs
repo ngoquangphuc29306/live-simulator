@@ -1,0 +1,112 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text.Json;
+using AgentApiService.Application;
+using AgentApiService.Infrastructure;
+using AgentApiService.Infrastructure.Clients;
+using Microsoft.Extensions.Configuration;
+using Xunit;
+
+namespace AgentApiService.Tests;
+
+public class PlatformClientTests
+{
+    [Fact]
+    public async Task Checkout_UsesInternalClaimsAndEnrichesFromRealOrderFields()
+    {
+        var account = TestPlatform.AccountId;
+        var operation = OrderTests.Op();
+        var orderId = TestPlatform.OrderId;
+        using var http = Client(async request =>
+        {
+            var token = new JwtSecurityTokenHandler().ReadJwtToken(request.Headers.Authorization?.Parameter);
+            Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
+            Assert.Contains(token.Claims, c => c.Type == "id" && c.Value == account.ToString());
+            Assert.Contains(token.Claims, c => c.Type == ClaimTypes.Role && c.Value == "Customer");
+            Assert.Contains(token.Claims, c => c.Type == "agent" && c.Value == "true");
+            Assert.Equal(TestPlatform.Start.AddMinutes(5), token.ValidTo);
+
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == $"/internal/orders/livestream/{TestPlatform.LiveId}/checkout")
+            {
+                var body = await request.Content!.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal(HttpMethod.Post, request.Method);
+                Assert.Equal(account, body.GetProperty("accountId").GetGuid());
+                Assert.False(body.TryGetProperty("addressId", out _));
+                Assert.Equal(TestPlatform.ProductId, body.GetProperty("items")[0].GetProperty("livestreamProductId").GetGuid());
+                return Reply(HttpStatusCode.OK, Envelope.Ok(new { orderId, status = "Pending", total = 310_000.00m }));
+            }
+            if (Uri.UnescapeDataString(path) == $"/internal/orders/by-operation/{operation}")
+                return Reply(HttpStatusCode.OK, Envelope.Ok(new { orderId, status = "Pending", total = 310_000 }));
+            Assert.Equal($"/api/orders/{orderId}", path);
+            return Reply(HttpStatusCode.OK, Envelope.Ok(new
+            {
+                id = orderId, accountId = account, orderCode = "SC-42", orderDate = TestPlatform.Start, orderStatus = 1,
+                finalAmount = 310_000.00m, street = "address must not escape"
+            }));
+        });
+        var orders = new OrderInternalClient(http, Jwt());
+        var receipt = await orders.Checkout(account, TestPlatform.LiveId, OrderTests.Request(), default);
+        Assert.Null(receipt.Order);
+        Assert.Equal(310_000, receipt.Total);
+        var order = await orders.ByOperation(account, operation, default);
+        Assert.Equal(new Order(orderId, "SC-42", operation, "Pending", 310_000, TestPlatform.Start), order);
+    }
+
+    [Fact]
+    public async Task Checkout_PriceChanged_PreservesConflictAndProjectsQuote()
+    {
+        using var http = Client(_ => Task.FromResult(Reply(HttpStatusCode.Conflict,
+            Envelope.Fail("PRICE_CHANGED", "Seller changed the price", new
+            {
+                quote = new
+                {
+                    subtotal = 310_000.00m, discount = 0m, shippingFee = 20_000m, total = 330_000m,
+                    voucherApplied = (string?)null, reasons = Array.Empty<string>(), expiresAt = TestPlatform.Start,
+                    lines = new[] { new { livestreamProductId = TestPlatform.ProductId, unitPrice = 310_000m, quantity = 1,
+                        stock = 3, version = 4, shopId = TestPlatform.ShopId } }
+                }
+            }))));
+        var orders = new OrderInternalClient(http, Jwt());
+        var error = await Assert.ThrowsAsync<ApiException>(
+            () => orders.Checkout(TestPlatform.AccountId, TestPlatform.LiveId, OrderTests.Request(), default));
+        Assert.Equal(409, error.Status);
+        Assert.Equal("PRICE_CHANGED", error.Body.Error?.Code);
+        var quote = JsonSerializer.SerializeToElement(error.Body.Data, WireJson.Options).GetProperty("quote");
+        Assert.Equal(330_000, quote.GetProperty("total").GetInt64());
+        Assert.False(quote.GetProperty("lines")[0].TryGetProperty("shopId", out _));
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"targetAccountId\":\"not-a-uuid\"}")]
+    public async Task Voucher_UnknownVisibility_FailsClosed(string upstream)
+    {
+        var response = JsonSerializer.Deserialize<JsonElement>(upstream);
+        using var http = Client(_ => Task.FromResult(Reply(HttpStatusCode.OK, Envelope.Ok(new[] { response }))));
+        var shop = new ShopInternalClient(http, Jwt(), new FakeClock());
+        var error = await Assert.ThrowsAsync<ApiException>(() => shop.Wallet(TestPlatform.AccountId, default));
+        Assert.Equal(502, error.Status);
+    }
+
+    private static InternalJwt Jwt() => new(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+    {
+        ["JwtSettings:SecretKey"] = "fake-internal-key-for-unit-tests",
+        ["JwtSettings:Issuer"] = "test",
+        ["JwtSettings:Audience"] = "test"
+    }).Build(), new FakeClock());
+
+    private static HttpResponseMessage Reply(HttpStatusCode status, object body) =>
+        new(status) { Content = JsonContent.Create(body, options: WireJson.Options) };
+
+    private static HttpClient Client(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) =>
+        new(new StubHandler(send)) { BaseAddress = new Uri("http://platform.test") };
+
+    private sealed class StubHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            send(request);
+    }
+}

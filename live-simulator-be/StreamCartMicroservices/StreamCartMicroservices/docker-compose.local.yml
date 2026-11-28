@@ -71,11 +71,16 @@ services:
     ports: !override ["127.0.0.1:7135:80"]
   livestream-service:
     ports: !override ["127.0.0.1:7041:80"]
+  agent-api-service:
+    ports: !override ["127.0.0.1:7090:80"]
+    depends_on:
+      postgres: { condition: service_healthy }
 
   # The base gateway also waits for payment-service, which the contest demo does not run.
   api-gateway:
     ports: !override ["127.0.0.1:8000:80"]
     depends_on: !override
+      - agent-api-service
       - account-service
       - shop-service
       - product-service

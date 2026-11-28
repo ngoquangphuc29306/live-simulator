@@ -356,6 +356,89 @@ namespace LivestreamService.Infrastructure.Services
             }
         }
 
+        public string LivekitUrl => _livekitUrl;
+
+        public Task<(string Token, DateTime ExpiresAt)> GenerateListenOnlyTokenAsync(string roomName, string identity, TimeSpan? ttl = null)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var expiresAt = now.Add(ttl ?? TimeSpan.FromMinutes(10));
+            var claims = new
+            {
+                iss = _apiKey,
+                sub = identity,
+                iat = now.ToUnixTimeSeconds(),
+                nbf = now.ToUnixTimeSeconds(),
+                exp = expiresAt.ToUnixTimeSeconds(),
+                video = new
+                {
+                    room = roomName,
+                    roomJoin = true,
+                    canSubscribe = true,
+                    canPublish = false,
+                    canPublishData = false,
+                    canUpdateOwnMetadata = false,
+                    hidden = true
+                }
+            };
+
+            return Task.FromResult((GenerateJwt(claims), expiresAt.UtcDateTime));
+        }
+
+        public async Task<bool> RemoveParticipantAsync(string roomName, string identity)
+        {
+            try
+            {
+                var response = await PostTwirpAsync(roomName, "RemoveParticipant", new { room = roomName, identity });
+                if (response.IsSuccessStatusCode) return true;
+                if (response.StatusCode != System.Net.HttpStatusCode.NotFound)
+                    _logger.LogWarning("RemoveParticipant {Identity} in room {RoomName} failed: {StatusCode}", identity, roomName, response.StatusCode);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error removing participant {Identity} from room {RoomName}", identity, roomName);
+                return false;
+            }
+        }
+
+        public async Task<int> KickParticipantFromRoomsAsync(IEnumerable<string> roomNames, string identity)
+        {
+            var kicked = 0;
+            foreach (var room in roomNames.Where(r => !string.IsNullOrWhiteSpace(r)).Distinct())
+                if (await RemoveParticipantAsync(room, identity)) kicked++;
+            return kicked;
+        }
+
+        public async Task<string?> FindHostIdentityAsync(string roomName, Guid hostId)
+        {
+            try
+            {
+                var response = await PostTwirpAsync(roomName, "ListParticipants", new { room = roomName });
+                if (!response.IsSuccessStatusCode) return null;
+
+                using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                if (!doc.RootElement.TryGetProperty("participants", out var participants)) return null;
+
+                var prefix = $"host-{hostId}";
+                return participants.EnumerateArray()
+                    .Select(p => p.TryGetProperty("identity", out var id) ? id.GetString() : null)
+                    .FirstOrDefault(id => id != null && (id == hostId.ToString() || id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error finding host identity in room {RoomName}", roomName);
+                return null;
+            }
+        }
+
+        private async Task<HttpResponseMessage> PostTwirpAsync(string roomName, string method, object payload)
+        {
+            var client = _httpClientFactory.CreateClient();
+            client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", GenerateAccessTokenForRoomCreate(roomName));
+            return await client.PostAsync($"{_livekitUrl}/twirp/livekit.RoomService/{method}",
+                new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"));
+        }
+
 
 
     }
