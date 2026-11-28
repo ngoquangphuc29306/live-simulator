@@ -23,6 +23,7 @@ namespace ProductService.Application.Handlers.DetailHandlers
         private readonly IProductCombinationRepository _combinationRepository;
         private readonly IShopServiceClient _shopServiceClient;
         private readonly IAccountCLientService _accountCLientService;
+        private readonly ICategoryRepository _categoryRepository;
         public GetProductDetailQueryHandler(
             IProductRepository productRepository,
             IProductVariantRepository variantRepository,
@@ -31,7 +32,8 @@ namespace ProductService.Application.Handlers.DetailHandlers
             IAttributeValueRepository attributeValueRepository,
             IProductCombinationRepository combinationRepository,
             IShopServiceClient shopServiceClient,
-            IAccountCLientService accountCLientService)
+            IAccountCLientService accountCLientService,
+            ICategoryRepository categoryRepository)
         {
             _productRepository = productRepository;
             _variantRepository = variantRepository;
@@ -41,6 +43,7 @@ namespace ProductService.Application.Handlers.DetailHandlers
             _combinationRepository = combinationRepository;
             _shopServiceClient = shopServiceClient;
             _accountCLientService = accountCLientService;
+            _categoryRepository = categoryRepository;
         }
 
         public async Task<ProductDetailDto?> Handle(GetProductDetailQuery request, CancellationToken cancellationToken)
@@ -229,6 +232,9 @@ namespace ProductService.Application.Handlers.DetailHandlers
             {
                 finalPrice = product.BasePrice;
             }
+            var category = product.CategoryId is { } categoryId
+                ? await _categoryRepository.GetByIdAsync(categoryId.ToString())
+                : null;
             // Build final response
             return new ProductDetailDto
             {
@@ -236,7 +242,7 @@ namespace ProductService.Application.Handlers.DetailHandlers
                 ProductName = product.ProductName,
                 Description = product.Description,
                 CategoryId = product.CategoryId,
-                CategoryName = GetCategoryNamePlaceholder(product.CategoryId),
+                CategoryName = category?.CategoryName ?? "Uncategorized",
                 BasePrice = product.BasePrice,
                 DiscountPrice = (product.BasePrice - finalPrice) * 100 / product.BasePrice,
                 FinalPrice = finalPrice,
@@ -266,12 +272,6 @@ namespace ProductService.Application.Handlers.DetailHandlers
                 ModifiedBy = modifideName?.Fullname ?? product.LastModifiedBy,
                 
             };
-        }
-
-        // Temporary method to return placeholder category info
-        private string GetCategoryNamePlaceholder(Guid? categoryId)
-        {
-            return categoryId.HasValue ? "Thời trang" : "Uncategorized";
         }
 
         // Temporary method to return placeholder shop info
