@@ -187,9 +187,13 @@ const ChatCommon: React.FC<ChatCommonProps> = ({ livestreamId }) => {
               </div>
             )}
             {messages.map((m, idx) => (
-              <div key={idx} className="flex items-start gap-2">
+              <div key={idx} className={`flex items-start gap-2 ${m.isAgent ? "rounded-lg bg-sky-50 p-1" : ""}`}>
                 {/* Avatar / Icon */}
-                {m.senderType === "Shop" ||
+                {m.isAgent ? (
+                  <div role="img" aria-label="Agent" className="h-6 w-6 flex items-center justify-center rounded-full bg-sky-100 shrink-0">
+                    🤖
+                  </div>
+                ) : m.senderType === "Shop" ||
                 m.senderType === "Moderator" ||
                 (sellerId && m.senderId === sellerId) ? (
                   <div className="h-6 w-6 flex items-center justify-center rounded-full bg-momo-soft overflow-hidden shrink-0">

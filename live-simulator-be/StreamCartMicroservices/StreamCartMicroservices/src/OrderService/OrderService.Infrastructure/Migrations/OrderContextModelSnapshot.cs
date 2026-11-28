@@ -116,6 +116,11 @@ namespace OrderService.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("actual_delivery_date");
 
+                    b.Property<string>("CheckoutError")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("checkout_error");
+
                     b.Property<decimal>("CommissionFee")
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("commission_fee");
@@ -215,6 +220,11 @@ namespace OrderService.Infrastructure.Migrations
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("net_amount");
 
+                    b.Property<string>("OperationId")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("operation_id");
+
                     b.Property<string>("OrderCode")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -242,6 +252,15 @@ namespace OrderService.Infrastructure.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)")
                         .HasColumnName("payment_status");
+
+                    b.Property<DateTime?>("ReleasedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("released_at");
+
+                    b.Property<string>("RequestHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("request_hash");
 
                     b.Property<decimal>("ShippingFee")
                         .HasColumnType("decimal(18,2)")
@@ -319,6 +338,9 @@ namespace OrderService.Infrastructure.Migrations
 
                     b.HasIndex("AccountId")
                         .HasDatabaseName("ix_orders_account_id");
+
+                    b.HasIndex("OperationId")
+                        .IsUnique();
 
                     b.HasIndex("OrderCode")
                         .IsUnique()

@@ -57,6 +57,11 @@ namespace OrderService.Infrastructure.Data
 
                 entity.HasKey(e => e.Id);
                 entity.Property(e => e.VoucherCode).HasColumnName("voucher_code");
+                entity.Property(e => e.OperationId).HasColumnName("operation_id").HasMaxLength(200);
+                entity.Property(e => e.CheckoutError).HasColumnName("checkout_error").HasMaxLength(50);
+                entity.Property(e => e.RequestHash).HasColumnName("request_hash").HasMaxLength(64);
+                entity.Property(e => e.ReleasedAt).HasColumnName("released_at");
+                entity.HasIndex(e => e.OperationId).IsUnique();
 
                 entity.Property(e => e.Id)
                     .HasColumnName("id");
@@ -241,7 +246,8 @@ namespace OrderService.Infrastructure.Data
                 entity.HasIndex(e => e.OrderDate)
                     .HasDatabaseName("ix_orders_order_date");
 
-                entity.HasQueryFilter(e => !e.IsDeleted);
+                // Unfinished and rejected checkouts are not orders to anyone but checkout itself.
+                entity.HasQueryFilter(e => !e.IsDeleted && e.OrderStatus != OrderStatus.Draft && e.OrderStatus != OrderStatus.Failed);
             });
 
             // Configure OrderItem entity for PostgreSQL

@@ -14,6 +14,7 @@ export interface LivestreamMessagePayload {
   timestamp: string
   senderType?: string // e.g., 'Shop' | 'User' | 'Moderator'
   senderAvatarUrl?: string
+  isAgent?: boolean
 }
 
 export interface UserPresencePayload {
@@ -326,9 +327,11 @@ class ChatHubService {
       SenderAvatarUrl?: string
       avatarUrl?: string
       AvatarUrl?: string
+      isAgent?: boolean
     }
     const handler = (raw: RawMsg) => {
       const payload: LivestreamMessagePayload = {
+        isAgent: raw.isAgent,
         senderId: raw.senderId,
         senderName: raw.senderName,
         message: raw.message,

@@ -41,6 +41,10 @@ namespace Shared.Common.Extensions
                 };
             });
 
+            // Service-to-service calls made on behalf of a grant; user tokens never carry this claim.
+            services.AddAuthorization(options =>
+                options.AddPolicy("Internal", policy => policy.RequireClaim("agent", "true")));
+
             return services;
         }
     }

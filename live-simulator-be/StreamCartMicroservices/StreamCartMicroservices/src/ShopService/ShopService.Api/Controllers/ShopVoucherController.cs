@@ -159,7 +159,7 @@ namespace ShopService.Api.Controllers
         /// Áp dụng voucher cho đơn hàng
         /// </summary>
         [HttpPost("vouchers/{code}/apply")]
-       // [Authorize]
+        [Authorize]
         [ProducesResponseType(typeof(ApiResponse<VoucherApplicationDto>), 200)]
         public async Task<ActionResult<VoucherApplicationDto>> ApplyVoucher(string code, [FromBody] ApplyVoucherDto request)
         {

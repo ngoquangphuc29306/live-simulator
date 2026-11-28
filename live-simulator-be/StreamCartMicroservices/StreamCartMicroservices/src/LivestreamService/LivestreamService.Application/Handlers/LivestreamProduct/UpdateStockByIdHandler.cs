@@ -72,6 +72,7 @@ namespace LivestreamService.Application.Handlers.LivestreamProduct
                     Stock = livestreamProduct.Stock,
                     ProductStock = product?.StockQuantity ?? 0,
                     IsPin = livestreamProduct.IsPin,
+                    Version = livestreamProduct.Version,
                     CreatedAt = livestreamProduct.CreatedAt,
                     LastModifiedAt = livestreamProduct.LastModifiedAt,
                     // ✅ Fix: Correct property mapping based on ProductVariantDTO structure

@@ -14,6 +14,7 @@ namespace ShopService.Infrastructure.Data
         public DbSet<ShopMembership> ShopMembership { get; set; }
         public DbSet<WalletTransaction> WalletTransactions { get; set; }
         public DbSet<ShopVoucher> ShopVouchers { get; set; }
+        public DbSet<VoucherUsage> VoucherUsages { get; set; }
         public DbSet<ShopDashboard> ShopDashboards { get; set; }
         public ShopContext(DbContextOptions<ShopContext> options) : base(options)
         {
@@ -24,6 +25,17 @@ namespace ShopService.Infrastructure.Data
             base.OnModelCreating(modelBuilder);
 
             modelBuilder.ApplyConfigurationsFromAssembly(Assembly.GetExecutingAssembly());
+
+            modelBuilder.Entity<Shop>().Property(e => e.SimulatedShippingFee)
+                .HasColumnName("simulated_shipping_fee").HasColumnType("decimal(18,2)").HasDefaultValue(20000m);
+            // A stale read-then-write must not overwrite another use of the voucher.
+            modelBuilder.Entity<ShopVoucher>().Property(e => e.UsedQuantity).IsConcurrencyToken();
+            modelBuilder.Entity<VoucherUsage>(entity =>
+            {
+                entity.ToTable("voucher_usages");
+                entity.HasKey(e => new { e.OperationId, e.VoucherId });
+                entity.Property(e => e.OperationId).HasMaxLength(200);
+            });
 
             // Configure Shop entity for PostgreSQL
             modelBuilder.Entity<Shop>(entity =>

@@ -212,10 +212,22 @@ namespace OrderService.Api.Controllers
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-        public async Task<ActionResult<OrderDto>> UpdateOrderStatus(Guid id, [FromBody] UpdateOrderStatusDto statusDto)
+        public async Task<ActionResult<OrderDto>> UpdateOrderStatus(Guid id, [FromBody] UpdateOrderStatusDto statusDto,
+            [FromServices] OrderService.Application.Interfaces.IRepositories.IOrderRepository orders,
+            [FromServices] OrderService.Application.Services.LiveCheckoutService liveCheckout)
         {
             try
             {
+                var cancelling = statusDto.Status == OrderStatus.Cancelled;
+                if (cancelling)
+                {
+                    if (User.Identity?.IsAuthenticated != true) return Unauthorized();
+                    var existing = await orders.GetByIdAsync(id.ToString());
+                    if (existing == null) return NotFound();
+                    if (!MayCancel(existing)) return Forbid();
+                    if (existing.OrderStatus == OrderStatus.Cancelled) await liveCheckout.ReleaseCancelledAsync(existing);
+                }
+
                 // Get current user ID from authentication as modifier
                 var modifiedBy = User.Identity?.IsAuthenticated == true ?
                     User.Identity.Name : "system";
@@ -230,6 +242,8 @@ namespace OrderService.Api.Controllers
                     NewStatus = statusDto.Status,
                     ModifiedBy = modifiedBy,
                 });
+                if (cancelling && await orders.GetByIdAsync(id.ToString()) is { } cancelled)
+                    await liveCheckout.ReleaseCancelledAsync(cancelled);
                 if (order == null)
                 {
                     return NotFound();
@@ -352,6 +366,10 @@ namespace OrderService.Api.Controllers
             }
         }
 
+        private bool MayCancel(Orders order) => OrderService.Application.Services.CancelPermission.Allows(order,
+            _currentUserService.GetUserId(), _currentUserService.GetShopId(),
+            _currentUserService.IsInRole("Seller"), _currentUserService.IsInRole("Admin"));
+
         /// <summary>
         /// Cancels an order
         /// </summary>
@@ -359,17 +377,28 @@ namespace OrderService.Api.Controllers
         /// <param name="cancelDto">Cancellation data</param>
         /// <returns>Cancelled order</returns>
         [HttpPost("{id}/cancel")]
+        [Authorize]
         [ProducesResponseType(StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-        public async Task<ActionResult<OrderDto>> CancelOrder(Guid id, [FromBody] CancelOrderDto cancelDto)
+        public async Task<ActionResult<OrderDto>> CancelOrder(Guid id, [FromBody] CancelOrderDto cancelDto,
+            [FromServices] OrderService.Application.Interfaces.IRepositories.IOrderRepository orders,
+            [FromServices] OrderService.Application.Services.LiveCheckoutService liveCheckout)
         {
             try
             {
-                var cancelledBy = User.Identity?.IsAuthenticated == true ?
-                    User.Identity.Name : "system";
+                var existing = await orders.GetByIdAsync(id.ToString());
+                if (existing == null) return NotFound();
+                if (!MayCancel(existing)) return Forbid();
+                // A retry after a lost answer must not tell the buyer the cancel failed.
+                if (existing.OrderStatus == OrderStatus.Cancelled)
+                {
+                    await liveCheckout.ReleaseCancelledAsync(existing);
+                    return Ok(await _orderService.GetOrderByIdAsync(id));
+                }
 
+                var cancelledBy = _currentUserService.GetUserId().ToString();
                 var order = await _orderService.CancelOrderAsync(id, cancelDto.CancelReason, cancelledBy);
                 if (order == null)
                 {
@@ -379,7 +408,8 @@ namespace OrderService.Api.Controllers
             }
             catch (InvalidOperationException ex)
             {
-                return BadRequest(ex.Message);
+                // The agent contract's code for an order that can no longer be cancelled.
+                return Conflict(new { code = "ORDER_NOT_CANCELLABLE", message = ex.Message });
             }
             catch (Exception ex)
             {
@@ -473,6 +503,8 @@ namespace OrderService.Api.Controllers
                 {
                     AccountId = userId,
                     PaymentMethod = request.PaymentMethod,
+                    AddressId = request.AddressId,
+                    ExpectedTotal = request.ExpectedTotal,
                     LivestreamId = request.LivestreamId,
                     CreatedFromCommentId = request.CreatedFromCommentId,
                     OrdersByShop = request.OrdersByShop
@@ -863,6 +895,30 @@ namespace OrderService.Api.Controllers
                 return BadRequest(ApiResponse<object>.ErrorResult(ex.Message));
             }
         }
+        /// <summary>
+        /// Báo giá đơn trong livestream (không giữ hàng)
+        /// </summary>
+        [HttpPost("livestream/{livestreamId}/quote")]
+        [Authorize(Roles = "Customer")]
+        public async Task<IActionResult> QuoteLiveOrder(
+            Guid livestreamId,
+            [FromBody] LiveQuoteRequest request,
+            [FromServices] OrderService.Application.Services.LiveOrderPricing pricing,
+            [FromServices] OrderService.Application.Services.LiveCheckoutService checkout)
+        {
+            try
+            {
+                var quote = request.CartItems is { Count: > 0 }
+                    ? await checkout.QuoteCartAsync(_currentUserService.GetUserId(), livestreamId, request.CartItems, request.VoucherCode)
+                    : await pricing.QuoteAsync(livestreamId, request.Items, request.VoucherCode, _currentUserService.GetUserId());
+                return Ok(ApiResponse<LiveQuoteResult>.SuccessResult(quote, "OK"));
+            }
+            catch (OrderService.Application.Services.LiveCheckoutException e)
+            {
+                return StatusCode(e.Status, ApiResponse<object>.ErrorResult(e.Code));
+            }
+        }
+
         /// <summary>
         /// 🚀 Tạo đơn hàng từ cart live trong livestream
         /// </summary>

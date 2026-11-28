@@ -41,5 +41,9 @@ namespace OrderService.Domain.Enums
         Refunded = 9,
         Completed = 10,
 
+        // Checkout-internal: hidden from every order query.
+        Draft = 11,
+        Failed = 12,
+
     }
 }

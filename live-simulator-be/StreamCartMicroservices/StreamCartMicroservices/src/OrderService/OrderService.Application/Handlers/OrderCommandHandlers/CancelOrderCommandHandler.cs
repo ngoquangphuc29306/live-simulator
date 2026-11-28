@@ -24,12 +24,15 @@ namespace OrderService.Application.Handlers.OrderCommandHandlers
         private readonly ILogger<CancelOrderCommandHandler> _logger;
         private readonly IPublishEndpoint _publishEndpoint;
         private readonly IAccountServiceClient _accountServiceClient;
+        private readonly OrderService.Application.Services.LiveCheckoutService _liveCheckout;
 
         public CancelOrderCommandHandler(
+            OrderService.Application.Services.LiveCheckoutService liveCheckout,
             IOrderRepository orderRepository,
             IProductServiceClient productServiceClient, 
             ILogger<CancelOrderCommandHandler> logger, IPublishEndpoint publishEndpoint, IAccountServiceClient accountServiceClient)
         {
+            _liveCheckout = liveCheckout;
             _orderRepository = orderRepository ?? throw new ArgumentNullException(nameof(orderRepository));
             _productServiceClient = productServiceClient ?? throw new ArgumentNullException(nameof(productServiceClient));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -50,7 +53,10 @@ namespace OrderService.Application.Handlers.OrderCommandHandlers
                     throw new ApplicationException($"Order with ID {request.OrderId} not found");
                 }
 
-                if (order.OrderStatus == OrderStatus.Delivered || order.OrderStatus == OrderStatus.Cancelled)
+                // A repeated cancel finishes a release that failed the first time, then is refused as before.
+                await _liveCheckout.ReleaseCancelledAsync(order);
+
+                if (!OrderService.Application.Services.CancelPermission.StatusAllows(order.OrderStatus))
                 {
                     _logger.LogWarning("Cannot cancel order {OrderId} with status {Status}", request.OrderId, order.OrderStatus);
                     throw new InvalidOperationException($"Cannot cancel order with status {order.OrderStatus}");
@@ -67,6 +73,15 @@ namespace OrderService.Application.Handlers.OrderCommandHandlers
 
                 // Save changes
                 await _orderRepository.ReplaceAsync(order.Id.ToString(), order);
+                try
+                {
+                    await _liveCheckout.ReleaseCancelledAsync(order);
+                }
+                catch (Exception release)
+                {
+                    // The order is cancelled: still announce it. LiveReleaseSweep retries the release.
+                    _logger.LogError(release, "Release for cancelled order {OrderId} failed", order.Id);
+                }
 
               
                 var shippingAddressDto = new ShippingAddressDto

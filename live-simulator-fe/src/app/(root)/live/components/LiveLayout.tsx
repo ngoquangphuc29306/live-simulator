@@ -171,7 +171,8 @@ export default function LiveLayout({ livestream, video, notice }: LiveLayoutProp
             {messages.map((m, i) => {
               const isShop = m.senderType === "Seller" || m.senderId === livestream.sellerId;
               return (
-                <li key={`${m.senderId}-${m.timestamp}-${i}`} className={`w-fit max-w-full break-words rounded-xl px-2.5 py-1 ${isShop ? "bg-momo text-white" : "bg-gray-100"}`}>
+                <li key={`${m.senderId}-${m.timestamp}-${i}`} className={`w-fit max-w-full break-words rounded-xl px-2.5 py-1 ${m.isAgent ? "bg-sky-100" : isShop ? "bg-momo text-white" : "bg-gray-100"}`}>
+                  {m.isAgent && <span role="img" aria-label="Agent" className="mr-1">🤖</span>}
                   {isShop && <span className="mr-1 rounded bg-white px-1 text-[10px] font-bold text-momo">Shop</span>}
                   <span className={`mr-1 font-semibold ${isShop ? "text-white" : "text-momo"}`}>{m.senderName}:</span>
                   {m.message}

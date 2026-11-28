@@ -13,6 +13,7 @@ namespace LivestreamService.Infrastructure.Data
 
         public DbSet<Livestream> Livestreams { get; set; }
         public DbSet<LivestreamProduct> LivestreamProducts { get; set; }
+        public DbSet<StockReservation> StockReservations { get; set; }
         public DbSet<StreamEvent> StreamEvents { get; set; }
         public DbSet<StreamView> StreamViews { get; set; }
 
@@ -63,11 +64,19 @@ namespace LivestreamService.Infrastructure.Data
                 entity.Property(e => e.VariantId).HasMaxLength(100);
                 entity.Property(e => e.Price).HasColumnType("decimal(18,2)").IsRequired();
                 entity.Property(e => e.Stock).IsRequired();
+                // A stale seller update must not overwrite a reservation made in between.
+                entity.Property(e => e.Version).IsConcurrencyToken();
 
                 // Add indexes
                 entity.HasIndex(e => e.LivestreamId);
                 entity.HasIndex(e => e.ProductId);
                 entity.HasIndex(e => e.IsPin);
+            });
+            modelBuilder.Entity<StockReservation>(entity =>
+            {
+                entity.ToTable("StockReservations");
+                entity.HasKey(e => new { e.OperationId, e.LivestreamProductId });
+                entity.Property(e => e.OperationId).HasMaxLength(200);
             });
             modelBuilder.Entity<StreamEvent>(entity =>
             {
