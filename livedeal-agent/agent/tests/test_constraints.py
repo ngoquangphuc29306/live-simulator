@@ -16,18 +16,20 @@ def task(specs=None, soft=None, quantity=1):
     })
 
 
-def item(name="Nồi chiên không dầu AF-500", attributes=None, stock=5):
-    return CartItem(live_product_id="p1", product_id="af", name=name, attributes=attributes or {},
+def item(name="Nồi chiên không dầu AF-500", attributes=None, stock=5, live_product_id="p1",
+         product_id="af", variant_id=None, category=None):
+    return CartItem(live_product_id=live_product_id, product_id=product_id, variant_id=variant_id,
+                    name=name, category=category, attributes=attributes or {},
                     price=1_390_000, original_price=1_790_000, stock=stock, version=1)
 
 
-def fact(value, source="shop_reply", status="verified", product_id="af", attribute="capacity_liter"):
-    return Fact(product_id=product_id, attribute=attribute, value=value, source=source,
+def fact(value, source="seller_speech", status="verified", live_product_id="p1", attribute="capacity_liter"):
+    return Fact(live_product_id=live_product_id, attribute=attribute, value=value, source=source,
                 evidence_event_id="e1", observed_at=NOW, status=status)
 
 
 def quote(total):
-    return Quote(subtotal=total, discount=0, shipping_fee=0, total=total, price_version="p1:1", expires_at=NOW)
+    return Quote(subtotal=total, discount=0, shipping_fee=0, total=total, expires_at=NOW, lines=[])
 
 
 def test_capacity_from_shop_fact_pass():
@@ -37,12 +39,12 @@ def test_capacity_from_shop_fact_pass():
 
 
 def test_capacity_missing_is_unknown():
-    result = evaluate(task(), item(), [fact(5.5, product_id="another")], None)
+    result = evaluate(task(), item(), [fact(5.5, live_product_id="another")], None)
     assert result.specs["capacity_liter"] == "UNKNOWN" and result.missing == ["capacity_liter"]
 
 
 def test_observed_only_is_unknown():
-    facts = [fact(5.5, status="observed"), fact(6, source="viewer"), fact(7, source="transcript")]
+    facts = [fact(5.5, status="observed"), fact(6, source="description", status="verified")]
     assert evaluate(task(), item(), facts, None).specs["capacity_liter"] == "UNKNOWN"
 
 
@@ -76,6 +78,36 @@ def test_category_attribute_or_name_without_accents_passes():
     by_attribute = item(name="AF-500", attributes={"category": "Nồi chiên không dầu"})
     assert evaluate(task(), by_attribute, [], None).category == "PASS"
     assert evaluate(task(), item(name="NOI CHIEN KHONG DAU af500"), [], None).category == "PASS"
+
+
+def test_category_field_wins_over_name():
+    matches_by_field = item(name="AF-500", category="noi_chien_khong_dau")
+    assert evaluate(task(), matches_by_field, [], None).category == "PASS"
+
+    mismatch_by_field = item(name="Nồi chiên không dầu mini", category="phu_kien")
+    assert evaluate(task(), mismatch_by_field, [], None).category == "FAIL"
+
+    field_beats_attr = item(name="AF-500", category="am_sieu_toc", attributes={"category": "noi_chien_khong_dau"})
+    assert evaluate(task(), field_beats_attr, [], None).category == "FAIL"
+
+
+def test_variant_facts_do_not_leak():
+    specs = [{"key": "color", "op": "==", "value": "Đen"}]
+    black = item(name="Nồi chiên không dầu AF-500 - Đen", live_product_id="lp-black", product_id="af", variant_id="v-black")
+    white = item(name="Nồi chiên không dầu AF-500 - Trắng", live_product_id="lp-white", product_id="af", variant_id="v-white")
+    facts = [fact("Đen", live_product_id="lp-black", attribute="color")]
+    assert evaluate(task(specs=specs), black, facts, None).specs["color"] == "PASS"
+    assert evaluate(task(specs=specs), white, facts, None).specs["color"] == "UNKNOWN"
+
+
+def test_strict_less_than():
+    specs = [{"key": "weight_kg", "op": "<", "value": 2}]
+    assert evaluate(task(specs=specs), item(), [fact(2, attribute="weight_kg")], None).specs["weight_kg"] == "FAIL"
+    assert evaluate(task(specs=specs), item(), [fact(1.9, attribute="weight_kg")], None).specs["weight_kg"] == "PASS"
+
+    gt_specs = [{"key": "capacity_liter", "op": ">", "value": 5}]
+    assert evaluate(task(specs=gt_specs), item(), [fact(5)], None).specs["capacity_liter"] == "FAIL"
+    assert evaluate(task(specs=gt_specs), item(), [fact(5.1)], None).specs["capacity_liter"] == "PASS"
 
 
 def test_budget_equal_is_pass():

@@ -10,7 +10,7 @@ from livedeal.models import CartItem, Fact, Quote, ShoppingTask, SpecConstraint
 
 Verdict = Literal["PASS", "FAIL", "UNKNOWN"]
 WORST = {"PASS": 0, "UNKNOWN": 1, "FAIL": 2}
-TRUSTED_SOURCES = {"cart", "shop_reply"}
+TRUSTED_SOURCES = {"cart", "seller_speech"}
 THOUSANDS = re.compile(r"[1-9]\d{0,2}([.,]\d{3})+")
 
 
@@ -51,7 +51,7 @@ def _comparable(value) -> float | str:
 def _known_value(key: str, item: CartItem, facts: list[Fact]) -> tuple[float | str | None, bool]:
     """(value, conflict). Verified sources that disagree give no value."""
     values = {_comparable(f.value) for f in facts
-              if f.product_id == item.product_id and f.attribute == key
+              if f.live_product_id == item.live_product_id and f.attribute == key
               and f.status == "verified" and f.source in TRUSTED_SOURCES}
     if item.attributes.get(key) not in (None, ""):
         values.add(_comparable(item.attributes[key]))
@@ -69,14 +69,21 @@ def _check(constraint: SpecConstraint, actual: float | str) -> Verdict:
         return "PASS" if actual == wanted else "FAIL"
     if not (isinstance(actual, float) and isinstance(wanted, float)):
         return "UNKNOWN"
-    ok = actual >= wanted if constraint.op == ">=" else actual <= wanted
+    if constraint.op == ">=":
+        ok = actual >= wanted
+    elif constraint.op == "<=":
+        ok = actual <= wanted
+    elif constraint.op == ">":
+        ok = actual > wanted
+    else:  # "<"
+        ok = actual < wanted
     return "PASS" if ok else "FAIL"
 
 
 def _category_matches(task: ShoppingTask, item: CartItem) -> bool:
-    category = item.attributes.get("category")
-    if category and _words(category) == _words(task.product.category):
-        return True
+    category = item.category or item.attributes.get("category")
+    if category:
+        return _words(category) == _words(task.product.category)
     query, name = _words(task.product.query), _words(item.name)
     # The name must also open with the same noun: "Giấy lót nồi chiên ..." is an accessory, not a fryer.
     return bool(query) and name[:1] == query[:1] and set(query) <= set(name)

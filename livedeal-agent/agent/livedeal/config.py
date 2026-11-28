@@ -1,8 +1,14 @@
+from pathlib import Path
+
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Single .env file at livedeal-agent/.env shared by docker-compose and local Python runs.
+AGENT_ROOT_ENV = Path(__file__).resolve().parents[2] / ".env"
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=AGENT_ROOT_ENV, extra="ignore")
 
     platform_base_url: str = "http://localhost:8000"
     agent_client_id: str = "livedeal"
@@ -13,4 +19,13 @@ class Settings(BaseSettings):
     stt_model: str = "gpt-transcribe"
     speech_needs_confirm: bool = False
     token_enc_key: str = ""
-    database_url: str = "postgresql+asyncpg://livedeal:change-me@127.0.0.1:5433/livedeal"
+    agent_db_password: str = "change-me"
+    database_url: str = ""
+
+    @model_validator(mode="after")
+    def _default_database_url(self) -> "Settings":
+        if not self.database_url:
+            self.database_url = (
+                f"postgresql+asyncpg://livedeal:{self.agent_db_password}@127.0.0.1:5433/livedeal"
+            )
+        return self

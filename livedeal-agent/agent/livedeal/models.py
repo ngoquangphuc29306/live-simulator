@@ -13,9 +13,8 @@ class Wire(BaseModel):
 
 class SpecConstraint(Wire):
     key: str
-    op: Literal[">=", "<=", "==", "in"]
+    op: Literal[">=", "<=", ">", "<", "==", "in"]
     value: float | str | list[str]
-    weight: float | None = None
 
 
 class ProductQuery(Wire):
@@ -27,7 +26,7 @@ class HardConstraints(Wire):
     max_total_vnd: int = Field(gt=0)
     operator: Literal["lte"] = "lte"
     include_shipping: Literal[True] = True
-    specs: list[SpecConstraint] = []
+    specs: list[SpecConstraint] = Field(default_factory=list)
 
 
 class Permissions(Wire):
@@ -43,6 +42,7 @@ class Limits(Wire):
     reply_timeout_s: int = 60
     confirm_timeout_s: int = 300
     max_llm_calls: int = 40
+    max_listen_minutes: int = 60
 
 
 class ShoppingTask(Wire):
@@ -51,11 +51,12 @@ class ShoppingTask(Wire):
     shop_id: str | None = None
     product: ProductQuery
     hard: HardConstraints
-    soft: list[SpecConstraint] = []
+    soft: list[SpecConstraint] = Field(default_factory=list)
     quantity: int = Field(default=1, ge=1)
     close_mode: Literal["auto_order", "confirm_first"]
     permissions: Permissions
-    limits: Limits = Limits()
+    limits: Limits = Field(default_factory=Limits)
+    deadline_at: datetime | None = None
 
 
 class TaskState(StrEnum):
@@ -74,23 +75,34 @@ class TaskState(StrEnum):
 class Event(Wire):
     schema_version: str
     event_id: str
-    seq: int
+    seq: int | None = None
+    cursor: str | None = None
     live_id: str
     type: str
     occurred_at: datetime
     entity_version: int | None = None
-    payload: dict[str, Any] = {}
+    payload: dict[str, Any] = Field(default_factory=dict)
 
 
 class Fact(Wire):
-    product_id: str
+    live_product_id: str
     attribute: str
     value: float | str | list[str]
-    source: Literal["cart", "shop_reply", "transcript", "viewer"]
+    source: Literal["cart", "seller_speech", "description"]
     evidence_event_id: str
     evidence_text: str | None = None
     observed_at: datetime
     status: Literal["observed", "verified", "conflicted", "stale"]
+
+
+class Live(Wire):
+    live_id: str
+    shop_id: str
+    shop_name: str
+    title: str
+    status: Literal["scheduled", "live", "ended"]
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
 
 
 class CartItem(Wire):
@@ -98,11 +110,42 @@ class CartItem(Wire):
     product_id: str
     variant_id: str | None = None
     name: str
-    attributes: dict[str, Any] = {}
+    category: str | None = None
+    attributes: dict[str, Any] = Field(default_factory=dict)
     price: int
     original_price: int
     stock: int
     is_pinned: bool = False
+    version: int
+
+
+class Voucher(Wire):
+    voucher_id: str
+    code: str
+    type: Literal["FixedAmount", "Percentage"]
+    value: int
+    max_value: int | None = None
+    min_order_amount: int
+    starts_at: datetime
+    ends_at: datetime
+    remaining: int
+    livestream_id: str | None = None
+    target_account_id: str | None = None
+    in_wallet: bool | None = None
+
+
+class Snapshot(Wire):
+    cursor: str
+    live: Live
+    items: list[CartItem] = Field(default_factory=list)
+    vouchers: list[Voucher] = Field(default_factory=list)
+
+
+class QuoteLine(Wire):
+    live_product_id: str
+    unit_price: int
+    quantity: int
+    stock: int
     version: int
 
 
@@ -112,9 +155,9 @@ class Quote(Wire):
     shipping_fee: int
     total: int
     voucher_applied: str | None = None
-    reasons: list[str] = []
-    price_version: str
+    reasons: list[str] = Field(default_factory=list)
     expires_at: datetime
+    lines: list[QuoteLine] = Field(default_factory=list)
 
 
 class Question(Wire):
@@ -136,13 +179,70 @@ class ResolvedLink(Wire):
 
 class Order(Wire):
     order_id: str
+    order_code: str
+    operation_id: str
     status: str
     total: int
+    created_at: datetime
 
 
 class GrantInfo(Wire):
     grant_token: str
     account_id: str
     scopes: list[str]
-    limits: dict[str, Any] = {}
+    limits: dict[str, Any] = Field(default_factory=dict)
     expires_at: datetime
+
+
+class MediaToken(Wire):
+    url: str
+    token: str
+    identity: str
+    host_identity: str
+    expires_at: datetime
+
+
+class SellerSpeech(Wire):
+    speech_id: str
+    text: str
+    started_at: datetime
+    ended_at: datetime
+    pinned_live_product_id: str | None = None
+
+
+class Offer(Wire):
+    quote: Quote
+    voucher_code: str | None = None
+
+
+class ConfirmCard(Wire):
+    card_id: str
+    live_product_id: str
+    offer: Offer
+    total: int
+    expires_at: datetime
+    evidence: list[str] = Field(default_factory=list)
+
+
+class WorldModel(Wire):
+    live: Live | None = None
+    cart: dict[str, CartItem] = Field(default_factory=dict)
+    pinned: str | None = None
+    pinned_history: list[tuple[datetime, str | None]] = Field(default_factory=list)
+    live_vouchers: dict[str, Voucher] = Field(default_factory=dict)
+    live_status: str = "live"
+
+
+class InboxItem(Wire):
+    kind: Literal["snapshot", "event", "speech", "timer", "user"]
+    payload: Any
+    received_at: datetime
+
+
+class Decision(Wire):
+    action: Literal["STOP", "WAIT", "ASK_SELLER", "ASK_USER", "PROPOSE", "PLACE_ORDER", "NOTIFY"]
+    live_product_id: str | None = None
+    attribute: str | None = None
+    offer: Offer | None = None
+    reason_code: str
+    data: dict[str, Any] = Field(default_factory=dict)
