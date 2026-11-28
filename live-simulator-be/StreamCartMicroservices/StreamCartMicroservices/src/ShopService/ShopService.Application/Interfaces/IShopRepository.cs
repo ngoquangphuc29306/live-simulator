@@ -42,10 +42,6 @@ namespace ShopService.Application.Interfaces
         /// </summary>
         Task<Shop?> GetByIdForAccountAsync(Guid shopId, Guid accountId);
 
-        /// <summary>
-        /// Lấy danh sách shop mà account là thành viên
-        /// </summary>
-        Task<IEnumerable<Shop>> GetShopsByAccountIdAsync(Guid accountId);
 
         /// <summary>
         /// Lấy danh sách shop phân trang

@@ -82,19 +82,6 @@ namespace ShopService.Infrastructure.Repositories
                            EF.Functions.ILike(s.ShopName, $"%{nameQuery}%"))
                 .ToListAsync();
         }
-        public async Task<IEnumerable<Shop>> GetShopsByAccountIdAsync(Guid accountId)
-        {
-            // Use DbSet<Shop> with FromSqlRaw to ensure proper column mapping
-            var shops = await _context.Shops
-                .FromSqlRaw(@"
-            SELECT s.* FROM shops s
-            INNER JOIN accounts a ON a.shop_id = s.id
-            WHERE a.id = {0} AND s.is_deleted = false AND a.is_deleted = false",
-                        accountId)
-                .ToListAsync();
-
-            return shops;
-        }
         public async Task<PagedResult<Shop>> GetPagedShopsAsync(
             int pageNumber, 
             int pageSize, 

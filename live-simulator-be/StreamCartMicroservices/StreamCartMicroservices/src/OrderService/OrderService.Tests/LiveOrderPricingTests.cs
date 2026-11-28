@@ -23,6 +23,40 @@ public class LiveOrderPricingTests
     }
 
     [Fact]
+    public async Task Quote_VoucherOtherLive()
+    {
+        _sales.Voucher = FakeSales.Fixed200k() with { LivestreamId = Guid.NewGuid() };
+        var quote = await Quote("LIVE200K");
+        Assert.Equal((0L, 1_610_000L), (quote.Discount, quote.Total));
+        Assert.Equal(["VOUCHER_INVALID:WRONG_LIVESTREAM"], quote.Reasons);
+    }
+
+    [Fact]
+    public async Task Quote_VoucherOtherAccount()
+    {
+        _sales.Voucher = FakeSales.Fixed200k() with { TargetAccountId = Guid.NewGuid() };
+        Assert.Equal(["VOUCHER_INVALID:NOT_TARGETED"], (await Quote("LIVE200K")).Reasons);
+    }
+
+    [Fact]
+    public async Task Quote_OtherAccountsCodeRevealsNothingAboutIt()
+    {
+        // Spent and below the minimum order too: the answer must still only say it is not theirs.
+        _sales.Voucher = FakeSales.Fixed200k() with { TargetAccountId = Guid.NewGuid(), Remaining = 0, MinOrderAmount = 99_000_000m };
+        Assert.Equal(["VOUCHER_INVALID:NOT_TARGETED"], (await Quote("LIVE200K")).Reasons);
+    }
+
+    [Fact]
+    public async Task Quote_VoucherOfThisLiveAndAccount()
+    {
+        var me = Guid.NewGuid();
+        _sales.Voucher = FakeSales.Fixed200k() with { LivestreamId = FakeSales.Live, TargetAccountId = me };
+        var quote = await new LiveOrderPricing(_sales).QuoteAsync(
+            FakeSales.Live, new[] { new LiveQuoteItem(FakeSales.Fryer, 1) }, "LIVE200K", me);
+        Assert.Equal(200_000, quote.Discount);
+    }
+
+    [Fact]
     public async Task Quote_Voucher200k()
     {
         _sales.Voucher = FakeSales.Fixed200k();

@@ -201,7 +201,7 @@ namespace OrderService.Application.Services
                 }
             }
 
-            if (quote.VoucherId is { } voucherId && !await _sales.UseVoucherAsync(voucherId, request.OperationId))
+            if (quote.VoucherId is { } voucherId && !await _sales.UseVoucherAsync(voucherId, request.OperationId, request.AccountId))
                 throw await RejectAsync(order, "VOUCHER_EXHAUSTED", quote);
 
             var by = request.AccountId.ToString();

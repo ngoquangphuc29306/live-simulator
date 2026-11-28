@@ -31,7 +31,8 @@ namespace ShopService.Application.Handlers.Voucher
                 request.Type,
                 request.IsExpired,
                 request.PageNumber,
-                request.PageSize);
+                request.PageSize,
+                request.IncludePrivate);
 
             // Lấy thông tin shop
             var shop = await _shopRepository.GetByIdAsync(request.ShopId.ToString());
@@ -40,6 +41,8 @@ namespace ShopService.Application.Handlers.Voucher
             var voucherDtos = pagedVouchers.Items.Select(v => new ShopVoucherDto
             {
                 Id = v.Id,
+                LivestreamId = v.LivestreamId,
+                TargetAccountId = v.TargetAccountId,
                 ShopId = v.ShopId,
                 Code = v.Code,
                 Description = v.Description,

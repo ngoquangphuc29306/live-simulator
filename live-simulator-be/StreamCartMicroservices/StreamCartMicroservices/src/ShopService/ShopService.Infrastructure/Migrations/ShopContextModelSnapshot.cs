@@ -425,6 +425,35 @@ namespace ShopService.Infrastructure.Migrations
                     b.ToTable("Shop_memberships", (string)null);
                 });
 
+            modelBuilder.Entity("ShopService.Domain.Entities.CustomerVoucher", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("ClaimedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("OrderId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("UsedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("VoucherId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccountId", "VoucherId")
+                        .IsUnique();
+
+                    b.ToTable("customer_vouchers", (string)null);
+                });
+
             modelBuilder.Entity("ShopService.Domain.Entities.ShopVoucher", b =>
                 {
                     b.Property<Guid>("Id")
@@ -483,6 +512,10 @@ namespace ShopService.Infrastructure.Migrations
                         .HasColumnType("character varying(50)")
                         .HasColumnName("last_modified_by");
 
+                    b.Property<Guid?>("LivestreamId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("livestream_id");
+
                     b.Property<decimal?>("MaxValue")
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("max_value");
@@ -500,6 +533,10 @@ namespace ShopService.Infrastructure.Migrations
                     b.Property<DateTime>("StartDate")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("start_date");
+
+                    b.Property<Guid?>("TargetAccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("target_account_id");
 
                     b.Property<string>("Type")
                         .IsRequired()
@@ -551,6 +588,9 @@ namespace ShopService.Infrastructure.Migrations
                         .HasColumnType("character varying(200)");
 
                     b.Property<Guid>("VoucherId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("AccountId")
                         .HasColumnType("uuid");
 
                     b.Property<DateTime>("UsedAt")

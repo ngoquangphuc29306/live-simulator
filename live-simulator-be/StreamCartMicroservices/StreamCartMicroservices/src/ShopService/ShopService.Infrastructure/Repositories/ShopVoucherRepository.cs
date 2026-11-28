@@ -78,11 +78,15 @@ namespace ShopService.Infrastructure.Repositories
             VoucherType? type = null,
             bool? isExpired = null,
             int pageNumber = 1,
-            int pageSize = 10)
+            int pageSize = 10,
+            bool includePrivate = true)
         {
             var query = _context.Set<ShopVoucher>()
                 .Include(v => v.Shop)
                 .Where(v => !v.IsDeleted);
+
+            if (!includePrivate)
+                query = query.Where(v => v.TargetAccountId == null);
 
             if (shopId.HasValue)
                 query = query.Where(v => v.ShopId == shopId.Value);
@@ -143,6 +147,8 @@ namespace ShopService.Infrastructure.Repositories
                     .Include(v => v.Shop)
                     .Where(v => 
                                !v.IsDeleted &&
+                               v.LivestreamId == null &&
+                               v.TargetAccountId == null &&
                                v.StartDate <= now &&
                                v.EndDate >= now &&
                                v.UsedQuantity < v.AvailableQuantity &&

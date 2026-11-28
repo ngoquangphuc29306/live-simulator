@@ -7,6 +7,8 @@ namespace ShopService.Application.DTOs.Voucher
     {
         public Guid Id { get; set; }
         public Guid ShopId { get; set; }
+        public Guid? LivestreamId { get; set; }
+        public Guid? TargetAccountId { get; set; }
         public string Code { get; set; } = string.Empty;
         public string Description { get; set; } = string.Empty;
         public VoucherType Type { get; set; }

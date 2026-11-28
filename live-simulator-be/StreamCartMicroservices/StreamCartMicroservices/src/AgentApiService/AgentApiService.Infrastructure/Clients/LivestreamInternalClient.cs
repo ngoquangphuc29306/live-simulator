@@ -57,8 +57,11 @@ public sealed class LivestreamInternalClient(HttpClient http, InternalJwt jwt) :
         if (data.Either("livestreamId", "liveId").As<Guid>() != live)
             throw ApiException.NotFound();
         var version = requireVersion ? data.Field("version").As<long>() : 0;
+        // LivestreamService writes "" for no variant. Only here: elsewhere an empty id must not read as "no owner".
+        var variantId = data.Field("variantId");
+        Guid? variant = variantId.Text() == "" ? null : variantId.OptionalGuid();
         return new(data.Either("liveProductId", "id").As<Guid>(), data.Field("productId").As<Guid>(),
-            data.Field("variantId").OptionalGuid(), data.Either("name", "productName").Text(),
+            variant, data.Either("name", "productName").Text(),
             data.Field("price").Vnd(), data.Field("originalPrice").Vnd(), data.Field("stock").As<int>(),
             data.Either("isPinned", "isPin").As<bool>(), version);
     }

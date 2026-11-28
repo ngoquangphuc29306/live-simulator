@@ -53,6 +53,8 @@ namespace ShopService.Application.Handlers.Voucher
             return new ShopVoucherDto
             {
                 Id = voucher.Id,
+                LivestreamId = voucher.LivestreamId,
+                TargetAccountId = voucher.TargetAccountId,
                 ShopId = voucher.ShopId,
                 Code = voucher.Code,
                 Description = voucher.Description,

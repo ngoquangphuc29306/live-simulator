@@ -5,7 +5,7 @@ using ShopService.Infrastructure.Services;
 
 namespace ShopService.Api.Controllers
 {
-    public record UseVoucherRequest([Required, StringLength(200)] string OperationId);
+    public record UseVoucherRequest([Required, StringLength(200)] string OperationId, Guid? AccountId = null);
 
     // Under /internal so the gateway never routes it.
     [ApiController]
@@ -33,6 +33,6 @@ namespace ShopService.Api.Controllers
 
         [HttpPost("vouchers/{voucherId:guid}/use")]
         public async Task<IActionResult> Use(Guid voucherId, [FromBody] UseVoucherRequest request) =>
-            await _vouchers.UseAsync(voucherId, request.OperationId) ? Ok() : Conflict(new { code = "VOUCHER_EXHAUSTED" });
+            await _vouchers.UseAsync(voucherId, request.OperationId, request.AccountId) ? Ok() : Conflict(new { code = "VOUCHER_EXHAUSTED" });
     }
 }

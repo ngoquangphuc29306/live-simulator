@@ -43,7 +43,7 @@ namespace OrderService.Application.Services
             if (code != null)
             {
                 var voucher = pricing.Voucher;
-                var problem = Check(voucher, sale.ShopId, subtotal, now);
+                var problem = Check(voucher, sale.ShopId, livestreamId, accountId, subtotal, now);
                 if (problem != null)
                 {
                     reasons.Add($"VOUCHER_INVALID:{problem}");
@@ -66,10 +66,13 @@ namespace OrderService.Application.Services
             };
         }
 
-        private static string? Check(VoucherRule? voucher, Guid shopId, long subtotal, DateTime now)
+        private static string? Check(VoucherRule? voucher, Guid shopId, Guid livestreamId, Guid accountId, long subtotal, DateTime now)
         {
             if (voucher == null) return "NOT_FOUND";
             if (voucher.ShopId != shopId) return "WRONG_SHOP";
+            // Before the checks below, which would otherwise describe a code that is not the caller's.
+            if (voucher.TargetAccountId is { } target && target != accountId) return "NOT_TARGETED";
+            if (voucher.LivestreamId is { } live && live != livestreamId) return "WRONG_LIVESTREAM";
             if (!voucher.IsActive || voucher.StartDate > now) return "INACTIVE";
             if (voucher.EndDate <= now) return "EXPIRED";
             if (voucher.Remaining <= 0) return "EXHAUSTED";

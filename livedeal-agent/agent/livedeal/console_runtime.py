@@ -20,7 +20,7 @@ from livedeal.graph import make_serde
 from livedeal.llm import LlmGateway, LlmProtocol, make_chat_model, parse_request as llm_parse_request
 from livedeal.models import ConfirmCard, SellerSpeech, ShoppingTask, TaskState, WorldModel
 from livedeal.platform_client import AgentApiClient
-from livedeal.runtime import Supervisor, TaskLimitError, open_postgres_checkpointer
+from livedeal.runtime import TERMINAL_STATES, Supervisor, TaskLimitError, open_postgres_checkpointer
 from livedeal.stt import OpenAiSpeechToText, SpeechToText
 
 log = logging.getLogger(__name__)
@@ -181,13 +181,11 @@ class LiveConsoleRuntime:
     async def startup(self) -> None:
         checkpointer = self._injected_checkpointer
         if checkpointer is None:
-            try:
-                checkpointer = await self._exit_stack.enter_async_context(
-                    open_postgres_checkpointer(self.settings.database_url)
-                )
-            except Exception as exc:
-                log.warning("Falling back to MemorySaver because Postgres checkpointer failed: %s", exc)
-                checkpointer = MemorySaver(serde=make_serde())
+            # Fail loudly: a silent in-memory fallback loses every task and order in flight on restart.
+            # On Windows run uvicorn with --loop asyncio:SelectorEventLoop (psycopg cannot use Proactor).
+            checkpointer = await self._exit_stack.enter_async_context(
+                open_postgres_checkpointer(self.settings.database_url)
+            )
 
         self._supervisor = Supervisor(
             checkpointer=checkpointer,
@@ -334,4 +332,13 @@ class LiveConsoleRuntime:
     async def get_state(self, task_id: str) -> dict[str, Any] | None:
         sup = self._ensure_supervisor()
         raw = await sup.get_state(task_id)
-        return adapt_state_for_console(raw)
+        running = task_id in sup._workers
+        # Right after Start the worker has no checkpoint yet; None would make the Console call the task lost.
+        if raw is None:
+            return {"status": str(TaskState.WATCHING), "reasons": []} if running else None
+        view = adapt_state_for_console(raw)
+        # A crashed worker leaves a running-looking checkpoint. An order in flight stays visible as it is.
+        if not running and view["status"] not in TERMINAL_STATES and raw.get("pending_order") is None:
+            view["status"] = str(TaskState.ENDED)
+            view["reasons"] = ["WORKER_LOST"]
+        return view

@@ -88,6 +88,8 @@ namespace LivestreamService.Api.Controllers
         /// <summary>
         /// Get a livestream by ID
         /// </summary>
+        private Guid? CallerId() => User.Identity?.IsAuthenticated == true ? _currentUserService.GetUserId() : null;
+
         [HttpGet("{id}")]
        // [Authorize]
         [ProducesResponseType(typeof(ApiResponse<LivestreamDTO>), 200)]
@@ -98,6 +100,7 @@ namespace LivestreamService.Api.Controllers
             {
                 var query = new GetLivestreamByIdQuery { Id = id };
                 var result = await _mediator.Send(query);
+                result?.HideHostSecretsFrom(CallerId());
 
                 if (result == null)
                 {
@@ -184,7 +187,8 @@ namespace LivestreamService.Api.Controllers
                     ActualStartTime = livestream.ActualStartTime,
                     ActualEndTime = livestream.ActualEndTime,
                     Status = livestream.Status,
-                    StreamKey = livestream.StreamKey,
+                    // The stream key broadcasts: never to a viewer or support member.
+                    StreamKey = isHost || livestream.SellerId == userId ? livestream.StreamKey : null,
                     PlaybackUrl = livestream.PlaybackUrl,
                     LivekitRoomId = livestream.LivekitRoomId,
                     JoinToken = token,
@@ -217,6 +221,7 @@ namespace LivestreamService.Api.Controllers
             {
                 var query = new GetActiveLivestreamsQuery { IncludePromotedOnly = promotedOnly };
                 var result = await _mediator.Send(query);
+                result?.ForEach(live => live.HideHostSecretsFrom(CallerId()));
 
                 return Ok(ApiResponse<List<LivestreamDTO>>.SuccessResult(result, "Active livestreams retrieved successfully"));
             }
@@ -240,6 +245,7 @@ namespace LivestreamService.Api.Controllers
             {
                 var query = new GetUpcomingLivestreamsQuery { IncludePromotedOnly = promotedOnly };
                 var result = await _mediator.Send(query);
+                result?.ForEach(live => live.HideHostSecretsFrom(CallerId()));
 
                 return Ok(ApiResponse<List<LivestreamDTO>>.SuccessResult(result, "Upcoming livestreams retrieved successfully"));
             }
@@ -263,6 +269,7 @@ namespace LivestreamService.Api.Controllers
             {
                 var query = new GetSellerLivestreamsQuery { SellerId = sellerId };
                 var result = await _mediator.Send(query);
+                result?.ForEach(live => live.HideHostSecretsFrom(CallerId()));
 
                 return Ok(ApiResponse<List<LivestreamDTO>>.SuccessResult(result, "Seller livestreams retrieved successfully"));
             }
@@ -286,6 +293,7 @@ namespace LivestreamService.Api.Controllers
             {
                 var query = new GetShopLivestreamsQuery { ShopId = shopId };
                 var result = await _mediator.Send(query);
+                result?.ForEach(live => live.HideHostSecretsFrom(CallerId()));
 
                 return Ok(ApiResponse<List<LivestreamDTO>>.SuccessResult(result, "Shop livestreams retrieved successfully"));
             }

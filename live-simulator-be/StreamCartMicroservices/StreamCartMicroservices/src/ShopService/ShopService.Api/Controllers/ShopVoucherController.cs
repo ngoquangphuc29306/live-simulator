@@ -21,17 +21,27 @@ namespace ShopService.Api.Controllers
     {
         private readonly IMediator _mediator;
         private readonly ICurrentUserService _currentUserService;
+        private readonly ShopService.Infrastructure.Services.VoucherWalletService _vouchers;
+        private readonly VoucherAnnouncer _announcer;
         private readonly ILogger<ShopVoucherController> _logger;
 
         public ShopVoucherController(
             IMediator mediator,
             ICurrentUserService currentUserService,
-            ILogger<ShopVoucherController> logger)
+            ILogger<ShopVoucherController> logger,
+            ShopService.Infrastructure.Services.VoucherWalletService vouchers,
+            VoucherAnnouncer announcer)
         {
+            _announcer = announcer;
+            _vouchers = vouchers;
             _mediator = mediator;
             _currentUserService = currentUserService;
             _logger = logger;
         }
+        // Another shop's voucher answers like a missing one.
+        private async Task<bool> OwnsVoucherAsync(Guid id) =>
+            Guid.TryParse(_currentUserService.GetShopId(), out var shopId) && await _vouchers.OwnsAsync(id, shopId);
+
         [HttpPost("vouchers/available")]
         [AllowAnonymous] // Customer không cần đăng nhập để xem voucher
         [ProducesResponseType(typeof(ApiResponse<List<CustomerVoucherResponseDto>>), 200)]
@@ -115,7 +125,11 @@ namespace ShopService.Api.Controllers
         {
             try
             {
-                var query = new GetActiveVouchersByShopQuery { ShopId = shopId };
+                var query = new GetActiveVouchersByShopQuery
+                {
+                    ShopId = shopId,
+                    CallerAccountId = User.Identity?.IsAuthenticated == true ? _currentUserService.GetUserId() : null
+                };
                 var result = await _mediator.Send(query);
                 return Ok(ApiResponse<List<ShopVoucherDto>>.SuccessResult(result, "Lấy danh sách voucher thành công"));
             }
@@ -159,7 +173,8 @@ namespace ShopService.Api.Controllers
         /// Áp dụng voucher cho đơn hàng
         /// </summary>
         [HttpPost("vouchers/{code}/apply")]
-        [Authorize]
+        // Spends a use with no order behind it, so only the order service may call it.
+        [Authorize(Policy = "Internal")]
         [ProducesResponseType(typeof(ApiResponse<VoucherApplicationDto>), 200)]
         public async Task<ActionResult<VoucherApplicationDto>> ApplyVoucher(string code, [FromBody] ApplyVoucherDto request)
         {
@@ -215,6 +230,7 @@ namespace ShopService.Api.Controllers
                     StartDate = request.StartDate,
                     EndDate = request.EndDate,
                     AvailableQuantity = request.AvailableQuantity,
+                    TargetAccountId = request.TargetAccountId,
                     CreatedBy = userId.ToString()
                 };
 
@@ -238,6 +254,9 @@ namespace ShopService.Api.Controllers
         [ProducesResponseType(typeof(ApiResponse<object>), 400)]
         public async Task<ActionResult<ShopVoucherDto>> UpdateVoucher(Guid id, [FromBody] UpdateShopVoucherDto request)
         {
+            if (!await OwnsVoucherAsync(id))
+                return NotFound(ApiResponse<object>.ErrorResult("Không tìm thấy voucher"));
+
             if (!ModelState.IsValid)
                 return BadRequest(ApiResponse<object>.ErrorResult("Dữ liệu không hợp lệ"));
 
@@ -276,6 +295,9 @@ namespace ShopService.Api.Controllers
         [ProducesResponseType(typeof(ApiResponse<bool>), 200)]
         public async Task<ActionResult> DeleteVoucher(Guid id)
         {
+            if (!await OwnsVoucherAsync(id))
+                return NotFound(ApiResponse<object>.ErrorResult("Không tìm thấy voucher"));
+
             try
             {
                 var userId = _currentUserService.GetUserId();
@@ -330,6 +352,9 @@ namespace ShopService.Api.Controllers
         [ProducesResponseType(typeof(ApiResponse<bool>), 200)]
         public async Task<ActionResult> ActivateVoucher(Guid id)
         {
+            if (!await OwnsVoucherAsync(id))
+                return NotFound(ApiResponse<object>.ErrorResult("Không tìm thấy voucher"));
+
             try
             {
                 var userId = _currentUserService.GetUserId();
@@ -357,6 +382,9 @@ namespace ShopService.Api.Controllers
         [ProducesResponseType(typeof(ApiResponse<bool>), 200)]
         public async Task<ActionResult> DeactivateVoucher(Guid id)
         {
+            if (!await OwnsVoucherAsync(id))
+                return NotFound(ApiResponse<object>.ErrorResult("Không tìm thấy voucher"));
+
             try
             {
                 var userId = _currentUserService.GetUserId();
@@ -367,6 +395,7 @@ namespace ShopService.Api.Controllers
                 };
 
                 var result = await _mediator.Send(command);
+                await _announcer.AnnounceAsync(id, started: false);
                 return Ok(ApiResponse<bool>.SuccessResult(result, "Vô hiệu hóa voucher thành công"));
             }
             catch (Exception ex)
@@ -384,6 +413,9 @@ namespace ShopService.Api.Controllers
         [ProducesResponseType(typeof(ApiResponse<VoucherUsageStatsDto>), 200)]
         public async Task<ActionResult<VoucherUsageStatsDto>> GetVoucherUsageStatistics(Guid id)
         {
+            if (!await OwnsVoucherAsync(id))
+                return NotFound(ApiResponse<object>.ErrorResult("Không tìm thấy voucher"));
+
             try
             {
                 var query = new GetVoucherUsageStatsQuery { VoucherId = id };
@@ -416,6 +448,7 @@ namespace ShopService.Api.Controllers
                 var query = new GetShopVouchersQuery
                 {
                     ShopId = shopId,
+                    IncludePrivate = Guid.TryParse(_currentUserService.GetShopId(), out var own) && own == shopId,
                     IsActive = isActive,
                     Type = type,
                     IsExpired = isExpired,

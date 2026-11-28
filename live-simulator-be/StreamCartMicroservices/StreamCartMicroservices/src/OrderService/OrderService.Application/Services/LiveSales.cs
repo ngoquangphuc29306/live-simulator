@@ -8,7 +8,8 @@ namespace OrderService.Application.Services
     public record LiveSale(Guid LivestreamId, Guid ShopId, bool IsLive, IReadOnlyList<LiveProduct> Products);
 
     public record VoucherRule(Guid Id, string Code, Guid ShopId, bool IsPercentage, decimal Value, decimal? MaxValue,
-        decimal MinOrderAmount, DateTime StartDate, DateTime EndDate, int Remaining, bool IsActive);
+        decimal MinOrderAmount, DateTime StartDate, DateTime EndDate, int Remaining, bool IsActive,
+        Guid? LivestreamId = null, Guid? TargetAccountId = null);
 
     public record ShopPricing(decimal SimulatedShippingFee, VoucherRule? Voucher);
 
@@ -22,7 +23,7 @@ namespace OrderService.Application.Services
         /// <summary>Null when the stock is held, otherwise the error code.</summary>
         Task<string?> ReserveAsync(Guid liveProductId, string operationId, int quantity, int expectedVersion);
         Task ReleaseAsync(string operationId);
-        Task<bool> UseVoucherAsync(Guid voucherId, string operationId);
+        Task<bool> UseVoucherAsync(Guid voucherId, string operationId, Guid accountId);
         /// <summary>The account's default shipping address, or the given address if the account owns it.</summary>
         Task<ParcelAddress?> GetDeliveryAddressAsync(Guid accountId, Guid? addressId);
         Task<ParcelAddress?> GetShopAddressAsync(Guid shopId);

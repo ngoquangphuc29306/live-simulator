@@ -37,6 +37,12 @@ namespace ShopService.Domain.Entities
 
         public bool IsActive { get; private set; }
 
+        /// <summary>Set when the seller releases the voucher in a live; it then only works on that live's orders.</summary>
+        public Guid? LivestreamId { get; private set; }
+
+        /// <summary>A private code: only this account may see or use it.</summary>
+        public Guid? TargetAccountId { get; private set; }
+
         // Foreign Key
         [Required]
         public Guid ShopId { get; private set; }
@@ -56,7 +62,8 @@ namespace ShopService.Domain.Entities
             DateTime startDate,
             DateTime endDate,
             int availableQuantity,
-            decimal? maxValue = null) : base()
+            decimal? maxValue = null,
+            Guid? targetAccountId = null) : base()
         {
             if (string.IsNullOrWhiteSpace(code))
                 throw new ArgumentException("Mã voucher không được để trống", nameof(code));
@@ -74,6 +81,7 @@ namespace ShopService.Domain.Entities
                 throw new ArgumentException("Số lượng voucher phải lớn hơn 0", nameof(availableQuantity));
 
             ShopId = shopId;
+            TargetAccountId = targetAccountId;
             Code = code.ToUpper().Trim();
             Description = description?.Trim() ?? string.Empty;
             Type = type;
@@ -193,6 +201,15 @@ namespace ShopService.Domain.Entities
         {
             IsActive = true;
             SetModifier(modifier ?? "System");
+        }
+
+        /// <summary>Usable without naming a live or an account; the only kind the web (non-live) paths handle.</summary>
+        public bool IsPublic => LivestreamId == null && TargetAccountId == null;
+
+        public void Launch(Guid livestreamId, string? modifier = null)
+        {
+            LivestreamId = livestreamId;
+            Activate(modifier);
         }
 
         public void Deactivate(string? modifier = null)

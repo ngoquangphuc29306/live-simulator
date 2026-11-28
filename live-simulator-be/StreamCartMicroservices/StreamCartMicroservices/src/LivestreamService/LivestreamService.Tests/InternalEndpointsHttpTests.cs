@@ -17,6 +17,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
 using Moq;
+using LivestreamService.Application.Interfaces;
 using Shared.Common.Extensions;
 using Xunit;
 
@@ -46,6 +47,7 @@ public class InternalEndpointsHttpTests : IAsyncLifetime
         builder.Services.AddScoped<StockReservationService>();
         var hub = new Mock<IHubContext<SignalRChatHub>> { DefaultValue = DefaultValue.Mock };
         builder.Services.AddSingleton(hub.Object);
+        builder.Services.AddSingleton(new Mock<ILivestreamChatRepository>().Object);
         _app = builder.Build();
         _app.UseAuthentication();
         _app.UseAuthorization();

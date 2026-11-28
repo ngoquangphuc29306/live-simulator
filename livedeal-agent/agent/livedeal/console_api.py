@@ -18,7 +18,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 
 from livedeal.config import Settings
-from livedeal.db import Database, Grant, Task, TraceLogger
+from livedeal.db import Database, Grant, Task, Trace, TraceLogger
+from livedeal.gateway import ATTRIBUTE_LABEL
 from livedeal.models import HardConstraints, Permissions, ProductQuery, ShoppingTask, SpecConstraint
 from livedeal.platform_client import AgentApiClient, PlatformError
 
@@ -29,6 +30,174 @@ NOT_RUNNING = {"DRAFT", "ORDERED", "CANCELLED", "ENDED"}
 FINISHED = {"ORDERED", "CANCELLED", "ENDED"}
 SCOPE_FOR = {"ask_seller": "live.comment", "add_to_cart": "cart.write", "place_order": "order", "claim_voucher": "voucher.claim"}
 STATE_KEYS = ("status", "evaluation", "candidate", "card", "question_for_user", "order", "reasons")
+
+
+# ---- what the buyer reads (spec 8.9) ---------------------------------------
+# The runtime records codes; the sentences live here so they can be tested.
+
+SPEC_NAME = {"capacity_liter": ("Dung tích", " L"), "warranty_months": ("Bảo hành", " tháng"),
+             "power_w": ("Công suất", " W"), "color": ("Màu", ""), "size": ("Size", ""),
+             "storage_gb": ("Bộ nhớ", " GB"), "weight_kg": ("Khối lượng", " kg")}
+OPERATOR = {">=": "≥ ", "<=": "≤ ", ">": "> ", "<": "< ", "==": "", "in": "thuộc "}
+REFUSED = {"PRICE_CHANGED": "giá hoặc sản phẩm vừa đổi", "OUT_OF_STOCK": "hết hàng", "LIVE_ENDED": "live đã kết thúc",
+           "VOUCHER_INVALID": "mã giảm giá không dùng được", "VOUCHER_EXHAUSTED": "mã giảm giá đã hết lượt",
+           "NO_DEFAULT_ADDRESS": "tài khoản chưa có địa chỉ mặc định, hãy thêm trên nền tảng",
+           "LIMIT_EXCEEDED": "vượt giới hạn của kết nối", "PAYMENT_NOT_ALLOWED": "kết nối không cho phép cách thanh toán này",
+           "SCOPE_MISSING": "kết nối không có quyền đặt đơn",
+           "GRANT_REVOKED": "kết nối đã hết hiệu lực, hãy kết nối lại", "GRANT_EXPIRED": "kết nối đã hết hiệu lực, hãy kết nối lại"}
+LOST = "Không còn dữ liệu của task này: Agent không đọc được live hoặc đã khởi động lại. Cần thì tạo task mới"
+NOTES = {
+    "OUT_OF_QUESTIONS": "Đã hỏi hết lượt, vẫn đang nghe người bán",
+    "CONFIRM_TIMEOUT": "Thẻ xác nhận đã hết hạn",
+    "CARD_EXPIRED": "Thẻ xác nhận đã hết hạn",
+    "CARD_INVALIDATED": "Đề xuất trước không còn đúng",
+    "CONFIRM_TOTAL_CHANGED": "Tổng tiền đã đổi, chờ đề xuất mới",
+    "CONSTRAINT_NO_LONGER_MET": "Sản phẩm không còn đạt điều kiện",
+    "ITEM_REMOVED": "Sản phẩm đã bị gỡ khỏi live",
+    "USER_REJECTED": "Bạn đã từ chối đề xuất",
+    "USER_STOPPED": "Bạn đã dừng task",
+    "TASK_DEADLINE": "Đã hết thời gian theo dõi",
+    "ORDER_RESULT_UNKNOWN": "Chưa rõ đơn đã đặt được chưa, hãy kiểm tra đơn trên nền tảng",
+    "GRANT_REVOKED": "Kết nối đã bị thu hồi",
+    "TASK_OR_LIVE_STOPPED": "Task hoặc live đã dừng",
+    "PERMISSION_DENIED": "Task không có quyền đặt đơn",
+    "CARD_NOT_FOUND": "Thẻ xác nhận không còn nữa",
+    "WORKER_LOST": "Task dừng do lỗi. Hãy tạo task mới",
+}
+# Why a pressed "Xác nhận" did not place the order (graph.perceive writes these as the reason code).
+CONFIRM_FAILURES = {"CONFIRM_TOTAL_CHANGED", "CARD_EXPIRED", "ITEM_REMOVED", "CONSTRAINT_NO_LONGER_MET",
+                    "TASK_OR_LIVE_STOPPED", "PERMISSION_DENIED", "CARD_NOT_FOUND"}
+SENTENCES = {
+    ("perceive", "SNAPSHOT_APPLIED"): "Đã vào live, đang theo dõi",
+    ("perceive", "LIVE_STARTED"): "Live đã bắt đầu",
+    ("perceive", "LIVE_ENDED"): "Live đã kết thúc",
+    ("perceive", "LIVE_PRODUCT_ADDED"): "Shop thêm sản phẩm vào live",
+    ("perceive", "LIVE_PRODUCT_CHANGED"): "Shop vừa đổi sản phẩm trong live (ghim, giá hoặc tồn)",
+    ("perceive", "LIVE_PRODUCT_REMOVED"): "Shop gỡ một sản phẩm khỏi live",
+    ("perceive", "LIVE_VOUCHER_STARTED"): "Shop vừa tung mã giảm giá",
+    ("perceive", "LIVE_VOUCHER_ENDED"): "Một mã giảm giá đã tắt",
+    ("perceive", "ORDER_STATUS_CHANGED"): "Trạng thái đơn đã đổi",
+    ("perceive", "GRANT_REVOKED"): NOTES["GRANT_REVOKED"],
+    ("perceive", "SPEECH_SWITCHED_PIN"): "Shop đã chuyển món, sẽ hỏi lại kèm tên sản phẩm",
+    ("perceive", "SPEECH_LLM_SKIPPED"): "Đã hết lượt phân tích lời người bán",
+    ("perceive", "TIMER_QUESTION_TIMEOUT"): "Shop chưa trả lời câu hỏi",
+    ("perceive", "CONFIRM_VERIFIED"): "Bạn đã xác nhận, giá và điều kiện vẫn đúng",
+    ("perceive", "USER_REJECTED"): NOTES["USER_REJECTED"],
+    ("perceive", "USER_STOPPED"): NOTES["USER_STOPPED"],
+    ("act", "ASK_USER"): "Cần bạn trả lời trên màn hình",
+    ("perceive", "PERMISSION_DECLINED"): "Bạn đã từ chối cấp quyền, Agent sẽ không hỏi lại",
+    ("runtime", "TURN_ERROR"): "Gặp lỗi khi xử lý một sự kiện, vẫn tiếp tục theo dõi",
+    ("act", "OUT_OF_QUESTIONS"): NOTES["OUT_OF_QUESTIONS"],
+    ("act", "OVER_BUDGET_WAITING"): "Đủ thông số nhưng vượt giá tối đa, chờ giảm giá hoặc mã",
+    ("act", "STOPPED"): "Task đã dừng",
+    ("act", "LIVE_ENDED"): "Live đã kết thúc, task dừng",
+    ("send_order", "ORDER_SUCCESS"): "Đã đặt đơn thành công",
+    ("send_order", "ORDER_TRANSIENT_ERROR"): "Chưa đặt được đơn do lỗi tạm thời, sẽ kiểm tra rồi thử lại",
+    ("reconcile_order", "ORDER_RECONCILED_FOUND"): "Đã tìm thấy đơn trên nền tảng",
+    ("reconcile_order", "ORDER_RESULT_UNKNOWN"): NOTES["ORDER_RESULT_UNKNOWN"],
+    ("reconcile_order", "RECONCILE_ERROR"): "Chưa kiểm tra được đơn, sẽ thử lại",
+    ("reconcile_order", "RECONCILE_RESEND"): "Chưa thấy đơn, gửi lại đúng yêu cầu cũ",
+    ("reconcile_order", "RECONCILE_ONLY_STOPPED"): "Task đã dừng, chỉ kiểm tra xem đơn có được tạo không",
+    ("listener", "LISTENER_STOPPED_AUTH"): "Không còn quyền nghe live",
+    ("act", "USER_REJECTED_STOP"): "Bạn đã từ chối và dừng task",
+    ("send_order", "ORDER_UNSUPPORTED"): "Nền tảng chưa hỗ trợ đặt đơn này",
+    ("listener", "STT_ERROR"): "Không chuyển được giọng nói thành chữ",
+    ("listener", "LISTENER_DISCONNECTED"): "Mất kết nối âm thanh, đang nối lại",
+    ("listener", "MEDIA_TOKEN_ERROR"): "Chưa vào được kênh âm thanh của live",
+    ("listener", "LISTEN_CAP_REACHED"): "Đã nghe đủ thời gian tối đa",
+}
+# The decision codes of policy.decide(): each one shows up again as an action.
+DECISIONS = {"ORDERING_IN_PROGRESS", "ALREADY_ORDERED", "LIVE_ENDED", "STOPPED", "USER_CONFIRMED", "ASKING_USER",
+             "AWAITING_CONFIRMATION", "AUTO_ORDER_MATCH", "NEED_PERMISSION_PLACE_ORDER", "CONFIRM_FIRST_MATCH",
+             "WAITING_REPLY", "NEED_PERMISSION_ASK_SELLER", "OUT_OF_QUESTIONS", "OUT_OF_QUESTIONS_WAITING",
+             "QUESTION_COOLDOWN", "MISSING_HARD_SPEC", "OVER_BUDGET_WAITING", "WATCHING", "DUPLICATE_EVENT",
+             "DECLINED_ASK_SELLER", "DECLINED_PLACE_ORDER"}
+# Internal steps and repeats of a row that already has a sentence, matched by the start of the code.
+HIDDEN = {
+    "act": ("ASK_SELLER_", "WATCHING", "WAITING_REPLY", "ASKING_USER", "AWAITING_CONFIRMATION", "QUESTION_COOLDOWN",
+            "OUT_OF_QUESTIONS_WAITING", "ORDERING_IN_PROGRESS", "ALREADY_ORDERED", "DECLINED_"),
+    "gateway": ("ADD_TO_CART_OK", "REMOVE_FROM_CART", "PLACE_ORDER_"),
+    "perceive": ("DUPLICATE_EVENT", "SPEECH_NO_FACTS", "SPEECH_UNRESOLVED", "TIMER_", "USER_", "STALE_ANSWER"),
+    "listener": ("STT_EMPTY",),
+}
+
+
+def money(value: int) -> str:
+    return f"{value:,}".replace(",", ".") + "đ"
+
+
+def condition_label(spec: dict) -> str:
+    name, unit = SPEC_NAME.get(spec["key"], (spec["key"], ""))
+    value = spec["value"]
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, list):
+        value = ", ".join(map(str, value))
+    return f"{name} {OPERATOR.get(spec['op'], '')}{value}{unit}"
+
+
+def evidence_line(item: str) -> str:
+    """`seller_speech:key=value (quote)` or `catalog:key=value`, as the graph writes them."""
+    source, _, rest = item.partition(":")
+    if source == "seller_speech" and "(" in rest:
+        return f"Người bán nói: “{rest.split('(', 1)[1].removesuffix(')')}”"
+    if source == "catalog" and "=" in rest:
+        key, value = rest.split("=", 1)
+        name, unit = SPEC_NAME.get(key, (key, ""))
+        return f"Thông tin sản phẩm: {name} {value}{unit}"
+    return item
+
+
+def note(reason: str) -> str | None:
+    code, _, detail = reason.partition(":")
+    if code == "QUOTE_ERROR":
+        return "Không lấy được giá mới từ nền tảng"
+    if code == "ORDER_REJECTED":
+        return f"Nền tảng từ chối đơn: {REFUSED.get(detail, 'điều kiện đặt đơn không còn đúng')}"
+    return NOTES.get(reason)
+
+
+def describe(node: str, reason_code: str, evidence: list[str], data: dict) -> str | None:
+    """The timeline sentence for one trace row; None keeps an internal step off the screen."""
+    if (node, reason_code) == ("gateway", "ASK_SELLER_SENT") and data.get("text"):
+        return f"Đã hỏi shop: “{data['text']}”"
+    if node == "gateway" and reason_code.startswith("ASK_SELLER_"):
+        return "Chưa gửi được câu hỏi cho shop"
+    if node == "gateway" and reason_code.startswith("ADD_TO_CART_") and reason_code != "ADD_TO_CART_OK":
+        return "Chưa thêm được vào giỏ, vẫn đặt đơn được"
+    if (node, reason_code) == ("perceive", "SPEECH_FACTS_EXTRACTED") and evidence:
+        return f"Người bán: “{evidence[0].split(':', 1)[-1]}”"
+    if (node, reason_code) == ("act", "PROPOSE_CARD") and data.get("total") is not None:
+        voucher = f", đã áp mã {data['voucher']}" if data.get("voucher") else ""
+        return f"Đạt điều kiện: tổng {money(data['total'])}{voucher}. Chờ bạn xác nhận"
+    if (node, reason_code) == ("send_order", "ORDER_REJECTED"):
+        return note(f"ORDER_REJECTED:{data.get('code') or ''}")
+    if node == "perceive" and (reason_code in CONFIRM_FAILURES or reason_code.startswith("QUOTE_ERROR:")):
+        return f"Chưa đặt đơn: {note(reason_code)}"
+    if sentence := SENTENCES.get((node, reason_code)):
+        return sentence
+    # Any other reconcile code is the platform refusing the lookup, so nobody knows if the order exists.
+    if node == "reconcile_order":
+        return NOTES["ORDER_RESULT_UNKNOWN"]
+    if (node in ("evaluate", "prepare_order") or (node == "decide" and reason_code in DECISIONS)
+            or reason_code.startswith(HIDDEN.get(node, ()))):
+        return None
+    # A code this table does not know is shown as it is rather than silently lost.
+    return " · ".join(evidence) or reason_code
+
+
+def present(task: dict, state: dict) -> dict:
+    """Swaps the runtime's codes in a state view for what the page shows."""
+    specs = task.get("hard", {}).get("specs", [])
+    labels = {ATTRIBUTE_LABEL.get(spec["key"], spec["key"]): condition_label(spec) for spec in specs}
+    shown = dict(state)
+    if "evaluation" in shown:
+        shown["evaluation"] = {labels.get(key, key): verdict for key, verdict in shown["evaluation"].items()}
+    if shown.get("card") and shown["card"].get("evidence"):
+        shown["card"] = shown["card"] | {"evidence": [evidence_line(item) for item in shown["card"]["evidence"]]}
+    shown["spec_labels"] = [condition_label(spec) for spec in specs]
+    shown["notes"] = list(dict.fromkeys(text for text in map(note, shown.pop("reasons", [])) if text))
+    return shown
 
 
 class RequestDraft(BaseModel):
@@ -381,19 +550,34 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         task = await own_task(task_id, grant)
         status, state = await status_of(task)
         shown = {key: state[key] for key in STATE_KEYS if key in state}
-        return jsonable_encoder({**shown, "status": status}, by_alias=False) | {"task": task.task}
+        view = jsonable_encoder({**shown, "status": status}, by_alias=False)
+        view = present(task.task, view)
+        if not state and status == "ENDED":
+            view["notes"] = [LOST]
+        return view | {"task": task.task}
 
     @app.get("/api/tasks/{task_id}/timeline")
     async def timeline(task_id: str, request: Request, grant: Grant = Depends(current_grant)):
         task = await own_task(task_id, grant)
 
         async def rows():
-            last_id = 0
+            last_id, last_text = 0, None
             while not await request.is_disconnected():
                 # Status first, so rows written just before the task finished are still sent.
                 status = (await status_of(task))[0]
                 task.status = status
-                for last_id, entry in await trace.list_after(task_id, last_id):
+                async with db.session() as s:
+                    new = (await s.scalars(select(Trace).where(Trace.task_id == task_id, Trace.id > last_id)
+                                           .order_by(Trace.id))).all()
+                for row in new:
+                    last_id = row.id
+                    text = describe(row.node, row.reason_code, row.evidence, row.data)
+                    # The same sentence again adds nothing: a live repeats "product changed" often.
+                    if text is None or text == last_text:
+                        continue
+                    last_text = text
+                    at = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=UTC)
+                    entry = {"at": at.isoformat(), "text": text, "node": row.node, "reason_code": row.reason_code}
                     yield f"data: {json.dumps(entry, ensure_ascii=False)}\n\n"
                 if status in FINISHED:
                     yield "event: end\ndata: {}\n\n"

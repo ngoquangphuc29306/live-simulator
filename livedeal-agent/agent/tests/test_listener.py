@@ -245,3 +245,48 @@ async def test_openai_stt_sends_wav_with_vi_language():
     assert kwargs["language"] == "vi"
     filename, wav_bytes, content_type = kwargs["file"]
     assert filename == "speech.wav" and content_type == "audio/wav" and wav_bytes[:4] == b"RIFF"
+
+
+async def test_a_room_that_keeps_failing_is_retried_with_growing_pauses():
+    fp = FakePlatform()
+    stop = asyncio.Event()
+    pauses: list[float] = []
+
+    class BrokenRoom:
+        async def connect_and_stream(self, token_info):
+            raise ConnectionError("livekit unreachable")
+            yield  # pragma: no cover
+
+        async def close(self):
+            pass
+
+    async def record(delay):
+        pauses.append(delay)
+        if len(pauses) == 6:
+            stop.set()
+
+    async def on_speech(_):
+        pass
+
+    listener = Listener(fp, FakeSpeechToText(), on_speech, room_factory=BrokenRoom, now=lambda: T0, sleep=record)
+    await listener.run(fp.live.live_id, stop_event=stop)
+    assert pauses == sorted(pauses) and pauses[0] < pauses[-1] <= 5.0
+
+
+async def test_a_room_that_closes_at_once_without_audio_is_also_backed_off():
+    fp = FakePlatform()
+    stop = asyncio.Event()
+    pauses: list[float] = []
+
+    async def record(delay):
+        pauses.append(delay)
+        if len(pauses) == 4:
+            stop.set()
+
+    async def on_speech(_):
+        pass
+
+    listener = Listener(fp, FakeSpeechToText(), on_speech, room_factory=lambda: FakeRoom({}), now=lambda: T0,
+                        sleep=record)
+    await listener.run(fp.live.live_id, stop_event=stop)
+    assert pauses == sorted(pauses) and pauses[0] < pauses[-1]

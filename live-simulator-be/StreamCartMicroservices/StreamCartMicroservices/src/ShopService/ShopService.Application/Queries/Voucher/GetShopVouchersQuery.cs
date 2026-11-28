@@ -13,6 +13,8 @@ namespace ShopService.Application.Queries.Voucher
     public class GetShopVouchersQuery : IRequest<PagedResult<ShopVoucherDto>>
     {
         public Guid ShopId { get; set; }
+        /// <summary>True only for the shop owner: private codes are included.</summary>
+        public bool IncludePrivate { get; set; }
         public bool? IsActive { get; set; }
         public VoucherType? Type { get; set; }
         public bool? IsExpired { get; set; }
