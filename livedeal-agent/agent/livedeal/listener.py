@@ -267,6 +267,7 @@ class Listener:
     async def run(self, live_id: str, *, stop_event: asyncio.Event | None = None, listen_started_at: datetime | None = None) -> None:
         started = listen_started_at or self._now()
         retries = 0
+        room_failures = 0
         while stop_event is None or not stop_event.is_set():
             if self._cap_exceeded(started):
                 self.stop_reason = "LISTEN_CAP_REACHED"
@@ -301,8 +302,11 @@ class Listener:
                 silence_ms=self.silence_ms,
                 max_utterance_s=self.max_utterance_s,
             )
+            heard = False
             try:
                 async for chunk in room.connect_and_stream(token_info):
+                    heard = True
+                    room_failures = 0
                     if stop_event is not None and stop_event.is_set():
                         break
                     if chunk.participant_identity is not None and chunk.participant_identity != token_info.host_identity:
@@ -316,6 +320,9 @@ class Listener:
                     seg = vad.push(chunk)
                     if seg is not None:
                         await self._handle_segment(seg)
+                if not heard:
+                    # Connected and closed with no audio at all: as bad as a failed connect.
+                    room_failures += 1
                 tail = vad.flush()
                 if tail is not None and (stop_event is None or not stop_event.is_set()) and not self._cap_exceeded(started):
                     await self._handle_segment(tail)
@@ -324,6 +331,7 @@ class Listener:
             except Exception as exc:
                 log.warning("Listener room error on live %s: %s", live_id, exc)
                 await self._log_trace("LISTENER_DISCONNECTED", {"error": str(exc)})
+                room_failures += 1
             finally:
                 close_fn = getattr(room, "close", None)
                 if close_fn is not None:
@@ -333,4 +341,4 @@ class Listener:
 
             if stop_event is not None and stop_event.is_set():
                 return
-            await self._sleep(0.5)
+            await self._sleep(min(5.0, 0.5 * 2 ** room_failures) if room_failures else 0.5)

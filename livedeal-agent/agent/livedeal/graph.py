@@ -113,6 +113,7 @@ class AgentState(TypedDict, total=False):
     listen_started_at: datetime | None
     recent_speech: list[str]
     notified_out_of_questions: bool
+    declined_permissions: list[str]
     reask_with_name: list[str]
     evaluations: dict[str, dict[str, Any]]
     offers: dict[str, Offer]
@@ -163,6 +164,7 @@ def initial_state(task: ShoppingTask) -> AgentState:
         "listen_started_at": None,
         "recent_speech": [],
         "notified_out_of_questions": False,
+        "declined_permissions": [],
         "reask_with_name": [],
         "evaluations": {},
         "offers": {},
@@ -432,9 +434,16 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     elif state.get("status") == TaskState.AWAITING_CONFIRMATION:
                         patch["status"] = TaskState.WATCHING
 
+            elif u_type == "USER_ANSWERED" and payload.get("question_id") != (
+                    state.get("user_question") or {}).get("question_id"):
+                # An answer to an older or already answered question must not change this one.
+                reason_code = "STALE_ANSWER"
+
             elif u_type == "USER_ANSWERED":
                 patch["user_question"] = None
                 grant_perm = payload.get("grant_permission")
+                asked_perm = ((state.get("user_question") or {}).get("data") or {}).get("permission")
+                declined = asked_perm is not None and not grant_perm
                 if grant_perm and hasattr(task.permissions, grant_perm):
                     required_scope = PERMISSION_TO_SCOPE.get(grant_perm)
                     allowed_by_grant = (
@@ -447,6 +456,11 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                         patch["task"] = task.model_copy(update={"permissions": new_perms})
                     else:
                         reasons.append("PERMISSION_EXCEEDS_GRANT_SCOPE")
+                        declined = asked_perm is not None
+                if declined:
+                    # Otherwise the very next turn asks the same thing again.
+                    patch["declined_permissions"] = sorted({*(state.get("declined_permissions") or []), asked_perm})
+                    reason_code = "PERMISSION_DECLINED"
                 if state.get("status") == TaskState.ASKING_USER:
                     patch["status"] = TaskState.EVALUATING
                 if world.pinned:

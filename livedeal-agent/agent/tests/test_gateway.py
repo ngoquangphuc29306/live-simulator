@@ -1,5 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from livedeal.gateway import (
     ASK_SELLER_PROMPT_ID,
     ToolGateway,
@@ -301,3 +303,16 @@ async def test_stopped_task_calls_nothing():
     r4, _ = await gw.place_order(st, make_offer())
     assert all(r.status == "REJECTED" and r.code == "TASK_STOPPED" for r in (r1, r2, r3, r4))
     assert llm.calls == [] and fp.comments == [] and fp.my_cart == {} and fp.order_requests == []
+
+
+@pytest.mark.parametrize("code", ["NO_DEFAULT_ADDRESS", "LIMIT_EXCEEDED", "PAYMENT_NOT_ALLOWED", "SCOPE_MISSING"])
+async def test_a_rejection_that_cannot_change_ends_the_task(code):
+    """Retrying would only be refused again, over and over."""
+    fp = FakePlatform()
+    fp.order_side_effects = [PlatformError(code, 409)]
+    st = make_state(fp, make_task())
+    gw = ToolGateway(fp, now=lambda: T0)
+    st = {**st, **gw.prepare_order(st, make_offer(total=1_610_000, voucher_code=None), AF500_ID)}
+    result, patch = await gw.send_order(st)
+    assert result.status == "REJECTED" and result.code == code
+    assert patch["status"] == TaskState.ENDED and patch["stopped"] is True

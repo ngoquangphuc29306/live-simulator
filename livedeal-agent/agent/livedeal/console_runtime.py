@@ -181,13 +181,11 @@ class LiveConsoleRuntime:
     async def startup(self) -> None:
         checkpointer = self._injected_checkpointer
         if checkpointer is None:
-            try:
-                checkpointer = await self._exit_stack.enter_async_context(
-                    open_postgres_checkpointer(self.settings.database_url)
-                )
-            except Exception as exc:
-                log.warning("Falling back to MemorySaver because Postgres checkpointer failed: %s", exc)
-                checkpointer = MemorySaver(serde=make_serde())
+            # Fail loudly: a silent in-memory fallback loses every task and order in flight on restart.
+            # On Windows run uvicorn with --loop asyncio:SelectorEventLoop (psycopg cannot use Proactor).
+            checkpointer = await self._exit_stack.enter_async_context(
+                open_postgres_checkpointer(self.settings.database_url)
+            )
 
         self._supervisor = Supervisor(
             checkpointer=checkpointer,

@@ -111,6 +111,8 @@ def decide(state: dict[str, Any], *, now: datetime | None = None) -> Decision:
                     offer=best_offer,
                     reason_code="AUTO_ORDER_MATCH",
                 )
+            if "place_order" in (state.get("declined_permissions") or []):
+                return Decision(action="WAIT", live_product_id=best_item.live_product_id, reason_code="DECLINED_PLACE_ORDER")
             return Decision(
                 action="ASK_USER",
                 live_product_id=best_item.live_product_id,
@@ -160,6 +162,8 @@ def decide(state: dict[str, Any], *, now: datetime | None = None) -> Decision:
 
             # Check question permission before checking limits or cooldown
             if not task.permissions.ask_seller:
+                if "ask_seller" in (state.get("declined_permissions") or []):
+                    return Decision(action="WAIT", live_product_id=pinned_id, reason_code="DECLINED_ASK_SELLER")
                 return Decision(
                     action="ASK_USER",
                     live_product_id=pinned_id,

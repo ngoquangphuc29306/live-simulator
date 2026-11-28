@@ -1,17 +1,15 @@
-"""`uvicorn livedeal.main:app --port 8100`.
+"""`uvicorn livedeal.main:app --port 8100` (Linux, Docker).
+
+On Windows add `--loop asyncio:SelectorEventLoop`: uvicorn creates a ProactorEventLoop there and ignores the
+event loop policy, and psycopg (the task checkpoints) cannot run on it.
 
 LIVEDEAL_STUB=1 runs the Console with a fake platform and a scripted agent, so the screens can be tried
 before AgentApi (A7-A10) and the runtime (B4, B7) exist. It never touches a real account.
 """
 import asyncio
 import os
-import sys
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
-
-if sys.platform == "win32":
-    # psycopg async (AsyncPostgresSaver) does not support ProactorEventLoop on Windows.
-    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 from cryptography.fernet import Fernet
 from fastapi import FastAPI

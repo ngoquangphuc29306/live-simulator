@@ -212,3 +212,139 @@ async def test_restart_resumes_from_checkpoint():
     assert fp.my_cart == {}
     assert (datetime.now(UTC) - base_now).total_seconds() < 5.0
     await sup2.stop_all()
+
+
+async def test_shutdown_keeps_running_tasks_for_recovery():
+    """Stopping the process (deploy, restart) is not the user pressing Stop."""
+    fp = FakePlatform()
+    saver = MemorySaver(serde=make_serde())
+    task = make_task("t_shutdown")
+    sup = Supervisor(checkpointer=saver)
+    await (await sup.start(task, account_id="acc", client=fp)).wait_idle()
+
+    await sup.stop_all()
+    state = await sup.get_state(task.task_id)
+    assert not state.get("stopped") and state["status"] != TaskState.ENDED
+    assert sup.active_count() == 0
+
+    sup2 = Supervisor(checkpointer=saver)
+    assert len(await sup2.recover([(task, "acc", fp)])) == 1
+    await sup2.stop_all()
+
+
+async def test_an_unexpected_error_in_one_turn_does_not_kill_the_task():
+    fp = FakePlatform()
+    sup = Supervisor(checkpointer=MemorySaver(serde=make_serde()))
+    task = make_task("t_error")
+    worker = await sup.start(task, account_id="acc", client=fp)
+    await worker.wait_idle()
+
+    real = worker.graph.ainvoke
+    calls = 0
+
+    async def fails_once(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ValueError("payload the models did not expect")
+        return await real(*args, **kwargs)
+
+    worker.graph.ainvoke = fails_once
+    await sup.submit_user_action(task.task_id, {"type": "USER_ANSWERED", "question_id": "x", "answer": "yes"})
+    await worker.wait_idle()
+    assert sup.active_count() == 1
+
+    await sup.submit_user_action(task.task_id, {"type": "USER_STOPPED"})
+    await sup.wait(task.task_id)
+    assert (await sup.get_state(task.task_id))["status"] == TaskState.ENDED
+
+
+async def test_a_turn_that_always_fails_does_not_spin():
+    """An overdue timer whose turn keeps raising is rescheduled at once; the worker must pause between tries."""
+    fp = FakePlatform()
+    sup = Supervisor(checkpointer=MemorySaver(serde=make_serde()))
+    task = make_task("t_spin", deadline_at=datetime.now(UTC) + timedelta(milliseconds=300))
+    worker = await sup.start(task, account_id="acc", client=fp)
+    await worker.wait_idle()
+    calls = 0
+
+    async def always_fails(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise ValueError("broken turn")
+
+    worker.graph.ainvoke = always_fails
+    await asyncio.sleep(2.0)
+    assert 1 <= calls <= 6
+    await sup.stop_all()
+
+
+async def test_a_stop_pressed_just_before_shutdown_is_applied():
+    fp = FakePlatform()
+    sup = Supervisor(checkpointer=MemorySaver(serde=make_serde()))
+    task = make_task("t_drain")
+    await (await sup.start(task, account_id="acc", client=fp)).wait_idle()
+    await sup.submit_user_action(task.task_id, {"type": "USER_STOPPED"})
+    await sup.stop_all()
+    assert (await sup.get_state(task.task_id))["status"] == TaskState.ENDED
+
+
+async def test_a_stop_whose_turn_fails_is_retried_not_dropped():
+    fp = FakePlatform()
+    sup = Supervisor(checkpointer=MemorySaver(serde=make_serde()))
+    task = make_task("t_stop_retry")
+    worker = await sup.start(task, account_id="acc", client=fp)
+    await worker.wait_idle()
+    real, calls = worker.graph.ainvoke, 0
+
+    async def fails_once(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ValueError("checkpoint write failed")
+        return await real(*args, **kwargs)
+
+    worker.graph.ainvoke = fails_once
+    await sup.submit_user_action(task.task_id, {"type": "USER_STOPPED"})
+    await sup.wait(task.task_id, timeout=5)
+    assert (await sup.get_state(task.task_id))["status"] == TaskState.ENDED
+
+
+async def test_a_stop_that_cannot_be_applied_is_still_saved_as_stopped():
+    """Otherwise startup recovery would resume a task the user stopped."""
+    fp = FakePlatform()
+    sup = Supervisor(checkpointer=MemorySaver(serde=make_serde()))
+    task = make_task("t_stop_broken")
+    worker = await sup.start(task, account_id="acc", client=fp)
+    await worker.wait_idle()
+
+    async def always_fails(*args, **kwargs):
+        raise ValueError("graph broken")
+
+    worker.graph.ainvoke = always_fails
+    await sup.submit_user_action(task.task_id, {"type": "USER_STOPPED"})
+    await sup.wait(task.task_id, timeout=10)
+    state = await sup.get_state(task.task_id)
+    assert state["stopped"] is True and state["status"] == TaskState.ENDED
+
+
+async def test_a_failed_stop_with_an_order_in_flight_keeps_reconciling():
+    fp = FakePlatform()
+    sup = Supervisor(checkpointer=MemorySaver(serde=make_serde()))
+    task = make_task("t_stop_ordering")
+    worker = await sup.start(task, account_id="acc", client=fp)
+    await worker.wait_idle()
+    await worker.graph.aupdate_state(worker.config, {"status": TaskState.ORDERING, "pending_order": {
+        "operation_id": "order:t_stop_ordering:1", "live_id": task.live_id, "items": [], "voucher_code": None,
+        "payment_method": "COD", "expected_total": 1}}, as_node="act")
+
+    async def always_fails(*args, **kwargs):
+        raise ValueError("graph broken")
+
+    worker.graph.ainvoke = always_fails
+    await sup.submit_user_action(task.task_id, {"type": "USER_STOPPED"})
+    await asyncio.sleep(4.5)
+    state = await sup.get_state(task.task_id)
+    assert state["stopped"] is True and state["pending_order"] is not None
+    assert sup.active_count() == 1  # still alive, so ORDER_RETRY keeps checking the order
+    await sup.stop_all()

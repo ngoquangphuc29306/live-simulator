@@ -377,7 +377,8 @@ class ToolGateway:
         except PlatformError as exc:
             if exc.code in DEFINITIVE_ORDER_REJECTIONS or (400 <= exc.status < 500 and exc.code not in ("IN_PROGRESS", "RATE_LIMITED")):
                 next_attempt = int(state.get("order_attempt") or 1) + 1
-                terminal = exc.code in ("LIVE_ENDED", "GRANT_REVOKED", "GRANT_EXPIRED")
+                terminal = exc.code in ("LIVE_ENDED", "GRANT_REVOKED", "GRANT_EXPIRED", "NO_DEFAULT_ADDRESS",
+                                        "LIMIT_EXCEEDED", "PAYMENT_NOT_ALLOWED", "SCOPE_MISSING")
                 patch: dict[str, Any] = {
                     "order_attempt": next_attempt,
                     "pending_order": None,

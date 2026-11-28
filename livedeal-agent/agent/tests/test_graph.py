@@ -449,3 +449,38 @@ async def test_state_roundtrip_postgres():
         assert restored.values["card"] is not None
         assert restored.values["card"].total == 1_320_000
         assert restored.values["world"].pinned == AF500_ID
+
+
+async def test_answering_no_to_a_permission_is_not_asked_again():
+    fp = FakePlatform()
+    task = make_task("t_decline")
+    task = task.model_copy(update={"permissions": task.permissions.model_copy(update={"ask_seller": False})})
+    sup = Supervisor(checkpointer=MemorySaver(serde=make_serde()))
+    worker = await sup.start(task, account_id="acc-decline", client=fp)
+    await worker.wait_idle()
+    fp.pin(AF500_ID)
+    for _ in range(300):
+        asked = await sup.get_state(task.task_id)
+        if asked["status"] == TaskState.ASKING_USER:
+            break
+        await asyncio.sleep(0.01)
+    assert asked["status"] == TaskState.ASKING_USER
+
+    # An answer to some other (older) question changes nothing.
+    await sup.submit_user_action(task.task_id, {"type": "USER_ANSWERED", "question_id": "uq_old", "answer": "no",
+                                                "grant_permission": None})
+    await worker.wait_idle()
+    stale = await sup.get_state(task.task_id)
+    assert stale["user_question"] == asked["user_question"] and not stale.get("declined_permissions")
+
+    await sup.submit_user_action(task.task_id, {
+        "type": "USER_ANSWERED", "question_id": asked["user_question"]["question_id"], "answer": "no",
+        "grant_permission": None})
+    await worker.wait_idle()
+    fp.pin(AF500_ID)
+    await asyncio.sleep(0.3)
+    await worker.wait_idle()
+    after = await sup.get_state(task.task_id)
+    assert after["user_question"] is None and after["status"] != TaskState.ASKING_USER
+    assert fp.comments == []
+    await sup.stop_all()

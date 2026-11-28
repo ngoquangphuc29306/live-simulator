@@ -85,6 +85,8 @@ SENTENCES = {
     ("perceive", "USER_REJECTED"): NOTES["USER_REJECTED"],
     ("perceive", "USER_STOPPED"): NOTES["USER_STOPPED"],
     ("act", "ASK_USER"): "Cần bạn trả lời trên màn hình",
+    ("perceive", "PERMISSION_DECLINED"): "Bạn đã từ chối cấp quyền, Agent sẽ không hỏi lại",
+    ("runtime", "TURN_ERROR"): "Gặp lỗi khi xử lý một sự kiện, vẫn tiếp tục theo dõi",
     ("act", "OUT_OF_QUESTIONS"): NOTES["OUT_OF_QUESTIONS"],
     ("act", "OVER_BUDGET_WAITING"): "Đủ thông số nhưng vượt giá tối đa, chờ giảm giá hoặc mã",
     ("act", "STOPPED"): "Task đã dừng",
@@ -108,13 +110,14 @@ SENTENCES = {
 DECISIONS = {"ORDERING_IN_PROGRESS", "ALREADY_ORDERED", "LIVE_ENDED", "STOPPED", "USER_CONFIRMED", "ASKING_USER",
              "AWAITING_CONFIRMATION", "AUTO_ORDER_MATCH", "NEED_PERMISSION_PLACE_ORDER", "CONFIRM_FIRST_MATCH",
              "WAITING_REPLY", "NEED_PERMISSION_ASK_SELLER", "OUT_OF_QUESTIONS", "OUT_OF_QUESTIONS_WAITING",
-             "QUESTION_COOLDOWN", "MISSING_HARD_SPEC", "OVER_BUDGET_WAITING", "WATCHING", "DUPLICATE_EVENT"}
+             "QUESTION_COOLDOWN", "MISSING_HARD_SPEC", "OVER_BUDGET_WAITING", "WATCHING", "DUPLICATE_EVENT",
+             "DECLINED_ASK_SELLER", "DECLINED_PLACE_ORDER"}
 # Internal steps and repeats of a row that already has a sentence, matched by the start of the code.
 HIDDEN = {
     "act": ("ASK_SELLER_", "WATCHING", "WAITING_REPLY", "ASKING_USER", "AWAITING_CONFIRMATION", "QUESTION_COOLDOWN",
-            "OUT_OF_QUESTIONS_WAITING", "ORDERING_IN_PROGRESS", "ALREADY_ORDERED"),
+            "OUT_OF_QUESTIONS_WAITING", "ORDERING_IN_PROGRESS", "ALREADY_ORDERED", "DECLINED_"),
     "gateway": ("ADD_TO_CART_OK", "REMOVE_FROM_CART", "PLACE_ORDER_"),
-    "perceive": ("DUPLICATE_EVENT", "SPEECH_NO_FACTS", "SPEECH_UNRESOLVED", "TIMER_", "USER_"),
+    "perceive": ("DUPLICATE_EVENT", "SPEECH_NO_FACTS", "SPEECH_UNRESOLVED", "TIMER_", "USER_", "STALE_ANSWER"),
     "listener": ("STT_EMPTY",),
 }
 

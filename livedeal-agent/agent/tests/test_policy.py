@@ -205,3 +205,18 @@ def test_active_unchanged_card_waits_without_duplicate():
     st = build_state(task, [af500], pinned=AF500_ID, offers={AF500_ID: offer}, card=card, status=TaskState.AWAITING_CONFIRMATION)
     dec = decide(st, now=T0)
     assert dec.action == "WAIT" and dec.reason_code == "AWAITING_CONFIRMATION"
+
+
+def test_a_declined_permission_waits_instead_of_asking_again():
+    task = make_task(ask_seller=False)
+    af500 = make_item(AF500_ID, "Nồi chiên không dầu AF-500", 1_390_000, pinned=True)
+    st = build_state(task, [af500], pinned=AF500_ID, declined_permissions=["ask_seller"])
+    dec = decide(st, now=T0)
+    assert dec.action == "WAIT" and dec.reason_code == "DECLINED_ASK_SELLER"
+
+    auto = make_task(close_mode="auto_order", place_order=False)
+    ready = make_item(AF500_ID, "Nồi chiên không dầu AF-500", 1_390_000, attrs={"capacity_liter": 5.5}, pinned=True)
+    st = build_state(auto, [ready], pinned=AF500_ID, offers={AF500_ID: make_offer(AF500_ID, 1_410_000)},
+                     declined_permissions=["place_order"])
+    dec = decide(st, now=T0)
+    assert dec.action == "WAIT" and dec.reason_code == "DECLINED_PLACE_ORDER"

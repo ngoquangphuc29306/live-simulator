@@ -524,3 +524,12 @@ async def test_a_task_whose_worker_died_is_ended_not_running(db):
     assert (await runtime.get_state("task-ordering"))["status"] == "ORDERING"
     runtime._supervisor = Checkpoint({"status": "ORDERED"})
     assert (await runtime.get_state("task-done"))["status"] == "ORDERED"
+
+
+@pytest.mark.parametrize("node, code, text", [
+    ("perceive", "PERMISSION_DECLINED", "Bạn đã từ chối cấp quyền, Agent sẽ không hỏi lại"),
+    ("decide", "DECLINED_ASK_SELLER", None), ("act", "DECLINED_ASK_SELLER", None),
+    ("decide", "DECLINED_PLACE_ORDER", None), ("act", "DECLINED_PLACE_ORDER", None),
+])
+def test_a_declined_permission_is_said_once(node, code, text):
+    assert describe(node, code, [], {}) == text

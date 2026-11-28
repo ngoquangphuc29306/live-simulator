@@ -228,6 +228,40 @@ class TaskWorker:
             listen_started_at=listen_started_at,
         )
 
+    async def _invoke(self, item: InboxItem, graph_input: dict[str, Any]) -> dict[str, Any] | None:
+        """One turn; None when it failed. A stop is retried in place, ahead of everything queued after it."""
+        tries = 4 if self._is_stop_signal(item) else 1
+        for attempt in range(tries):
+            try:
+                return await self.graph.ainvoke(graph_input, self.config)
+            except Exception as exc:
+                log.exception("Task %s: turn failed on %s item", self.task.task_id, item.kind)
+                if self._trace is not None:
+                    try:
+                        await self._trace.log(self.task.task_id, "runtime", "TURN_ERROR", [],
+                                              {"kind": item.kind, "error": str(exc)[:300]}, None)
+                    except Exception:
+                        pass
+                if attempt + 1 < tries:
+                    await asyncio.sleep(0.5 * 2 ** attempt)
+        return None
+
+    async def _save_stopped(self, state: dict[str, Any]) -> None:
+        values: dict[str, Any] = {"stopped": True}
+        if state.get("pending_order") is None:
+            values["status"] = TaskState.ENDED
+        try:
+            await self.graph.aupdate_state(self.config, values, as_node="act")
+        except Exception:
+            log.exception("Task %s: could not save the stop", self.task.task_id)
+
+    @staticmethod
+    def _is_stop_signal(item: InboxItem) -> bool:
+        """Items that end the task and are never sent again if dropped."""
+        if item.kind == "user":
+            return (item.payload or {}).get("type") == "USER_STOPPED"
+        return item.kind == "event" and getattr(item.payload, "type", None) in ("LIVE_ENDED", "GRANT_REVOKED")
+
     def _is_terminal(self, state: dict[str, Any]) -> bool:
         status = state.get("status")
         if status == TaskState.ORDERING or state.get("pending_order") is not None:
@@ -276,6 +310,7 @@ class TaskWorker:
         self._started.set()
 
         initialized = has_checkpoint
+        failures = 0
         try:
             while True:
                 item = await self.inbox.get()
@@ -293,7 +328,30 @@ class TaskWorker:
                     else:
                         graph_input = {"item": item}
 
-                    result = await self.graph.ainvoke(graph_input, self.config)
+                    result = await self._invoke(item, graph_input)
+                    if result is None:
+                        # Carry on from the last saved state; timers (ORDER_RETRY above all) keep running.
+                        saved = await self.graph.aget_state(self.config)
+                        if saved and saved.values:
+                            current_state = dict(saved.values)
+                            self._sync_timers(current_state)
+                        else:
+                            initialized = False
+                        if self._is_stop_signal(item):
+                            # The stop could not run: save it as stopped so recovery does not resume the task.
+                            await self._save_stopped(current_state)
+                            if current_state.get("pending_order") is None:
+                                return current_state
+                            # An order is in flight: stay to reconcile it (stopped, so never resent).
+                            current_state = {**current_state, "stopped": True}
+                            self._listener_stop.set()
+                            self._sync_timers(current_state)
+                            continue
+                        failures += 1
+                        # An overdue timer is rescheduled at once; pause so a turn that always fails cannot spin.
+                        await asyncio.sleep(min(5.0, 0.5 * 2 ** (failures - 1)))
+                        continue
+                    failures = 0
                     current_state = dict(result)
                     self._committed_cursor = current_state.get("sse_cursor")
                     self._seen_event_ids = set(current_state.get("seen_event_ids") or [])
@@ -454,10 +512,15 @@ class Supervisor:
         return restored
 
     async def stop_all(self) -> None:
-        for task_id in list(self._workers.keys()):
-            try:
-                await self.submit_user_action(task_id, {"type": "USER_STOPPED"})
-            except KeyError:
-                pass
-        if self._tasks:
-            await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
+        """Process shutdown: cancel workers but keep their checkpoints, so startup recovery resumes them.
+
+        Not USER_STOPPED: that would end every task on each deploy. An order in flight is safe because
+        prepare_order saves pending_order before send_order, and recovery reconciles it by operation id.
+        """
+        # Actions already accepted (a Stop the user pressed) reach a checkpoint first, within a bound.
+        await asyncio.gather(*(asyncio.wait_for(w.inbox.join(), timeout=3) for w in self._workers.values()),
+                             return_exceptions=True)
+        tasks = list(self._tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
