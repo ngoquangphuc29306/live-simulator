@@ -99,7 +99,7 @@ services:
       - JwtSettings__Audience=${JWT_AUDIENCE}
       - AGENT_APP_ID=${AGENT_APP_ID:-livedeal}
       - AGENT_APP_SECRET_HASH=${AGENT_APP_SECRET_HASH:-change-me}
-      - AGENT_APP_REDIRECT_URI=${AGENT_APP_REDIRECT_URI:-http://localhost:8080/api/connect/callback}
+      - AGENT_APP_REDIRECT_URI=${AGENT_APP_REDIRECT_URI:-http://localhost:8100/api/connect/callback}
       - LIVEKIT_PUBLIC_URL=${LIVEKIT_PUBLIC_URL:-}
     restart: unless-stopped
     networks:

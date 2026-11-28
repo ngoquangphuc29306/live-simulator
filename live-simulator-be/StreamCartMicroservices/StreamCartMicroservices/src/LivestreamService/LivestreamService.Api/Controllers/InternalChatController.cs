@@ -25,17 +25,19 @@ namespace LivestreamService.Api.Controllers
         [HttpPost("agent-message")]
         public async Task<IActionResult> AgentMessage([FromBody] AgentMessageRequest request)
         {
+            var commentId = Guid.NewGuid();
             var sentAt = DateTime.UtcNow;
             await _hub.Clients.Group($"livestream_{request.LivestreamId}")
                 .SendAsync("ReceiveLivestreamMessage", new
                 {
+                    MessageId = commentId,
                     request.SenderId,
                     SenderName = request.DisplayName,
                     Message = request.Text,
                     Timestamp = sentAt,
                     IsAgent = true
                 });
-            return Ok(new { sentAt });
+            return Ok(new { commentId, sentAt });
         }
     }
 }

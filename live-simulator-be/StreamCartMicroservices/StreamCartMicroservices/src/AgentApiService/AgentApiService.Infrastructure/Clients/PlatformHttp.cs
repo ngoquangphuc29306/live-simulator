@@ -61,7 +61,7 @@ public abstract class PlatformHttp(HttpClient http, InternalJwt jwt)
             var code = json.Field("error").Field("code").Text() ?? json.Field("code").Text();
             if (code is not null && ErrorStatuses.TryGetValue(code, out var expected) && status == expected)
             {
-                var data = json.Field("data");
+                var data = json.Field("data").ValueKind == JsonValueKind.Object ? json.Field("data") : json;
                 var details = code switch
                 {
                     "PRICE_CHANGED" => new { quote = OrderInternalClient.ReadQuote(data.Field("quote")) },
