@@ -89,9 +89,9 @@ namespace OrderService.Infrastructure.Services
                 .EnsureSuccessStatusCode();
         }
 
-        public async Task<bool> UseVoucherAsync(Guid voucherId, string operationId)
+        public async Task<bool> UseVoucherAsync(Guid voucherId, string operationId, Guid accountId)
         {
-            var response = await SendAsync(HttpMethod.Post, Url("ShopService", $"internal/vouchers/{voucherId}/use"), Guid.Empty, new { operationId });
+            var response = await SendAsync(HttpMethod.Post, Url("ShopService", $"internal/vouchers/{voucherId}/use"), Guid.Empty, new { operationId, accountId });
             if (response.StatusCode == HttpStatusCode.Conflict) return false;
             response.EnsureSuccessStatusCode();
             return true;

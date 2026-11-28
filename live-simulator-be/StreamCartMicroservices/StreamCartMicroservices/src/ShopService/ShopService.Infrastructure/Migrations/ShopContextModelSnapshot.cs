@@ -590,6 +590,9 @@ namespace ShopService.Infrastructure.Migrations
                     b.Property<Guid>("VoucherId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("AccountId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTime>("UsedAt")
                         .HasColumnType("timestamp with time zone");
 

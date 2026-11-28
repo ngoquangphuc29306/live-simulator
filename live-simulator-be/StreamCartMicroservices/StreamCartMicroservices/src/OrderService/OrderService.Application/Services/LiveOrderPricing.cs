@@ -43,7 +43,9 @@ namespace OrderService.Application.Services
             if (code != null)
             {
                 var voucher = pricing.Voucher;
-                var problem = Check(voucher, sale.ShopId, subtotal, now);
+                var problem = Check(voucher, sale.ShopId, subtotal, now)
+                    ?? (voucher!.LivestreamId is { } live && live != livestreamId ? "WRONG_LIVESTREAM" : null)
+                    ?? (voucher.TargetAccountId is { } target && target != accountId ? "NOT_TARGETED" : null);
                 if (problem != null)
                 {
                     reasons.Add($"VOUCHER_INVALID:{problem}");

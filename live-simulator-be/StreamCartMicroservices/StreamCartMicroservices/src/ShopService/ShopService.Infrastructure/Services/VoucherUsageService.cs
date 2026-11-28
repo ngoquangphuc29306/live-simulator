@@ -7,7 +7,8 @@ using ShopService.Infrastructure.Data;
 namespace ShopService.Infrastructure.Services
 {
     public record VoucherRule(Guid Id, string Code, Guid ShopId, bool IsPercentage, decimal Value, decimal? MaxValue,
-        decimal MinOrderAmount, DateTime StartDate, DateTime EndDate, int Remaining, bool IsActive);
+        decimal MinOrderAmount, DateTime StartDate, DateTime EndDate, int Remaining, bool IsActive,
+        Guid? LivestreamId, Guid? TargetAccountId);
 
     public record ShopPricing(decimal SimulatedShippingFee, VoucherRule? Voucher);
 
@@ -39,11 +40,12 @@ namespace ShopService.Infrastructure.Services
             return new ShopPricing(fee.Value, new VoucherRule(voucher.Id, voucher.Code, voucher.ShopId,
                 voucher.Type == VoucherType.Percentage, voucher.Value, voucher.MaxValue, voucher.MinOrderAmount,
                 voucher.StartDate, voucher.EndDate,
-                voucher.AvailableQuantity - voucher.UsedQuantity + (mine ? 1 : 0), voucher.IsActive));
+                voucher.AvailableQuantity - voucher.UsedQuantity + (mine ? 1 : 0), voucher.IsActive,
+                voucher.LivestreamId, voucher.TargetAccountId));
         }
 
         /// <summary>True when the operation holds a use, including when it took it earlier.</summary>
-        public async Task<bool> UseAsync(Guid voucherId, string operationId)
+        public async Task<bool> UseAsync(Guid voucherId, string operationId, Guid? accountId = null)
         {
             if (await UsedAsync(voucherId, operationId)) return true;
 
@@ -55,10 +57,13 @@ namespace ShopService.Infrastructure.Services
 
             if (updated == 1)
             {
-                _db.VoucherUsages.Add(new VoucherUsage { OperationId = operationId, VoucherId = voucherId, UsedAt = now });
+                _db.VoucherUsages.Add(new VoucherUsage { OperationId = operationId, VoucherId = voucherId, UsedAt = now, AccountId = accountId });
                 try
                 {
                     await _db.SaveChangesAsync();
+                    await _db.CustomerVouchers
+                        .Where(c => c.VoucherId == voucherId && c.AccountId == accountId && c.UsedAt == null)
+                        .ExecuteUpdateAsync(set => set.SetProperty(c => c.UsedAt, (DateTime?)now));
                     await transaction.CommitAsync();
                     return true;
                 }
@@ -78,16 +83,22 @@ namespace ShopService.Infrastructure.Services
         {
             await using var transaction = await _db.Database.BeginTransactionAsync();
             // Deleting first decides who releases, so the count goes down once.
-            var released = await _db.Database.SqlQuery<Guid>($"""
-                DELETE FROM voucher_usages WHERE "OperationId" = {operationId} RETURNING "VoucherId" AS "Value"
+            var released = await _db.Database.SqlQuery<ReleasedUse>($"""
+                DELETE FROM voucher_usages WHERE "OperationId" = {operationId} RETURNING "VoucherId", "AccountId"
                 """).ToListAsync();
-            foreach (var voucherId in released.OrderBy(id => id))
+            foreach (var (voucherId, accountId) in released.OrderBy(r => r.VoucherId).Select(r => (r.VoucherId, r.AccountId)))
             {
+                // Back in the wallet, unless another of the account's orders still holds a use.
+                if (accountId != null && !await _db.VoucherUsages.AnyAsync(u => u.VoucherId == voucherId && u.AccountId == accountId))
+                    await _db.CustomerVouchers.Where(c => c.VoucherId == voucherId && c.AccountId == accountId)
+                        .ExecuteUpdateAsync(set => set.SetProperty(c => c.UsedAt, (DateTime?)null));
                 await _db.ShopVouchers.Where(v => v.Id == voucherId && v.UsedQuantity > 0)
                     .ExecuteUpdateAsync(set => set.SetProperty(v => v.UsedQuantity, v => v.UsedQuantity - 1));
             }
             await transaction.CommitAsync();
         }
+
+        private sealed record ReleasedUse(Guid VoucherId, Guid? AccountId);
 
         private Task<bool> UsedAsync(Guid voucherId, string operationId) =>
             _db.VoucherUsages.AnyAsync(u => u.OperationId == operationId && u.VoucherId == voucherId);

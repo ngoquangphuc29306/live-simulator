@@ -112,6 +112,23 @@ public class VoucherWalletTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Used_voucher_leaves_the_wallet_until_the_order_is_released()
+    {
+        var voucher = await Seed("SHOP5");
+        await Wallet(s => s.ClaimAsync(voucher, _me));
+
+        await using (var db = Db()) Assert.True(await new VoucherUsageService(db).UseAsync(voucher, "op1", _me));
+        await using (var db = Db()) Assert.True(await new VoucherUsageService(db).UseAsync(voucher, "op2", _me));
+        Assert.Empty(await WalletCodes(_me));
+
+        await using (var db = Db()) await new VoucherUsageService(db).ReleaseAsync("op1");
+        // The other order still holds a use.
+        Assert.Empty(await WalletCodes(_me));
+        await using (var db = Db()) await new VoucherUsageService(db).ReleaseAsync("op2");
+        Assert.Equal(["SHOP5"], await WalletCodes(_me));
+    }
+
+    [Fact]
     public async Task Claiming_twice_keeps_one_wallet_entry()
     {
         var voucher = await Seed("SHOP5");

@@ -51,7 +51,7 @@ public class FakeSales : ILiveSalesGateway
         return Task.CompletedTask;
     }
 
-    public Task<bool> UseVoucherAsync(Guid voucherId, string operationId)
+    public Task<bool> UseVoucherAsync(Guid voucherId, string operationId, Guid accountId)
     {
         if (VoucherAvailable) VoucherUses.Add(operationId);
         return Task.FromResult(VoucherAvailable);
