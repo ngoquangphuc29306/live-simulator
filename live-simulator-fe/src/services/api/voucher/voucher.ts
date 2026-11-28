@@ -28,6 +28,10 @@ export const createVoucher = async (data: CreateVoucherDTO) => {
     throw error;
   }
 };
+export const launchVoucher = async (id: string, livestreamId: string) => {
+  const res = await rootApi.post(`/vouchers/${id}/launch`, { livestreamId });
+  return res.data;
+};
 export const updateVoucher = async (id: string, data: UpdateVoucher) => {
   try {
     const token = localStorage.getItem('token');

@@ -23,6 +23,7 @@ import { ControlButtons } from "../components/ControlButtons";
 import ChatLive from "../components/ChatLive";
 import ProductLiveStream from "../components/ProductLiveStream";
 import PinProductHost from "../components/PinProductHost";
+import { LaunchVoucher } from "../components/LaunchVoucher";
 
 export default function SellerLiveStream() {
   const { livestreamId } = useParams<{ livestreamId: string }>();
@@ -178,6 +179,7 @@ export default function SellerLiveStream() {
                         {isFullscreen ? <ZoomOut /> : <ZoomIn />}
                       </Button>
                       <ControlButtons />
+                      <LaunchVoucher shopId={livestream.shopId} livestreamId={livestream.id} />
                       <Button
                         variant="destructive"
                         onClick={handleEndLivestream}
