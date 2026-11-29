@@ -437,7 +437,7 @@ namespace ShopService.Api.Controllers
         /// <param name="memberDto">Thông tin thành viên mới</param>
         /// <returns>Kết quả thực hiện</returns>
         [HttpPost("{shopId}/members")]
-        [Authorize(Roles = "Seller")]
+        [Authorize(Roles = "ITAdmin")]
         [ProducesResponseType(StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -466,7 +466,7 @@ namespace ShopService.Api.Controllers
         /// <param name="memberId">ID của thành viên</param>
         /// <returns>Kết quả thực hiện</returns>
         [HttpDelete("{shopId}/members/{memberId}")]
-        [Authorize(Roles = "Seller")]
+        [Authorize(Roles = "ITAdmin")]
         [ProducesResponseType(StatusCodes.Status204NoContent)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status403Forbidden)]
