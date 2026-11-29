@@ -32,8 +32,13 @@ Quy tắc bắt buộc:
   * "exact": người bán khẳng định rõ giá trị cụ thể của sản phẩm này.
   * "approx": ước lượng/mơ hồ ("tầm", "khoảng", "cỡ", "gần", "chừng").
   * "negated": phủ định ("không phải", "không có", "chưa tới").
+- Với câu phủ định kèm giá trị thay thế (vd "không phải 5 lít đâu, 4 lít"): chỉ trích giá trị khẳng định (4) với quote ngắn đúng vế đó ("4 lít"), KHÔNG trích giá trị bị phủ định.
 - Câu so sánh ("to hơn bản 4 lít", "nhỏ hơn 5 lít") KHÔNG phải giá trị của sản phẩm này → bỏ qua.
 - Nếu lời người bán không chứa thông số kỹ thuật rõ ràng nào → trả facts: []."""
+
+_CLAUSE_SPLIT_RE = re.compile(r"(?<!\d),(?!\d)|[;.!?]+")
+_CONTRAST_SPLIT_RE = re.compile(r"\b(?:nhung|ma|con|chu|that ra|thuc ra|a nham|nham)\b")
+_VARIANT_KEYS = ("color", "size")
 
 _APPROX_RE = re.compile(r"\b(?:tam|khoang|co|chung|gan|xap xi|dau do)\b")
 _NEGATED_RE = re.compile(r"\b(?:khong phai|khong co|chua toi|khong du|khong dat|chang phai|khong he)\b")
@@ -335,13 +340,47 @@ def _item_model_codes(item: CartItem) -> list[str]:
     return list(dict.fromkeys(codes))
 
 
-def _item_match_specificity(item: CartItem, speech_norm: str, speech_compact: str) -> int:
+def _variant_cue_matches(item: CartItem, speech_norm: str, speech_lower: str) -> bool:
+    """Checks whether the seller's speech explicitly refers to this item's variant (color/size or ' - <suffix>')."""
+    padded = f" {speech_norm} "
+    for key in _VARIANT_KEYS:
+        raw = item.attributes.get(key)
+        if raw in (None, ""):
+            continue
+        raw_lower = " ".join(str(raw).strip().lower().split())
+        val_norm = _norm_plain(raw_lower)
+        if not val_norm:
+            continue
+        if key == "color":
+            if f" mau {val_norm} " in padded or f" ban {val_norm} " in padded:
+                return True
+            # Match exact accented word so "đỏ" never collides with "đó" after accent stripping.
+            if re.search(rf"(?<!\w){re.escape(raw_lower)}(?!\w)", speech_lower):
+                return True
+        elif key == "size":
+            if f" size {val_norm} " in padded or f" co {val_norm} " in padded:
+                return True
+
+    if " - " in item.name:
+        suffix_raw = " ".join(item.name.split(" - ", 1)[1].strip().lower().split())
+        suffix_norm = _norm_plain(suffix_raw)
+        if suffix_norm and (
+            f" mau {suffix_norm} " in padded
+            or f" ban {suffix_norm} " in padded
+            or re.search(rf"(?<!\w){re.escape(suffix_raw)}(?!\w)", speech_lower)
+        ):
+            return True
+    return False
+
+
+def _item_match_specificity(item: CartItem, speech_norm: str, speech_compact: str, speech_lower: str = "") -> int:
     """Returns 0 (no match), 1 (base phrase match), 2 (model code match), or 3 (full name / variant match)."""
     name_words = _words(item.name)
     if not name_words:
         return 0
     full_name = " ".join(name_words)
     padded_speech = f" {speech_norm} "
+    variant_hit = _variant_cue_matches(item, speech_norm, speech_lower or speech_norm)
 
     if f" {full_name} " in padded_speech:
         return 3
@@ -352,19 +391,57 @@ def _item_match_specificity(item: CartItem, speech_norm: str, speech_compact: st
         for code in codes
     )
     if code_hit:
-        # Check if variant suffix (e.g. "den" / "trang" after "-") also matches
-        if " - " in item.name:
-            variant_part = _norm_plain(item.name.split(" - ", 1)[1])
-            if variant_part and f" {variant_part} " in padded_speech:
-                return 3
-        return 2
+        return 3 if variant_hit else 2
 
     # Base product phrase (first 2 words, e.g., "noi chien", "am sieu", "tai nghe", "may xay")
     if len(name_words) >= 2:
         prefix2 = " ".join(name_words[:2])
         if f" {prefix2} " in padded_speech:
-            return 1
+            return 3 if variant_hit else 1
     return 0
+
+
+def _resolve_variant_only(
+    world: WorldModel,
+    speech: SellerSpeech,
+    speech_norm: str,
+    speech_lower: str,
+    pin_window_s: float,
+) -> tuple[str | None, bool]:
+    """Resolves a variant-only utterance (e.g. 'bản màu xanh 5,5 lít') without product name.
+
+    Returns (live_product_id, saw_variant_cue). When multiple variants are mentioned in one sentence
+    (saw_variant_cue=True, live_product_id=None), callers must refuse to fall back to the pinned item.
+    """
+    product_counts: dict[str, int] = {}
+    for ci in world.cart.values():
+        product_counts[ci.product_id] = product_counts.get(ci.product_id, 0) + 1
+
+    variant_hits = [
+        lp_id
+        for lp_id, ci in world.cart.items()
+        if (ci.variant_id is not None or product_counts.get(ci.product_id, 0) > 1)
+        and _variant_cue_matches(ci, speech_norm, speech_lower)
+    ]
+    if not variant_hits:
+        return None, False
+    if len(variant_hits) == 1:
+        return variant_hits[0], True
+
+    # Multiple cart items matched: if they share a product_id, the seller named >=2 variants -> ambiguous.
+    hit_products = {world.cart[lp].product_id for lp in variant_hits}
+    if len(hit_products) == 1:
+        return None, True
+
+    # Different products share the same variant color/size: narrow to sibling variants of the pinned product.
+    pinned_id, near_change = _pinned_at_speech(world, speech, pin_window_s)
+    if near_change or pinned_id is None or pinned_id not in world.cart:
+        return None, True
+    pinned_product_id = world.cart[pinned_id].product_id
+    pinned_matches = [lp for lp in variant_hits if world.cart[lp].product_id == pinned_product_id]
+    if len(pinned_matches) == 1:
+        return pinned_matches[0], True
+    return None, True
 
 
 def _pinned_at_speech(world: WorldModel, speech: SellerSpeech, pin_window_s: float = 3.0) -> tuple[str | None, bool]:
@@ -396,9 +473,13 @@ def switched_pin_with_open_question(
     pin_window_s: float = 3.0,
 ) -> Question | None:
     """Returns the open question that conflicts with a newly pinned product when no product name is spoken."""
+    speech_lower = _norm_ws(speech.text)
     speech_norm = _norm_plain(speech.text)
     speech_compact = re.sub(r"\s+", "", speech_norm)
-    if any(_item_match_specificity(item, speech_norm, speech_compact) > 0 for item in world.cart.values()):
+    if any(_item_match_specificity(item, speech_norm, speech_compact, speech_lower) > 0 for item in world.cart.values()):
+        return None
+    _, saw_variant = _resolve_variant_only(world, speech, speech_norm, speech_lower, pin_window_s)
+    if saw_variant:
         return None
 
     pinned_id, near_change = _pinned_at_speech(world, speech, pin_window_s)
@@ -422,11 +503,12 @@ def resolve_product(
     pin_window_s: float = 3.0,
 ) -> str | None:
     """Resolves which live_product_id a seller utterance refers to, or None if ambiguous/unresolved."""
+    speech_lower = _norm_ws(speech.text)
     speech_norm = _norm_plain(speech.text)
     speech_compact = re.sub(r"\s+", "", speech_norm)
 
     scored = [
-        (lp_id, _item_match_specificity(item, speech_norm, speech_compact))
+        (lp_id, _item_match_specificity(item, speech_norm, speech_compact, speech_lower))
         for lp_id, item in world.cart.items()
     ]
     matched = [(lp_id, s) for lp_id, s in scored if s > 0]
@@ -436,8 +518,6 @@ def resolve_product(
         # same best score for >1 product), refuse to guess.
         specific_hits = [lp_id for lp_id, s in matched if s >= 2]
         if len(specific_hits) > 1:
-            # If one has higher specificity (e.g. variant color specified) among same base product, allow it;
-            # otherwise if two different products both matched by code, unresolved!
             top = [lp_id for lp_id, s in matched if s == best]
             top_products = {world.cart[lp].product_id for lp in specific_hits}
             if len(top_products) > 1 or len(top) != 1:
@@ -446,7 +526,12 @@ def resolve_product(
         top = [lp_id for lp_id, s in matched if s == best]
         return top[0] if len(top) == 1 else None
 
-    # No product mentioned by name -> fall back to product pinned at speech.started_at
+    # No product mentioned by name -> check explicit variant cue (e.g. "bản màu xanh") before falling back to pin.
+    variant_id, saw_variant = _resolve_variant_only(world, speech, speech_norm, speech_lower, pin_window_s)
+    if saw_variant:
+        return variant_id
+
+    # Fall back to product pinned at speech.started_at
     pinned_id, near_change = _pinned_at_speech(world, speech, pin_window_s)
     if near_change or pinned_id is None:
         return None
@@ -521,6 +606,48 @@ def _ground_numeric_value(attribute: str, raw_value: float, unit: str | None, qu
     return None
 
 
+def _split_clauses(quote: str) -> list[str]:
+    """Splits a quote on sentence/comma boundaries (preserving decimal commas like 5,5) and contrastive connectors."""
+    clauses: list[str] = []
+    for chunk in _CLAUSE_SPLIT_RE.split(quote):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        # Use accent-stripped text (keeping decimal commas/dots like 4,5 intact) when splitting on conjunctions.
+        stripped = _strip_accents(chunk)
+        if _CONTRAST_SPLIT_RE.search(stripped):
+            sub_parts = [p.strip() for p in _CONTRAST_SPLIT_RE.split(stripped) if p.strip()]
+            clauses.extend(sub_parts)
+        else:
+            clauses.append(chunk)
+    return clauses or [quote]
+
+
+def _quote_disqualifies_value(quote: str, attribute: str, comp: float | str, unit: str | None) -> bool:
+    """Checks approx/negation/comparison ONLY on the clause(s) carrying the extracted value.
+
+    Allows replacement values in corrective sentences (e.g. 'không phải 5 lít đâu, 4 lít' -> 4 accepted, 5 rejected).
+    """
+    clauses = _split_clauses(quote)
+    matching_clauses: list[str] = []
+    for clause in clauses:
+        if isinstance(comp, float):
+            if _ground_numeric_value(attribute, comp, unit, clause) is not None:
+                matching_clauses.append(clause)
+        else:
+            val_words = _words(str(comp))
+            plain_clause_words = _norm_plain(clause).split()
+            if val_words and all(w in plain_clause_words for w in val_words):
+                matching_clauses.append(clause)
+
+    target_clauses = matching_clauses or [quote]
+    for clause in target_clauses:
+        plain_clause = _norm_plain(clause)
+        if _APPROX_RE.search(plain_clause) or _NEGATED_RE.search(plain_clause) or _COMPARISON_RE.search(plain_clause):
+            return True
+    return False
+
+
 async def extract_seller_facts(
     llm: LlmProtocol,
     speech: SellerSpeech,
@@ -549,18 +676,18 @@ async def extract_seller_facts(
         if not norm_quote or norm_quote not in norm_transcript:
             continue
 
-        plain_quote = _norm_plain(ef.quote)
-        if _APPROX_RE.search(plain_quote) or _NEGATED_RE.search(plain_quote) or _COMPARISON_RE.search(plain_quote):
+        # Validate & ground value against quote before checking clause-level disqualifiers
+        comp = _comparable(ef.value)
+        if _quote_disqualifies_value(ef.quote, ef.attribute, comp, ef.unit):
             continue
 
-        # Validate & ground value against quote
-        comp = _comparable(ef.value)
         if isinstance(comp, float):
             grounded = _ground_numeric_value(ef.attribute, comp, ef.unit, ef.quote)
             if grounded is None:
                 continue
             final_value: float | str = grounded
         else:
+            plain_quote = _norm_plain(ef.quote)
             val_words = _words(str(ef.value))
             if not val_words or not all(w in plain_quote.split() for w in val_words):
                 continue

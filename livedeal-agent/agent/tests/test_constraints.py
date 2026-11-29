@@ -148,3 +148,19 @@ def test_accessory_named_after_the_product_is_the_wrong_category():
     for name in ("Giấy lót nồi chiên không dầu", "Nắp thay thế cho nồi chiên không dầu"):
         assert evaluate(task(), item(name=name), [], None).category == "FAIL", name
     assert evaluate(task(), item(name="Nồi AF-500 chiên không dầu 5L"), [], None).category == "PASS"
+
+
+def test_uncategorized_falls_back_to_name_and_matches_quick_demo_products():
+    # DemoController creates products without categoryId, so ProductService returns "Uncategorized".
+    assert evaluate(task(), item(name="Nồi chiên không dầu AF-500", category="Uncategorized"), [], None).category == "PASS"
+    assert evaluate(task(), item(name="Nồi chiên AF-700", category="Uncategorized"), [], None).category == "PASS"
+    assert evaluate(task(), item(name="Ấm siêu tốc K1", category="Uncategorized"), [], None).category == "FAIL"
+    assert evaluate(task(), item(name="Nồi cơm điện C1", category="Uncategorized"), [], None).category == "FAIL"
+    assert evaluate(task(), item(name="Giấy lót nồi chiên không dầu", category="Uncategorized"), [], None).category == "FAIL"
+
+    # If the user asked for a specific model in query, do not match a different model via core phrase.
+    specific_task = task().model_copy(
+        update={"product": task().product.model_copy(update={"query": "nồi chiên AF-500"})}
+    )
+    assert evaluate(specific_task, item(name="Nồi chiên AF-500", category="Uncategorized"), [], None).category == "PASS"
+    assert evaluate(specific_task, item(name="Nồi chiên AF-700", category="Uncategorized"), [], None).category == "FAIL"
