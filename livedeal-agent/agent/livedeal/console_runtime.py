@@ -1,6 +1,7 @@
 """Real ConsoleRuntime implementation bridging P1's Console API (B8) to P3's Agent Core (B4/B5/B6/B7/B3)."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Callable
@@ -24,6 +25,9 @@ from livedeal.runtime import TERMINAL_STATES, Supervisor, TaskLimitError, open_p
 from livedeal.stt import OpenAiSpeechToText, SpeechToText
 
 log = logging.getLogger(__name__)
+
+# A confirm turn includes sending the order, which has its own 15s HTTP timeout.
+ACTION_SAVE_TIMEOUT_S = 30.0
 
 _PERMISSION_PROMPT = {
     "ask_seller": "Cho phép Agent comment hỏi người bán thông số còn thiếu?",
@@ -303,9 +307,16 @@ class LiveConsoleRuntime:
     async def submit_user_action(self, task_id: str, payload: dict[str, Any]) -> None:
         sup = self._ensure_supervisor()
         try:
-            await sup.submit_user_action(task_id, payload)
+            saved = await sup.submit_user_action(task_id, payload)
         except KeyError as exc:
             raise ApiError(409, "NOT_RUNNING", "Task không còn chạy") from exc
+        # Answer only once it is in the checkpoint, so a restart cannot lose a Stop the buyer was told about.
+        try:
+            kept = await asyncio.wait_for(asyncio.shield(saved), ACTION_SAVE_TIMEOUT_S)
+        except TimeoutError:
+            kept = False
+        if not kept:
+            raise ApiError(503, "ACTION_NOT_SAVED", "Chưa lưu được thao tác, hãy xem lại trạng thái rồi thử lại")
 
     async def submit_speech(
         self,
