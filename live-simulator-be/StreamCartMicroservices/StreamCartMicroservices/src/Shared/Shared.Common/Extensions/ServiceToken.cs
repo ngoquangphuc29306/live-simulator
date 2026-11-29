@@ -4,7 +4,7 @@ using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
 
-namespace OrderService.Infrastructure.Services
+namespace Shared.Common.Extensions
 {
     public static class ServiceToken
     {
