@@ -46,6 +46,9 @@ namespace LivestreamService.Application.Handlers.LivestreamProduct
                     throw new KeyNotFoundException("Livestream not found");
                 }
 
+                if (!livestream.IsRunBy(request.SellerId))
+                    throw new UnauthorizedAccessException("Only the seller or host of this livestream may change its products");
+
                 // Update stock
                 livestreamProduct.UpdateStock(request.Stock, request.SellerId.ToString());
                 await _livestreamProductRepository.ReplaceAsync(livestreamProduct.Id.ToString(), livestreamProduct);

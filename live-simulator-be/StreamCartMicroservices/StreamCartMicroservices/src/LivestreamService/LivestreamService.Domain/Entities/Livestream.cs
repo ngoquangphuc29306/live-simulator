@@ -31,6 +31,9 @@ namespace LivestreamService.Domain.Entities
 
         private Livestream() { }
 
+        public bool IsRunBy(Guid accountId) =>
+            accountId != Guid.Empty && (accountId == SellerId || accountId == LivestreamHostId);
+
         public Livestream(
             string title,
             string description,
