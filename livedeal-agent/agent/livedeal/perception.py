@@ -35,7 +35,25 @@ Quy tắc bắt buộc:
 - Câu so sánh ("to hơn bản 4 lít", "nhỏ hơn 5 lít") KHÔNG phải giá trị của sản phẩm này → bỏ qua.
 - Nếu lời người bán không chứa thông số kỹ thuật rõ ràng nào → trả facts: []."""
 
-_APPROX_RE = re.compile(r"\b(?:tam|khoang|co|chung|gan|xap xi|dau do)\b")
+# Matched with diacritics: without them "tám" reads as "tầm" and "có" as "cỡ".
+_APPROX_RE = re.compile(r"(?<!\w)(?:tầm|khoảng|cỡ|chừng|gần|xấp xỉ|đâu đó)(?!\w)")
+
+# What the words around a quote say about it. The model chooses the quote, so it can cut off "không phải".
+_BEFORE_REJECTS = re.compile(
+    r"(?<!\w)(?:không phải|chẳng phải|không có|không đến|không tới|chưa tới|chưa đến|không đủ|chưa đủ|"
+    r"không đạt|không được|không hề|bạn hỏi|hỏi là|(?:mẫu|loại|con|cái|bản|chiếc) (?:kia|khác|cũ))(?!\w)"
+    r"|(?<!\w)(?:tầm|khoảng|cỡ|chừng|gần|xấp xỉ|dưới|trên|hơn)(?: (?:bản|con|loại|mẫu|cái|là))?\s*$"
+)
+_AFTER_REJECTS = re.compile(
+    r"(?<!\w)(?:đâu|nhầm|đúng không|phải không|không ạ|hả|nhỉ|rưỡi|đổ lại|trở lại|trở lên)(?!\w)"
+    r"|^\s*(?:hơn|hay (?:\d|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)|chưa(?: ạ)?\s*$)"
+)
+_CLAUSE_BREAK = re.compile(r"[.!?;…](?!\d)|,(?!\d)|(?<!\w)(?:nhưng|còn|chỉ|mà)(?!\w)")
+_ATTRIBUTE_UNITS: dict[str, re.Pattern[str]] = {
+    "capacity_liter": re.compile(r"(?<![^\W\d_])(?:lít|lit|ml)(?!\w)"),
+    "weight_kg": re.compile(r"(?<![^\W\d_])(?:kg|ký|kí|cân|gam|gram|g)(?!\w)"),
+    "power_w": re.compile(r"(?<![^\W\d_])(?:w|kw|oát|watt)(?!\w)"),
+}
 _NEGATED_RE = re.compile(r"\b(?:khong phai|khong co|chua toi|khong du|khong dat|chang phai|khong he)\b")
 _COMPARISON_RE = re.compile(
     r"\b(?:to hon|lon hon|nho hon|nang hon|nhe hon|cao hon|thap hon|manh hon|yeu hon|"
@@ -521,6 +539,30 @@ def _ground_numeric_value(attribute: str, raw_value: float, unit: str | None, qu
     return None
 
 
+def _quote_is_statement(transcript: str, quote: str, attribute: str) -> bool:
+    """True only if every place the quote appears states the value: not denied, asked, hedged or about another item."""
+    own = _ATTRIBUTE_UNITS.get(attribute)
+    if own is not None and not own.search(quote):
+        if any(unit.search(quote) for name, unit in _ATTRIBUTE_UNITS.items() if name != attribute):
+            return False
+
+    found = False
+    # Whole words and numbers only: "5 lít" is not inside "15 lít" or "4,5 lít".
+    for match in re.finditer(rf"(?<!\w)(?<!\d[.,]){re.escape(quote)}(?!\w)", transcript):
+        found = True
+        right = transcript[match.end():]
+        before = _CLAUSE_BREAK.split(transcript[:match.start()])[-1]
+        after = _CLAUSE_BREAK.split(right)[0]
+        asked = right[len(after):].startswith("?") or re.match(r"[,\s]*(?:đúng|phải) không", right)
+        if asked:
+            return False
+        if _BEFORE_REJECTS.search(" ".join(before.split()[-6:])):
+            return False
+        if _AFTER_REJECTS.search(" ".join(after.split()[:4])):
+            return False
+    return found
+
+
 async def extract_seller_facts(
     llm: LlmProtocol,
     speech: SellerSpeech,
@@ -545,12 +587,12 @@ async def extract_seller_facts(
         if ef.attribute not in KNOWN_SPEC_KEYS:
             continue
 
-        norm_quote = _norm_ws(ef.quote)
-        if not norm_quote or norm_quote not in norm_transcript:
+        norm_quote = _norm_ws(ef.quote).strip(" .,!?;…")
+        if not norm_quote or not _quote_is_statement(norm_transcript, norm_quote, ef.attribute):
             continue
 
         plain_quote = _norm_plain(ef.quote)
-        if _APPROX_RE.search(plain_quote) or _NEGATED_RE.search(plain_quote) or _COMPARISON_RE.search(plain_quote):
+        if _APPROX_RE.search(norm_quote) or _NEGATED_RE.search(plain_quote) or _COMPARISON_RE.search(plain_quote):
             continue
 
         # Validate & ground value against quote

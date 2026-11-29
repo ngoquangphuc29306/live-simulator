@@ -1,3 +1,4 @@
+import pytest
 from datetime import UTC, datetime, timedelta
 
 from livedeal.constraints import evaluate
@@ -379,3 +380,41 @@ async def test_default_env_speech_needs_confirm_false_verifies_immediately(monke
     assert f1.status == "verified"
     facts = merge_fact([], f1)
     assert evaluate(make_task(), af500(), facts, None).specs["capacity_liter"] == "PASS"
+
+
+def _cap(value: float, quote: str, attribute: str = "capacity_liter") -> dict:
+    return {"attribute": attribute, "value": value, "quote": quote, "certainty": "exact"}
+
+
+# The model is forced to claim "exact" even where it is wrong: only the code stands between that and an order.
+@pytest.mark.parametrize(
+    "text, claimed, expected",
+    [
+        ("Không phải 5 lít đâu, chỉ 4 lít.", [_cap(5, "5 lít"), _cap(4, "4 lít")], {4}),
+        ("5 lít đâu, chỉ 4 lít.", [_cap(5, "5 lít"), _cap(4, "4 lít")], {4}),
+        ("Nồi này tầm 5 lít.", [_cap(5, "5 lít")], set()),
+        ("Con này to hơn bản 4 lít.", [_cap(4, "4 lít")], set()),
+        ("Bạn hỏi nồi này 5 lít đúng không ạ?", [_cap(5, "5 lít")], set()),
+        ("bạn hỏi nồi này 5 lít đúng không ạ", [_cap(5, "5 lít")], set()),
+        ("Dung tích 5 lít, đúng không?", [_cap(5, "5 lít")], set()),
+        ("Nồi này 5 lít à nhầm chỉ 4 lít thôi", [_cap(5, "5 lít"), _cap(4, "4 lít")], {4}),
+        ("Nồi này 4 lít hay 5 lít nhỉ", [_cap(4, "4 lít"), _cap(5, "5 lít")], set()),
+        ("Mẫu kia 5 lít, còn chiếc đang ghim là 4 lít.", [_cap(5, "5 lít"), _cap(4, "4 lít")], {4}),
+        ("Nồi này 15 lít.", [_cap(5, "5 lít")], set()),
+        ("Nồi này 5 lít rưỡi.", [_cap(5, "5 lít")], set()),
+        ("Nồi nặng 5 kg, dung tích 4 lít.", [_cap(5, "5 kg"), _cap(4, "4 lít")], {4}),
+        # true statements the agent must keep, or it never buys
+        ("Dung tích 5 lít, không dính đáy.", [_cap(5, "5 lít")], {5}),
+        ("dung tích 5 lít không dính đáy", [_cap(5, "5 lít")], {5}),
+        ("Nồi này có dung tích tám lít.", [_cap(8, "tám lít")], {8}),
+        ("Nồi này có 5 lít nha các bạn.", [_cap(5, "5 lít")], {5}),
+        ("Đúng rồi, con này 5 lít.", [_cap(5, "5 lít")], {5}),
+        ("Không phải lo, dung tích 5 lít.", [_cap(5, "5 lít")], {5}),
+        ("Dung tích 5 lít, các bạn thấy to không?", [_cap(5, "5 lít")], {5}),
+        ("Con này 5 lít, dùng cho 4 người.", [_cap(5, "5 lít")], {5}),
+    ],
+)
+async def test_surrounding_words_decide_whether_a_quote_is_a_statement(text, claimed, expected):
+    llm = FakeLlm({EXTRACT_FACTS_PROMPT_ID: {"facts": claimed}})
+    facts = await extract_seller_facts(llm, make_speech(text), af500(), speech_needs_confirm=False)
+    assert {f.value for f in facts if f.attribute == "capacity_liter"} == expected
