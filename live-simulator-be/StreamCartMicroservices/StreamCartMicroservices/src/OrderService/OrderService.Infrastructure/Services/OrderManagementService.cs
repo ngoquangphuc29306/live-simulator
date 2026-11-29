@@ -655,6 +655,9 @@ namespace OrderService.Infrastructure.Services
                         ScheduleProcessingToShippedDeadline(order.Id);
                         message = "Người gửi đang chuẩn bị hàng";
 
+                        // The demo deploy has no GHN account, so confirming creates no delivery order.
+                        if (Shared.Common.DemoMode.IsOn) break;
+
                         // 👉 Gọi hàm tạo đơn GHN
                         var ghnRequest = new UserCreateOrderRequest
                         {
