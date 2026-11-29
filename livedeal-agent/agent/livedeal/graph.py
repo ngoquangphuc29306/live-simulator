@@ -690,8 +690,51 @@ def build_graph(deps: GraphDeps, checkpointer=None):
         decision = state.get("decision")
         if decision is None or decision.offer is None:
             return {"item": None, "confirmed_order": None}
+        # Catalog edits change attributes without raising the item version, so their event is
+        # dropped and the quote cannot see them: read the item again right before ordering.
+        world: WorldModel = state["world"]
+        fail_reason: str | None = None
+        revoked = False
+        try:
+            fresh = {i.live_product_id: i for i in await deps.client.get_cart(task.live_id)}
+        except PlatformError as exc:
+            fail_reason = f"RECHECK_ERROR:{exc.code}"
+            revoked = exc.status == 401
+        else:
+            ci = fresh.get(decision.live_product_id)
+            if ci is None:
+                world.cart.pop(decision.live_product_id, None)
+                fail_reason = "ITEM_REMOVED"
+            else:
+                world.cart[ci.live_product_id] = ci
+                check = evaluate_constraints(task, ci, state.get("facts") or [], None)
+                if (
+                    check.category != "PASS"
+                    or check.stock != "PASS"
+                    or check.missing
+                    or any(v != "PASS" for v in check.specs.values())
+                ):
+                    fail_reason = "CONSTRAINT_NO_LONGER_MET"
+        if fail_reason is not None:
+            await _log_trace(deps, task.task_id, "prepare_order", fail_reason, [], {}, t0)
+            patch = {
+                "item": None,
+                "confirmed_order": None,
+                "card": None,
+                "world": world,
+                # A failed read proves nothing about the item, so it stays in the buyer's cart.
+                "cleanup_cart": fail_reason in ("ITEM_REMOVED", "CONSTRAINT_NO_LONGER_MET"),
+                "touched_ids": list(world.cart.keys()),
+                "reasons": [*list(state.get("reasons") or []), fail_reason],
+                "decision": Decision(action="WAIT", reason_code=fail_reason),
+            }
+            if revoked:
+                patch["stopped"] = True
+            return patch
+
         patch = gateway.prepare_order(state, decision.offer, decision.live_product_id)
         patch["confirmed_order"] = None
+        patch["world"] = world
         await _log_trace(
             deps,
             task.task_id,
@@ -957,7 +1000,11 @@ def build_graph(deps: GraphDeps, checkpointer=None):
         route_after_decide,
         {"prepare_order": "prepare_order", "reconcile_order": "reconcile_order", "act": "act"},
     )
-    builder.add_edge("prepare_order", "send_order")
+    builder.add_conditional_edges(
+        "prepare_order",
+        lambda state: "send_order" if state.get("pending_order") else "act",
+        {"send_order": "send_order", "act": "act"},
+    )
     builder.add_conditional_edges(
         "reconcile_order",
         route_after_reconcile,
