@@ -55,13 +55,12 @@ namespace OrderService.Infrastructure.Clients
                     PropertyNameCaseInsensitive = true
                 };
 
-                // Deserialize thành danh sách AdressDto
-                var addressResponse = JsonSerializer.Deserialize<ApiResponse<List<AdressDto>>>(content, options);
-                var address = addressResponse?.Data?.FirstOrDefault();
+                // addresses/{id} returns one address, not a list
+                var address = JsonSerializer.Deserialize<ApiResponse<AdressDto>>(content, options)?.Data;
 
                 if (address == null)
                 {
-                    _logger.LogError("Deserialization returned null or empty list");
+                    _logger.LogError("Address response had no data");
                     return null;
                 }
 

@@ -101,7 +101,8 @@ namespace OrderService.Application.Handlers.OrderCommandHandlers
                     if (customerAddress == null) return Fail("Không tìm thấy địa chỉ người nhận");
 
                     var shopMembership = await _membershipServiceClient.GetShopMembershipDTO(shopOrder.ShopId.ToString());
-                    if (shopMembership == null) return Fail("Không tìm thấy gói thành viên của cửa hàng");
+                    // Demo shops buy no membership package (it only sets the commission), so none means no commission.
+                    if (shopMembership == null && !Shared.Common.DemoMode.IsOn) return Fail("Không tìm thấy gói thành viên của cửa hàng");
 
                     // Tạo đơn hàng và item
                     var order = CreateOrder(request, shopOrder, shopAddress, customerAddress);
@@ -118,7 +119,7 @@ namespace OrderService.Application.Handlers.OrderCommandHandlers
                     }
                     // Tính giá trị đơn hàng
                     decimal voucherDiscount = 0;
-                    decimal commissionRate = shopMembership.Commission ?? 0;
+                    decimal commissionRate = shopMembership?.Commission ?? 0;
 
                     CalculateOrderTotals(order, commissionRate, voucherDiscount);
 
