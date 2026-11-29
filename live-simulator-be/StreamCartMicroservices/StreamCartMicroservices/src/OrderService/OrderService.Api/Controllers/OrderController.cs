@@ -1052,7 +1052,7 @@ namespace OrderService.Api.Controllers
         /// <param name="toDate">Ngày kết thúc (tùy chọn)</param>
         /// <returns>Thống kê đơn hàng hệ thống</returns>
         [HttpGet("system/statistics")]
-        [Authorize(Roles = "Admin,OperationManager,Moderator")]
+        [Authorize(Roles = "Admin,OperationManager")]
         [ProducesResponseType(typeof(ApiResponse<SystemOrderStatisticsDTO>), 200)]
         [ProducesResponseType(typeof(ApiResponse<object>), 400)]
         public async Task<IActionResult> GetSystemOrderStatistics(
@@ -1188,7 +1188,7 @@ namespace OrderService.Api.Controllers
         /// <param name="limit">Số lượng sản phẩm tối đa trả về</param>
         /// <returns>Danh sách sản phẩm bán chạy</returns>
         [HttpGet("system/top-products")]
-        [Authorize(Roles = "Admin,OperationManager,Moderator")]
+        [Authorize(Roles = "Admin,OperationManager")]
         [ProducesResponseType(typeof(ApiResponse<TopProductsDTO>), 200)]
         [ProducesResponseType(typeof(ApiResponse<object>), 400)]
         public async Task<IActionResult> GetSystemTopSellingProducts(
@@ -1268,7 +1268,7 @@ namespace OrderService.Api.Controllers
         /// <param name="period">Loại thời gian (daily, weekly, monthly)</param>
         /// <returns>Thống kê đơn hàng theo thời gian</returns>
         [HttpGet("system/time-series")]
-        [Authorize(Roles = "Admin,OperationManager,Moderator")]
+        [Authorize(Roles = "Admin,OperationManager")]
         [ProducesResponseType(typeof(ApiResponse<OrderTimeSeriesDTO>), 200)]
         [ProducesResponseType(typeof(ApiResponse<object>), 400)]
         public async Task<IActionResult> GetSystemOrderTimeSeries(

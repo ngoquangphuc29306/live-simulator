@@ -1080,49 +1080,6 @@ namespace LivestreamService.Infrastructure.Hubs
             }
         }
         /// <summary>
-        /// Broadcast stock update từ bên ngoài (ví dụ: khi có đơn hàng)
-        /// </summary>
-        /// <param name="livestreamId">ID của livestream</param>
-        /// <param name="productId">ID của sản phẩm</param>
-        /// <param name="variantId">ID của variant</param>
-        /// <param name="newStock">Stock mới</param>
-        /// <param name="reason">Lý do thay đổi</param>
-        /// <param name="originalPrice">Giá gốc (optional)</param>
-        /// <param name="currentPrice">Giá hiện tại (optional)</param>
-
-        public async Task BroadcastStockChange(string livestreamId, string productId, string? variantId, int newStock, string reason,
-            decimal? originalPrice = null, decimal? currentPrice = null, decimal? discountPercentage = null)
-        {
-            try
-            {
-                // ✅ BROADCAST to all viewers with price information
-                var notification = new
-                {
-                    LivestreamId = livestreamId,
-                    ProductId = productId,
-                    VariantId = variantId,
-                    NewStock = newStock,
-                    Reason = reason,
-                    OriginalPrice = originalPrice,
-                    Price = currentPrice,
-                    Timestamp = DateTime.UtcNow,
-                    Message = reason == "order_placed" ?
-                        $"🛒 Có người vừa đặt mua! Còn {newStock} sản phẩm" :
-                        $"📦 Stock cập nhật: {newStock} sản phẩm"
-                };
-
-                await Clients.Group($"livestream_viewers_{livestreamId}")
-                    .SendAsync("StockChanged", notification);
-
-                _logger.LogInformation("✅ Stock change broadcasted: Product {ProductId} in livestream {LivestreamId}, new stock: {NewStock}, reason: {Reason}",
-                    productId, livestreamId, newStock, reason);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error broadcasting stock change");
-            }
-        }
-        /// <summary>
         /// Real-time cập nhật sản phẩm livestream bằng ID
         /// </summary>
         /// <param name="id">ID của livestream product</param>
@@ -2353,70 +2310,6 @@ namespace LivestreamService.Infrastructure.Hubs
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error broadcasting cart stats for livestream {LivestreamId}", livestreamId);
-            }
-        }
-        // ✅ Thêm methods này vào SignalRChatHub class
-
-        /// <summary>
-        /// ✅ NEW: Broadcast real-time order statistics cho livestream
-        /// </summary>
-        /// <param name="livestreamId">ID của livestream</param>
-        /// <param name="orderStats">Thống kê đơn hàng</param>
-        public async Task BroadcastLivestreamOrderStats(string livestreamId, object orderStats)
-        {
-            try
-            {
-                var groupName = $"livestream_viewers_{livestreamId}";
-
-                await Clients.Group(groupName).SendAsync("LivestreamOrderStatsUpdated", orderStats);
-
-                _logger.LogInformation("📊 Broadcasted order stats for livestream {LivestreamId}", livestreamId);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error broadcasting order stats for livestream {LivestreamId}", livestreamId);
-            }
-        }
-
-        /// <summary>
-        /// ✅ NEW: Broadcast new order celebration với effects
-        /// </summary>
-        /// <param name="livestreamId">ID của livestream</param>
-        /// <param name="orderData">Dữ liệu đơn hàng mới</param>
-        public async Task BroadcastNewOrderCelebration(string livestreamId, object orderData)
-        {
-            try
-            {
-                var groupName = $"livestream_viewers_{livestreamId}";
-
-                await Clients.Group(groupName).SendAsync("NewLivestreamOrder", orderData);
-
-                _logger.LogInformation("🎉 Broadcasted new order celebration for livestream {LivestreamId}", livestreamId);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error broadcasting order celebration for livestream {LivestreamId}", livestreamId);
-            }
-        }
-
-        /// <summary>
-        /// ✅ NEW: Broadcast real-time product sales update
-        /// </summary>
-        /// <param name="livestreamId">ID của livestream</param>
-        /// <param name="productSalesData">Dữ liệu bán hàng sản phẩm</param>
-        public async Task BroadcastProductSalesUpdate(string livestreamId, object productSalesData)
-        {
-            try
-            {
-                var groupName = $"livestream_viewers_{livestreamId}";
-
-                await Clients.Group(groupName).SendAsync("ProductSalesUpdated", productSalesData);
-
-                _logger.LogInformation("📈 Broadcasted product sales update for livestream {LivestreamId}", livestreamId);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error broadcasting product sales update for livestream {LivestreamId}", livestreamId);
             }
         }
         // ✅ Helper methods
