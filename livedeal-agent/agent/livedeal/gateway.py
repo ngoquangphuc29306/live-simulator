@@ -51,18 +51,22 @@ _PHONE_RE = re.compile(r"(?<!\d)(?:\d[\s.-]?){9,11}(?!\d)")
 _LINK_RE = re.compile(r"(?:https?://|www\.|\b[a-z0-9-]+\.(?:com|vn|net|org|io)\b)", re.IGNORECASE)
 _FORBIDDEN_ACTION_RE = re.compile(r"\b(?:mua|dat hang|dat|chot|chuyen khoan)\b")
 
-DEFINITIVE_ORDER_REJECTIONS = frozenset({
-    "PRICE_CHANGED",
-    "OUT_OF_STOCK",
-    "VOUCHER_INVALID",
-    "VOUCHER_EXHAUSTED",
+# Only a refusal named here proves no order exists. Anything else (a proxy's 408, an unmapped 4xx, a 5xx)
+# may hide a committed order, so the same operation id is looked up and resent.
+RETRYABLE_REFUSALS = frozenset({"PRICE_CHANGED", "OUT_OF_STOCK", "VOUCHER_INVALID", "VOUCHER_EXHAUSTED"})
+FINAL_REFUSALS = frozenset({
     "LIVE_ENDED",
     "NO_DEFAULT_ADDRESS",
     "LIMIT_EXCEEDED",
     "PAYMENT_NOT_ALLOWED",
     "SCOPE_MISSING",
+    "GRANT_INVALID",
     "GRANT_REVOKED",
     "GRANT_EXPIRED",
+    "INVALID_REQUEST",
+    "IDEMPOTENCY_KEY_REQUIRED",
+    "IDEMPOTENCY_KEY_REUSED",
+    "NOT_FOUND",
 })
 
 
@@ -375,10 +379,9 @@ class ToolGateway:
                 expected_total=req["expected_total"],
             )
         except PlatformError as exc:
-            if exc.code in DEFINITIVE_ORDER_REJECTIONS or (400 <= exc.status < 500 and exc.code not in ("IN_PROGRESS", "RATE_LIMITED")):
+            terminal = exc.code in FINAL_REFUSALS
+            if terminal or exc.code in RETRYABLE_REFUSALS:
                 next_attempt = int(state.get("order_attempt") or 1) + 1
-                terminal = exc.code in ("LIVE_ENDED", "GRANT_REVOKED", "GRANT_EXPIRED", "NO_DEFAULT_ADDRESS",
-                                        "LIMIT_EXCEEDED", "PAYMENT_NOT_ALLOWED", "SCOPE_MISSING")
                 patch: dict[str, Any] = {
                     "order_attempt": next_attempt,
                     "pending_order": None,
@@ -390,7 +393,7 @@ class ToolGateway:
                 await self._log(task.task_id, "PLACE_ORDER_REJECTED", {"code": exc.code, "operation_id": req["operation_id"]})
                 return ActionResult(status="REJECTED", code=exc.code, data=exc.data), patch
 
-            # Transient / unknown outcome (NETWORK_ERROR, 5xx, IN_PROGRESS): keep pending_order & attempt unchanged!
+            # Unknown outcome: keep pending_order & attempt unchanged!
             await self._log(task.task_id, "PLACE_ORDER_TRANSIENT", {"code": exc.code, "operation_id": req["operation_id"]})
             return ActionResult(status="TRANSIENT_ERROR", code=exc.code, data=exc.data), {}
 

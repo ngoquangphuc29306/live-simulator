@@ -67,10 +67,10 @@ class AgentApiClient:
             )
         return GrantInfo.model_validate(_unwrap(response))
 
-    async def _request(self, method: str, path: str, *, idem_key: str | None = None, **kwargs):
+    async def _request(self, method: str, path: str, *, idem_key: str | None = None, retry: bool = True, **kwargs):
         # Idempotency-Key is sent only on side-effecting POST/DELETE endpoints per contract v1.2.0.
         headers = {"Idempotency-Key": idem_key} if idem_key is not None else None
-        for delay in (*RETRY_DELAYS, None):
+        for delay in (*(RETRY_DELAYS if retry else ()), None):
             try:
                 response = await self._http.request(method, path, headers=headers, **kwargs)
             except httpx.TransportError as e:
@@ -165,6 +165,8 @@ class AgentApiClient:
             "POST",
             f"/lives/{live_id}/orders",
             idem_key=operation_id,
+            # Never resend an order blindly: after an unclear answer the graph looks it up first.
+            retry=False,
             json={
                 "operationId": operation_id,
                 "items": items,
@@ -179,7 +181,8 @@ class AgentApiClient:
         try:
             data = await self._request("GET", f"/orders/by-operation/{operation_id}")
         except PlatformError as e:
-            if e.status == 404 or e.code == "NOT_FOUND":
+            # A proxy's 404 page says nothing about the order.
+            if e.status == 404 and e.code == "NOT_FOUND":
                 return None
             raise
         return Order.model_validate(data)

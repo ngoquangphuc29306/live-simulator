@@ -39,19 +39,22 @@ def test_get_chat_removed():
     assert not hasattr(AgentApiClient, "get_chat")
 
 
+async def add(c, key="cart:t1:1"):
+    return await c.add_to_cart(LIVE_ID, "a1000000-0000-4000-8000-000000000002", 1, idem_key=key)
+
+
 async def test_retry_keeps_same_idempotency_key(respx_mock):
-    route = respx_mock.post(f"{API}/lives/{LIVE_ID}/orders").mock(
-        side_effect=[httpx.ConnectError("down"), httpx.Response(502, text="bad gateway"), ok(ORDER_DATA)]
+    route = respx_mock.post(f"{API}/lives/{LIVE_ID}/my-cart/items").mock(
+        side_effect=[httpx.ConnectError("down"), httpx.Response(502, text="bad gateway"), ok({"added": True})]
     )
-    order = await place(client(), op_id="order:task_01J9:2")
-    assert order.order_id == ORDER_DATA["orderId"] and order.total == 1410000
-    assert [call.request.headers["Idempotency-Key"] for call in route.calls] == ["order:task_01J9:2"] * 3
+    assert await add(client()) == {"added": True}
+    assert [call.request.headers["Idempotency-Key"] for call in route.calls] == ["cart:t1:1"] * 3
 
 
 async def test_gives_up_after_three_retries(respx_mock):
-    route = respx_mock.post(f"{API}/lives/{LIVE_ID}/orders").mock(side_effect=httpx.ConnectError("down"))
+    route = respx_mock.post(f"{API}/lives/{LIVE_ID}/my-cart/items").mock(side_effect=httpx.ConnectError("down"))
     with pytest.raises(PlatformError) as e:
-        await place(client())
+        await add(client())
     assert e.value.code == "NETWORK_ERROR" and route.call_count == 4
 
 
