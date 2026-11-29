@@ -313,10 +313,13 @@ class LiveConsoleRuntime:
         # Answer only once it is in the checkpoint, so a restart cannot lose a Stop the buyer was told about.
         try:
             kept = await asyncio.wait_for(asyncio.shield(saved), ACTION_SAVE_TIMEOUT_S)
-        except TimeoutError:
-            kept = False
+        except TimeoutError as exc:
+            # Still queued: it will be applied, so this must not read as "nothing happened".
+            raise ApiError(504, "ACTION_PENDING",
+                           "Hệ thống đang bận, thao tác vẫn có thể được thực hiện. Xem lại trạng thái trước khi bấm lại"
+                           ) from exc
         if not kept:
-            raise ApiError(503, "ACTION_NOT_SAVED", "Chưa lưu được thao tác, hãy xem lại trạng thái rồi thử lại")
+            raise ApiError(503, "ACTION_NOT_SAVED", "Chưa xác nhận được thao tác, hãy xem lại trạng thái rồi thử lại")
 
     async def submit_speech(
         self,

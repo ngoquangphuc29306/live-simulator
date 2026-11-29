@@ -85,3 +85,20 @@ async def test_the_console_answers_by_what_was_saved(result):
         with pytest.raises(ApiError) as refused:
             await runtime.submit_user_action("t", STOP)
         assert refused.value.status == 503
+
+
+async def test_a_slow_turn_is_reported_as_still_running_not_as_lost(monkeypatch):
+    """The press stays queued and will be applied, so saying it was not saved would be false."""
+    monkeypatch.setattr("livedeal.console_runtime.ACTION_SAVE_TIMEOUT_S", 0.05)
+    future = asyncio.get_running_loop().create_future()
+
+    class Sup:
+        async def submit_user_action(self, task_id, payload):
+            return future
+
+    runtime = LiveConsoleRuntime.__new__(LiveConsoleRuntime)
+    runtime._ensure_supervisor = lambda: Sup()
+    with pytest.raises(ApiError) as slow:
+        await runtime.submit_user_action("t", STOP)
+    assert (slow.value.status, slow.value.code) == (504, "ACTION_PENDING")
+    assert not future.cancelled()
