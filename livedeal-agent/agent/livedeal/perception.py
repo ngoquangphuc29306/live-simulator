@@ -40,14 +40,18 @@ _APPROX_RE = re.compile(r"(?<!\w)(?:tầm|khoảng|cỡ|chừng|gần|xấp xỉ
 
 # What the words around a quote say about it. The model chooses the quote, so it can cut off "không phải".
 _BEFORE_REJECTS = re.compile(
-    r"(?<!\w)(?:không phải|chẳng phải|không có|không đến|không tới|chưa tới|chưa đến|không đủ|chưa đủ|"
-    r"không đạt|không được|không hề|bạn hỏi|hỏi là|(?:mẫu|loại|con|cái|bản|chiếc) (?:kia|khác|cũ))(?!\w)"
+    r"(?<!\w)(?:không phải|chẳng phải|đâu phải|đâu có|không có|chẳng có|làm gì có|ai bảo|không đến|không tới|"
+    r"chưa tới|chưa đến|chưa được|không đủ|chưa đủ|không đạt|không được|không hề|hình như|chắc là|nghĩ là|"
+    r"trước đây|bên cạnh|(?:mẫu|loại|con|cái|bản|chiếc) (?:kia|khác|cũ))(?!\w)"
     r"|(?<!\w)(?:tầm|khoảng|cỡ|chừng|gần|xấp xỉ|dưới|trên|hơn)(?: (?:bản|con|loại|mẫu|cái|là))?\s*$"
 )
 _AFTER_REJECTS = re.compile(
-    r"(?<!\w)(?:đâu|nhầm|đúng không|phải không|không ạ|hả|nhỉ|rưỡi|đổ lại|trở lại|trở lên)(?!\w)"
-    r"|^\s*(?:hơn|hay (?:\d|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)|chưa(?: ạ)?\s*$)"
+    r"(?<!\w)(?:đâu|nhầm|đúng không|phải không|không phải|không ạ|thì phải|nói đùa|hả|nhỉ|rưỡi|đổ lại|trở lại|"
+    r"trở lên)(?!\w)"
+    r"|^\s*(?:hơn(?! nữa)|là (?:mẫu|loại|con|cái|bản) (?:kia|khác|cũ)|hay (?:\d|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười))"
 )
+# A question typed without "?": the clause is nothing but a question word, perhaps with who is being asked.
+_ASKING_TAIL = re.compile(r"\s*(?:không|chưa|à|sao)(?: (?:chị|anh|em|bạn|shop|ạ))*\s*")
 _CLAUSE_BREAK = re.compile(r"[.!?;…](?!\d)|,(?!\d)|(?<!\w)(?:nhưng|còn|chỉ|mà)(?!\w)")
 _ATTRIBUTE_UNITS: dict[str, re.Pattern[str]] = {
     "capacity_liter": re.compile(r"(?<![^\W\d_])(?:lít|lit|ml)(?!\w)"),
@@ -558,7 +562,7 @@ def _quote_is_statement(transcript: str, quote: str, attribute: str) -> bool:
             return False
         if _BEFORE_REJECTS.search(" ".join(before.split()[-6:])):
             return False
-        if _AFTER_REJECTS.search(" ".join(after.split()[:4])):
+        if _ASKING_TAIL.fullmatch(after) or _AFTER_REJECTS.search(" ".join(after.split()[:4])):
             return False
     return found
 

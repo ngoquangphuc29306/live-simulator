@@ -720,7 +720,6 @@ def build_graph(deps: GraphDeps, checkpointer=None):
             patch = {
                 "item": None,
                 "confirmed_order": None,
-                "card": None,
                 "world": world,
                 # A failed read proves nothing about the item, so it stays in the buyer's cart.
                 "cleanup_cart": fail_reason in ("ITEM_REMOVED", "CONSTRAINT_NO_LONGER_MET"),
@@ -730,6 +729,9 @@ def build_graph(deps: GraphDeps, checkpointer=None):
             }
             if revoked:
                 patch["stopped"] = True
+            # After a failed read the card stays, so the buyer can press confirm again.
+            if fail_reason in ("ITEM_REMOVED", "CONSTRAINT_NO_LONGER_MET"):
+                patch["card"] = None
             return patch
 
         patch = gateway.prepare_order(state, decision.offer, decision.live_product_id)

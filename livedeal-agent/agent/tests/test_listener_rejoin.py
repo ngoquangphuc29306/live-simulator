@@ -88,6 +88,12 @@ async def test_listener_keeps_hearing_the_host_across_rejoins(monkeypatch, token
             old.put_nowait(b"stale")
         old = frames
 
+    # A ghost of an earlier session subscribing late must not take over from the current one
+    _publish(room, f"host-{HOST}-100").put_nowait(b"ghost")
+    await asyncio.sleep(0.05)
+    old.put_nowait(b"still")
+    assert (await asyncio.wait_for(heard.get(), 1)).pcm == b"still"
+
     await asyncio.sleep(0.05)
     assert heard.empty()
     task.cancel()

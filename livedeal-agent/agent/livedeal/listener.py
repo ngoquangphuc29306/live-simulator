@@ -123,6 +123,12 @@ def _host_key(identity: str) -> str:
     return match.group(1) if match else identity
 
 
+def _joined_at(identity: str) -> int:
+    """Timestamp of a `host-{id}-{timestamp}` session; 0 for the bare id the seller page publishes with."""
+    match = re.fullmatch(r"host-[0-9a-fA-F-]{36}-(\d+)", identity)
+    return int(match.group(1)) if match else 0
+
+
 class _LiveKitHostRoom:
     """Production LiveKit room wrapper subscribing ONLY to the host's audio track."""
 
@@ -147,6 +153,10 @@ class _LiveKitHostRoom:
 
         def _start_pump(track: Any, identity: str) -> None:
             # The host rejoining (or a second device) replaces the earlier one, so speech is never mixed.
+            # Tracks arrive in any order, so an earlier session still in the room is ignored.
+            joined = _joined_at(identity)
+            if joined and any(_joined_at(other) > joined for other, _ in pumps):
+                return
             for other, task in pumps:
                 if other != identity:
                     task.cancel()

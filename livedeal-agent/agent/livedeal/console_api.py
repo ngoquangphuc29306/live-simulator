@@ -152,6 +152,8 @@ def note(reason: str) -> str | None:
     code, _, detail = reason.partition(":")
     if code == "QUOTE_ERROR":
         return "Không lấy được giá mới từ nền tảng"
+    if code == "RECHECK_ERROR":
+        return "Chưa đọc lại được sản phẩm, hãy xác nhận lại"
     if code == "ORDER_REJECTED":
         return f"Nền tảng từ chối đơn: {REFUSED.get(detail, 'điều kiện đặt đơn không còn đúng')}"
     return NOTES.get(reason)
@@ -172,8 +174,12 @@ def describe(node: str, reason_code: str, evidence: list[str], data: dict) -> st
         return f"Đạt điều kiện: tổng {money(data['total'])}{voucher}. Chờ bạn xác nhận"
     if (node, reason_code) == ("send_order", "ORDER_REJECTED"):
         return note(f"ORDER_REJECTED:{data.get('code') or ''}")
-    if node == "perceive" and (reason_code in CONFIRM_FAILURES or reason_code.startswith("QUOTE_ERROR:")):
+    if node in ("perceive", "prepare_order") and (
+            reason_code in CONFIRM_FAILURES or reason_code.startswith(("QUOTE_ERROR:", "RECHECK_ERROR:"))):
         return f"Chưa đặt đơn: {note(reason_code)}"
+    # `act` repeats the reason of a recheck that `prepare_order` already explained.
+    if node == "act" and (reason_code in CONFIRM_FAILURES or reason_code.startswith("RECHECK_ERROR:")):
+        return None
     if sentence := SENTENCES.get((node, reason_code)):
         return sentence
     # Any other reconcile code is the platform refusing the lookup, so nobody knows if the order exists.
