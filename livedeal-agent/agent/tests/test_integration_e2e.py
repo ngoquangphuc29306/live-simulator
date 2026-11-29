@@ -189,6 +189,7 @@ async def test_console_api_and_live_runtime_end_to_end_demo_flow():
         platform_base_url="https://shop.test",
         agent_public_url="https://agent.test",
         speech_needs_confirm=False,
+        allow_speech_injection=True,
     )
     runtime = LiveConsoleRuntime(
         settings,

@@ -513,7 +513,6 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             raise ApiError(400, "PERMISSION_NOT_GRANTED", "Kết nối không có quyền này")
         return await act(task_id, grant, {"type": "USER_ANSWERED", **body.model_dump()})
 
-    @app.post("/api/tasks/{task_id}/seller-speech", status_code=202)
     async def inject_seller_speech(task_id: str, body: SpeechBody, grant: Grant = Depends(current_grant)):
         """Injects pre-transcribed seller speech into the task's inbox (used by B9 Scenario Runner)."""
         task = await own_task(task_id, grant)
@@ -524,6 +523,10 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             raise ApiError(501, "SPEECH_INJECT_UNSUPPORTED", "Runtime không hỗ trợ nạp lời người bán")
         await submit_speech(task_id, body.text, product_id=body.product_id, occurred_at=body.occurred_at)
         return {"taskId": task_id}
+
+    # Whoever can call this decides what "the seller said", so it exists only when switched on for testing.
+    if settings.allow_speech_injection:
+        app.post("/api/tasks/{task_id}/seller-speech", status_code=202)(inject_seller_speech)
 
     @app.post("/api/tasks/{task_id}/orders/{order_id}/cancel")
     async def cancel_order(task_id: str, order_id: str, body: CancelBody | None = None,

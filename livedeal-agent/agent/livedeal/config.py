@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-5.4-mini"
     stt_model: str = "gpt-transcribe"
     speech_needs_confirm: bool = False
+    # Lets typed text stand in for the seller's voice, for the scenario runner only. Never on when public.
+    allow_speech_injection: bool = False
     token_enc_key: str = ""
     agent_db_password: str = "change-me"
     database_url: str = ""
