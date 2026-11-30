@@ -80,13 +80,40 @@ def _check(constraint: SpecConstraint, actual: float | str) -> Verdict:
     return "PASS" if ok else "FAIL"
 
 
+_MISSING_CATEGORIES = frozenset({"uncategorized", "chua phan loai"})
+_CATEGORY_CORE_PHRASES: dict[str, tuple[tuple[str, ...], ...]] = {
+    "noi_chien_khong_dau": (("noi", "chien"),),
+    "am_sieu_toc": (("am", "sieu", "toc"), ("am", "dun")),
+    "tai_nghe": (("tai", "nghe"),),
+    "may_xay": (("may", "xay"),),
+}
+
+
+def _real_category(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    words = _words(value)
+    if not words or " ".join(words) in _MISSING_CATEGORIES:
+        return None
+    return value
+
+
 def _category_matches(task: ShoppingTask, item: CartItem) -> bool:
-    category = item.category or item.attributes.get("category")
+    category = _real_category(item.category) or _real_category(item.attributes.get("category"))
     if category:
         return _words(category) == _words(task.product.category)
     query, name = _words(task.product.query), _words(item.name)
     # The name must also open with the same noun: "Giấy lót nồi chiên ..." is an accessory, not a fryer.
-    return bool(query) and name[:1] == query[:1] and set(query) <= set(name)
+    if bool(query) and name[:1] == query[:1] and set(query) <= set(name):
+        return True
+    # Allow shortened product names (e.g. "Nồi chiên AF-700" for category "noi_chien_khong_dau")
+    # as long as the name opens with the category's core noun phrase and keeps any extra model keywords from query.
+    cat_key = "_".join(_words(task.product.category))
+    extra_query_words = set(query) - set(_words(task.product.category))
+    for phrase in _CATEGORY_CORE_PHRASES.get(cat_key, ()):
+        if tuple(name[:len(phrase)]) == phrase and extra_query_words <= set(name):
+            return True
+    return False
 
 
 def evaluate(task: ShoppingTask, item: CartItem, facts: list[Fact], quote: Quote | None) -> Evaluation:

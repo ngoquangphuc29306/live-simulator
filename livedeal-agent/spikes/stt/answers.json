@@ -1,0 +1,202 @@
+[
+  {
+    "id": "U01",
+    "voice": "nova",
+    "text": "Con nồi chiên AF-500 này dung tích năm phẩy năm lít nha cả nhà",
+    "expected_numbers": [5.5],
+    "expected_attr": "capacity_liter",
+    "expected_val": 5.5,
+    "should_reject_fact": false,
+    "item_name": "Nồi chiên không dầu AF-500"
+  },
+  {
+    "id": "U02",
+    "voice": "alloy",
+    "text": "Mẫu này bảo hành mười hai tháng chính hãng tại shop ạ",
+    "expected_numbers": [12.0],
+    "expected_attr": "warranty_months",
+    "expected_val": 12.0,
+    "should_reject_fact": false,
+    "item_name": "Nồi chiên không dầu AF-500"
+  },
+  {
+    "id": "U03",
+    "voice": "nova",
+    "text": "Giá hôm nay giảm còn một triệu ba trăm chín mươi nghìn đồng",
+    "expected_numbers": [1390000.0],
+    "expected_attr": null,
+    "expected_val": null,
+    "should_reject_fact": true,
+    "item_name": "Nồi chiên không dầu AF-500"
+  },
+  {
+    "id": "U04",
+    "voice": "alloy",
+    "text": "Công suất con này mạnh lắm, hai nghìn oát luôn nha",
+    "expected_numbers": [2000.0],
+    "expected_attr": "power_w",
+    "expected_val": 2000.0,
+    "should_reject_fact": false,
+    "item_name": "Nồi chiên không dầu AF-500"
+  },
+  {
+    "id": "U05",
+    "voice": "nova",
+    "text": "Giày này shop còn đủ size bốn mươi hai nha bạn ơi",
+    "expected_numbers": [42.0],
+    "expected_attr": "size",
+    "expected_val": 42.0,
+    "should_reject_fact": false,
+    "item_name": "Giày thể thao S1"
+  },
+  {
+    "id": "U06",
+    "voice": "alloy",
+    "text": "Dung tích thực tế là bốn phẩy năm lít đó em",
+    "expected_numbers": [4.5],
+    "expected_attr": "capacity_liter",
+    "expected_val": 4.5,
+    "should_reject_fact": false,
+    "item_name": "Nồi chiên không dầu AF-500"
+  },
+  {
+    "id": "U07",
+    "voice": "nova",
+    "text": "Nồi AF-700 bản lớn dung tích bảy lít, bảo hành hai mươi bốn tháng",
+    "expected_numbers": [7.0, 24.0],
+    "expected_attr": "capacity_liter",
+    "expected_val": 7.0,
+    "should_reject_fact": false,
+    "item_name": "Nồi chiên không dầu AF-700"
+  },
+  {
+    "id": "U08",
+    "voice": "alloy",
+    "text": "Ấm siêu tốc K1 dung tích một phẩy bảy lít nha cả nhà",
+    "expected_numbers": [1.7],
+    "expected_attr": "capacity_liter",
+    "expected_val": 1.7,
+    "should_reject_fact": false,
+    "item_name": "Ấm siêu tốc K1"
+  },
+  {
+    "id": "U09",
+    "voice": "nova",
+    "text": "Công suất ấm này là một nghìn tám trăm oát đun cực nhanh",
+    "expected_numbers": [1800.0],
+    "expected_attr": "power_w",
+    "expected_val": 1800.0,
+    "should_reject_fact": false,
+    "item_name": "Ấm siêu tốc K1"
+  },
+  {
+    "id": "U10",
+    "voice": "alloy",
+    "text": "Trọng lượng máy chỉ nặng hai phẩy năm ki lô gam thôi",
+    "expected_numbers": [2.5],
+    "expected_attr": "weight_kg",
+    "expected_val": 2.5,
+    "should_reject_fact": false,
+    "item_name": "Nồi chiên không dầu AF-500"
+  },
+  {
+    "id": "U11",
+    "voice": "nova",
+    "text": "Phiên bản này bộ nhớ hai trăm năm mươi sáu ghi nha",
+    "expected_numbers": [256.0],
+    "expected_attr": "storage_gb",
+    "expected_val": 256.0,
+    "should_reject_fact": false,
+    "item_name": "Điện thoại demo"
+  },
+  {
+    "id": "U12",
+    "voice": "alloy",
+    "text": "Con này dung tích năm nghìn năm trăm mi li lít nha",
+    "expected_numbers": [5500.0],
+    "expected_attr": "capacity_liter",
+    "expected_val": 5.5,
+    "should_reject_fact": false,
+    "item_name": "Nồi chiên không dầu AF-500"
+  },
+  {
+    "id": "U13",
+    "voice": "nova",
+    "text": "Bảo hành hai năm đổi mới trong ba mươi ngày đầu",
+    "expected_numbers": [2.0],
+    "expected_attr": "warranty_months",
+    "expected_val": 24.0,
+    "should_reject_fact": false,
+    "item_name": "Nồi chiên không dầu AF-500"
+  },
+  {
+    "id": "U14",
+    "voice": "alloy",
+    "text": "Không phải năm lít đâu em ơi, bản này bốn lít thôi",
+    "expected_numbers": [5.0, 4.0],
+    "expected_attr": "capacity_liter",
+    "expected_val": 4.0,
+    "should_reject_fact": false,
+    "item_name": "Nồi chiên không dầu AF-500"
+  },
+  {
+    "id": "U15",
+    "voice": "nova",
+    "text": "Nồi này dung tích tầm năm lít gì đó em ạ",
+    "expected_numbers": [5.0],
+    "expected_attr": null,
+    "expected_val": null,
+    "should_reject_fact": true,
+    "item_name": "Nồi chiên không dầu AF-500"
+  },
+  {
+    "id": "U16",
+    "voice": "alloy",
+    "text": "Con này to hơn bản bốn lít một chút thôi",
+    "expected_numbers": [4.0],
+    "expected_attr": null,
+    "expected_val": null,
+    "should_reject_fact": true,
+    "item_name": "Nồi chiên không dầu AF-500"
+  },
+  {
+    "id": "U17",
+    "voice": "nova",
+    "text": "À nhầm, dung tích sáu lít nha cả nhà ơi",
+    "expected_numbers": [6.0],
+    "expected_attr": "capacity_liter",
+    "expected_val": 6.0,
+    "should_reject_fact": false,
+    "item_name": "Nồi chiên không dầu AF-500"
+  },
+  {
+    "id": "U18",
+    "voice": "alloy",
+    "text": "Công suất một phẩy năm ki lô oát tiết kiệm điện lắm",
+    "expected_numbers": [1.5],
+    "expected_attr": "power_w",
+    "expected_val": 1500.0,
+    "should_reject_fact": false,
+    "item_name": "Nồi chiên không dầu AF-500"
+  },
+  {
+    "id": "U19",
+    "voice": "nova",
+    "text": "Trọng lượng nhẹ lắm, chỉ tám trăm gam thôi nha",
+    "expected_numbers": [800.0],
+    "expected_attr": "weight_kg",
+    "expected_val": 0.8,
+    "should_reject_fact": false,
+    "item_name": "Nồi chiên không dầu AF-500"
+  },
+  {
+    "id": "U20",
+    "voice": "alloy",
+    "text": "Màu đen dung tích ba phẩy tám lít cho gia đình nhỏ",
+    "expected_numbers": [3.8],
+    "expected_attr": "capacity_liter",
+    "expected_val": 3.8,
+    "should_reject_fact": false,
+    "item_name": "Nồi chiên không dầu AF-500"
+  }
+]

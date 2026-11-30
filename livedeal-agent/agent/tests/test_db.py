@@ -25,7 +25,9 @@ async def db():
     await admin.close()
 
 
-def test_the_default_database_is_postgres():
+def test_the_default_database_is_postgres(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("AGENT_DB_PASSWORD", raising=False)
     s = Settings(_env_file=None)
     assert s.database_url == "postgresql+asyncpg://livedeal:change-me@127.0.0.1:5433/livedeal"
     assert Settings(_env_file=None, agent_db_password="secret").database_url.endswith(":secret@127.0.0.1:5433/livedeal")

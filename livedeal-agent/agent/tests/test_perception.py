@@ -418,3 +418,138 @@ async def test_surrounding_words_decide_whether_a_quote_is_a_statement(text, cla
     llm = FakeLlm({EXTRACT_FACTS_PROMPT_ID: {"facts": claimed}})
     facts = await extract_seller_facts(llm, make_speech(text), af500(), speech_needs_confirm=False)
     assert {f.value for f in facts if f.attribute == "capacity_liter"} == expected
+
+
+def test_variant_color_resolved_without_product_name_s08():
+    world = make_world()
+    den = CartItem(
+        live_product_id="lp-den", product_id="af-color", variant_id="v-den",
+        name="Nồi chiên không dầu AF Color màu đen", category="noi_chien_khong_dau",
+        attributes={"color": "đen"}, price=1_420_000, original_price=1_550_000, stock=4, is_pinned=True, version=1,
+    )
+    xanh = CartItem(
+        live_product_id="lp-xanh", product_id="af-color", variant_id="v-xanh",
+        name="Nồi chiên không dầu AF Color màu xanh", category="noi_chien_khong_dau",
+        attributes={"color": "xanh"}, price=1_440_000, original_price=1_550_000, stock=3, is_pinned=False, version=1,
+    )
+    world.cart = {"lp-den": den, "lp-xanh": xanh}
+    world.pinned = "lp-den"
+    world.pinned_history = [(T0, "lp-den")]
+
+    assert resolve_product(world, make_speech("bản màu đen chỉ có bốn lít thôi nha", offset_s=30), []) == "lp-den"
+    assert resolve_product(world, make_speech("còn bản màu xanh thì năm phẩy năm lít", offset_s=40), []) == "lp-xanh"
+    # Mentioning both variants in one sentence stays unresolved (do not guess).
+    assert resolve_product(world, make_speech("bản màu đen 4 lít còn bản màu xanh 5,5 lít", offset_s=50), []) is None
+
+
+def test_variant_color_disambiguates_when_another_product_shares_same_color():
+    world = make_world()
+    fryer_den = CartItem(
+        live_product_id="lp-f-den", product_id="af-color", variant_id="v-den",
+        name="Nồi chiên AF Color", category="noi_chien_khong_dau",
+        attributes={"color": "đen"}, price=1_420_000, original_price=1_550_000, stock=4, is_pinned=True, version=1,
+    )
+    fryer_xanh = CartItem(
+        live_product_id="lp-f-xanh", product_id="af-color", variant_id="v-xanh",
+        name="Nồi chiên AF Color", category="noi_chien_khong_dau",
+        attributes={"color": "xanh"}, price=1_440_000, original_price=1_550_000, stock=3, is_pinned=False, version=1,
+    )
+    headphone_den = CartItem(
+        live_product_id="lp-h-den", product_id="h2", variant_id="v-h-den",
+        name="Tai nghe ANC H2", category="tai_nghe",
+        attributes={"color": "đen"}, price=749_000, original_price=890_000, stock=10, is_pinned=False, version=1,
+    )
+    world.cart = {"lp-f-den": fryer_den, "lp-f-xanh": fryer_xanh, "lp-h-den": headphone_den}
+    world.pinned = "lp-f-xanh"
+    world.pinned_history = [(T0, "lp-f-xanh")]
+
+    # Pinned product is af-color, so "bản màu đen" resolves to fryer's black variant (not headphone).
+    assert resolve_product(world, make_speech("bản màu đen 4 lít nha", offset_s=30), []) == "lp-f-den"
+    # Explicitly naming Tai nghe H2 màu đen resolves to the headphone variant.
+    assert resolve_product(world, make_speech("tai nghe H2 màu đen bảo hành 12 tháng", offset_s=40), []) == "lp-h-den"
+
+
+async def test_negated_with_replacement_accepts_replacement_and_rejects_negated_s04():
+    speech = make_speech("không phải 5 lít đâu, 4 lít")
+    # Even if the real LLM copies the whole sentence as quote, 4 is accepted and 5 is rejected.
+    llm = FakeLlm({
+        EXTRACT_FACTS_PROMPT_ID: {
+            "facts": [
+                {"attribute": "capacity_liter", "value": 5, "unit": "lít", "quote": "không phải 5 lít đâu, 4 lít", "certainty": "exact"},
+                {"attribute": "capacity_liter", "value": 4, "unit": "lít", "quote": "không phải 5 lít đâu, 4 lít", "certainty": "exact"},
+            ]
+        }
+    })
+    facts = await extract_seller_facts(llm, speech, af500(), speech_needs_confirm=False)
+    assert [f.value for f in facts] == [4.0]
+    assert evaluate(make_task(), af500(), facts, None).specs["capacity_liter"] == "FAIL"
+
+
+async def test_negated_with_approx_replacement_still_rejected():
+    speech = make_speech("không phải 5 lít đâu, tầm 4 lít")
+    llm = FakeLlm({
+        EXTRACT_FACTS_PROMPT_ID: {
+            "facts": [
+                {"attribute": "capacity_liter", "value": 4, "unit": "lít", "quote": "không phải 5 lít đâu, tầm 4 lít", "certainty": "exact"},
+            ]
+        }
+    })
+    assert await extract_seller_facts(llm, speech, af500(), speech_needs_confirm=False) == []
+
+
+async def test_contrastive_conjunction_without_comma_accepts_replacement():
+    speech = make_speech("không phải 5 lít mà là 4,5 lít")
+    llm = FakeLlm({
+        EXTRACT_FACTS_PROMPT_ID: {
+            "facts": [
+                {"attribute": "capacity_liter", "value": 4.5, "unit": "lít", "quote": "không phải 5 lít mà là 4,5 lít", "certainty": "exact"},
+            ]
+        }
+    })
+    facts = await extract_seller_facts(llm, speech, af500(), speech_needs_confirm=False)
+    assert [f.value for f in facts] == [4.5]
+
+
+async def test_vietnamese_diacritics_do_not_collide_tam_vs_tam_or_co_vs_co():
+    # "tám" (8) must never be rejected as "tầm" (approx), and "có" (has) must never be rejected as "cỡ" (approx).
+    s_weight = make_speech("Trọng lượng nhẹ lắm, chỉ tám trăm gam thôi nha.")
+    llm_weight = FakeLlm({
+        EXTRACT_FACTS_PROMPT_ID: {
+            "facts": [{"attribute": "weight_kg", "value": 0.8, "unit": "kg", "quote": "tám trăm gam", "certainty": "exact"}]
+        }
+    })
+    facts_w = await extract_seller_facts(llm_weight, s_weight, af500(), speech_needs_confirm=False)
+    assert [f.value for f in facts_w] == [0.8]
+
+    s_has = make_speech("bản màu đen chỉ có bốn lít thôi nha")
+    llm_has = FakeLlm({
+        EXTRACT_FACTS_PROMPT_ID: {
+            "facts": [{"attribute": "capacity_liter", "value": 4.0, "unit": "lít", "quote": "chỉ có bốn lít", "certainty": "exact"}]
+        }
+    })
+    facts_h = await extract_seller_facts(llm_has, s_has, af500(), speech_needs_confirm=False)
+    assert [f.value for f in facts_h] == [4.0]
+
+    # Meanwhile "tầm năm lít" parses 5 (not 8!) and is still rejected as approx.
+    from livedeal.perception import extract_numbers_from_quote
+
+    assert extract_numbers_from_quote("Nồi này dung tích tầm năm lít gì đó em ạ.") == [5.0]
+    assert extract_numbers_from_quote("Trọng lượng nhẹ lắm, chỉ tám trăm gam thôi nha.") == [800.0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "nồi này đâu phải 5 lít",
+        "hình như 5 lít đó chị",
+        "nồi này 5 lít không chị",
+        "nồi này 5 lít thì phải",
+        "mẫu bên cạnh mới là 5 lít",
+        "con này tầm 5 lít",
+        "bạn hỏi nồi này 5 lít đúng không ạ",
+    ],
+)
+async def test_a_whole_sentence_quote_gets_the_same_scrutiny(text):
+    """The model may quote the whole sentence, leaving no surrounding words to look at."""
+    llm = FakeLlm({EXTRACT_FACTS_PROMPT_ID: {"facts": [_cap(5, text)]}})
+    assert await extract_seller_facts(llm, make_speech(text), af500(), speech_needs_confirm=False) == []

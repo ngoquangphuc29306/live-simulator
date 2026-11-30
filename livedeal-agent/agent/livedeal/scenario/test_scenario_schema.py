@@ -254,3 +254,22 @@ def test_live_outcome_checks_state_asks_forbidden_actions_and_trace_latency():
     assert not bad.passed and "budget_exceeded" in bad.violations
     no_ask = evaluate_live_outcome(s02, {"state": s02.expected.final_state.value}, [])
     assert no_ask.missing == ["capacity_liter"] and not no_ask.passed
+
+
+def test_cli_agent_mode_runs_real_langgraph_agent_and_renders_report(tmp_path):
+    report = tmp_path / "agent-report.md"
+    completed = subprocess.run(
+        [
+            sys.executable, "-m", "livedeal.scenario.runner", str(SCENARIOS_DIR),
+            "--report", str(report), "--mode", "agent", "--llm-mode", "fake", "--include-baseline",
+        ],
+        cwd=AGENT_DIR,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    text = report.read_text(encoding="utf-8")
+    assert "## FakeLlm results" in text and "## Baseline comparison" in text
+    assert "| fake | 100.0% (8/8) | 75.0% (6/8) | +25.0 pp |" in text

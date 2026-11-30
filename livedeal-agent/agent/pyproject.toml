@@ -29,4 +29,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["."]
 testpaths = ["tests"]
-markers = ["postgres: requires running agent-db PostgreSQL"]
+markers = [
+  "postgres: requires running agent-db PostgreSQL",
+  "live_openai: calls real OpenAI gpt-5.4-mini and gpt-transcribe APIs (opt-in via RUN_LIVE_OPENAI=1)",
+]

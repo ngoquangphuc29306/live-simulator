@@ -633,10 +633,13 @@ class LiveScenarioDriver:
                 f"/api/livestream-products/livestream/{live_id}/product/{event.product_id}/stock{query}",
                 body,
             )
-        elif event.action in {"launch_voucher", "end_voucher"}:
+        elif event.action == "launch_voucher":
             voucher_id = voucher_ids[event.voucher_code]
-            suffix = "activate" if event.action == "launch_voucher" else "deactivate"
-            await self._post(seller, f"/api/vouchers/{voucher_id}/{suffix}", {})
+            # Task A4 exposes POST /api/vouchers/{id}/launch with {livestreamId} to bind & announce the live voucher.
+            await self._post(seller, f"/api/vouchers/{voucher_id}/launch", {"livestreamId": live_id})
+        elif event.action == "end_voucher":
+            voucher_id = voucher_ids[event.voucher_code]
+            await self._post(seller, f"/api/vouchers/{voucher_id}/deactivate", {})
         elif event.action == "seller_says":
             await self._post(console, f"/api/tasks/{task_id}/seller-speech", {
                 "type": "SELLER_SPEECH",
@@ -887,26 +890,35 @@ async def _run(args: argparse.Namespace) -> list[ScenarioRunResult]:
     if not scenarios:
         raise RuntimeError(f"no YAML scenarios found in {args.scenarios_dir}")
 
-    if args.mode == "live":
-        if not args.platform_url or not args.console_url:
-            raise RuntimeError("live mode requires --platform-url and --console-url")
-        driver_factory = lambda *, baseline=False: LiveScenarioDriver(  # noqa: E731
-            args.platform_url, args.console_url, llm_mode=args.llm_mode, baseline=baseline
-        )
-    else:
-        driver_factory = lambda *, baseline=False: DryRunScenarioDriver(  # noqa: E731
-            llm_mode=args.llm_mode, baseline=baseline
-        )
-
+    llm_modes: list[Literal["fake", "real"]] = ["fake", "real"] if args.llm_mode == "both" else [args.llm_mode]
     results: list[ScenarioRunResult] = []
-    driver = driver_factory(baseline=False)
-    for scenario in scenarios:
-        results.append(await driver.run_scenario(scenario))
 
-    if args.include_baseline:
-        baseline_driver = driver_factory(baseline=True)
+    for mode in llm_modes:
+        if args.mode == "live":
+            if not args.platform_url or not args.console_url:
+                raise RuntimeError("live mode requires --platform-url and --console-url")
+            driver_factory = lambda *, baseline=False, llm_mode=mode: LiveScenarioDriver(  # noqa: E731
+                args.platform_url, args.console_url, llm_mode=llm_mode, baseline=baseline
+            )
+        elif args.mode == "agent":
+            from livedeal.scenario.agent_driver import RealAgentScenarioDriver
+
+            driver_factory = lambda *, baseline=False, llm_mode=mode: RealAgentScenarioDriver(  # noqa: E731
+                llm_mode=llm_mode, baseline=baseline
+            )
+        else:
+            driver_factory = lambda *, baseline=False, llm_mode=mode: DryRunScenarioDriver(  # noqa: E731
+                llm_mode=llm_mode, baseline=baseline
+            )
+
+        driver = driver_factory(baseline=False)
         for scenario in scenarios:
-            results.append(await baseline_driver.run_scenario(scenario))
+            results.append(await driver.run_scenario(scenario))
+
+        if args.include_baseline:
+            baseline_driver = driver_factory(baseline=True)
+            for scenario in scenarios:
+                results.append(await baseline_driver.run_scenario(scenario))
     return results
 
 
@@ -914,8 +926,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run LiveDeal evaluation scenarios")
     parser.add_argument("scenarios_dir", help="directory containing Sxx.yaml files")
     parser.add_argument("--report", required=True, help="output Markdown report path")
-    parser.add_argument("--mode", choices=["dry-run", "live"], default="live")
-    parser.add_argument("--llm-mode", choices=["fake", "real"], default="fake")
+    parser.add_argument("--mode", choices=["dry-run", "agent", "live"], default="live")
+    parser.add_argument("--llm-mode", choices=["fake", "real", "both"], default="fake")
     parser.add_argument("--platform-url", default=None)
     parser.add_argument("--console-url", default=None)
     parser.add_argument("--include-baseline", dest="include_baseline", action="store_true", default=True)
