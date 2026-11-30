@@ -37,7 +37,7 @@ public abstract class PlatformHttp(HttpClient http, InternalJwt jwt)
         ["NOT_FOUND"] = 404, ["PRICE_CHANGED"] = 409, ["OUT_OF_STOCK"] = 409,
         ["LIVE_ENDED"] = 409, ["LIVE_NOT_STARTED"] = 409, ["NO_DEFAULT_ADDRESS"] = 409,
         ["VOUCHER_INVALID"] = 400, ["VOUCHER_EXHAUSTED"] = 409, ["IN_PROGRESS"] = 409,
-        ["RATE_LIMITED"] = 429
+        ["RATE_LIMITED"] = 429, ["ORDER_NOT_CANCELLABLE"] = 409
     };
 
     protected Task<JsonElement> Get(Guid account, string path, CancellationToken ct) =>

@@ -39,6 +39,10 @@ public sealed class OrderInternalClient(HttpClient http, InternalJwt jwt) : Plat
         return ReadOrder(data, operation);
     }
 
+    // OrderService checks the caller owns the order and refuses one already shipped.
+    public async Task<string> Cancel(Guid account, Guid order, string reason, CancellationToken ct) =>
+        ReadStatus(await Send(account, HttpMethod.Post, $"/api/orders/{order}/cancel", new { cancelReason = reason }, ct));
+
     private static void VerifyAccount(JsonElement data, Guid account)
     {
         if (data.Field("accountId").OptionalGuid() is { } owner && owner != account)

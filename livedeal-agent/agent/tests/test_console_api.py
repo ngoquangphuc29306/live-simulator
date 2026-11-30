@@ -533,3 +533,43 @@ async def test_a_task_whose_worker_died_is_ended_not_running(db):
 ])
 def test_a_declined_permission_is_said_once(node, code, text):
     assert describe(node, code, [], {}) == text
+
+
+async def test_a_cancelled_order_stays_cancelled_on_screen(env):
+    app, platform, runtime, _ = env
+    cancelled = []
+
+    async def cancel_order(order_id, idem_key, reason):
+        cancelled.append((order_id, idem_key))
+        return {"orderId": order_id, "status": "Cancelled"}
+
+    platform.cancel_order = cancel_order
+    async with browser(app) as client:
+        await connect(client)
+        task_id = (await client.post("/api/tasks/draft", json=draft())).json()["task"]["taskId"]
+        await client.post(f"/api/tasks/{task_id}/start", json={})
+        # The graph's checkpoint still says ORDERED: the cancel happens outside it.
+        runtime.states[task_id] = {"status": "ORDERED", "order": {"order_id": "o-1", "order_code": "SC-1", "total": 5}}
+        assert (await client.get(f"/api/tasks/{task_id}")).json()["order"]["order_id"] == "o-1"
+
+        assert (await client.post(f"/api/tasks/{task_id}/orders/o-1/cancel", json={})).status_code == 200
+
+        shown = (await client.get(f"/api/tasks/{task_id}")).json()
+        assert shown["status"] == "CANCELLED"
+        assert (await client.get("/api/tasks")).json()["tasks"][0]["status"] == "CANCELLED"
+        assert cancelled == [("o-1", "cancel:o-1")]
+
+
+async def test_an_order_that_cannot_be_cancelled_says_why(env):
+    app, platform, _, _ = env
+
+    async def cancel_order(order_id, idem_key, reason):
+        raise PlatformError("ORDER_NOT_CANCELLABLE", 409)
+
+    platform.cancel_order = cancel_order
+    async with browser(app) as client:
+        await connect(client)
+        task_id = (await client.post("/api/tasks/draft", json=draft())).json()["task"]["taskId"]
+        response = await client.post(f"/api/tasks/{task_id}/orders/o-1/cancel", json={})
+        assert response.status_code == 409
+        assert "không huỷ được" in response.json()["message"]

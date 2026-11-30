@@ -231,15 +231,63 @@ public class OrderTests
         Assert.Equal(1, api.Downstream.CheckoutCalls);
     }
 
+    private static Task<HttpResponseMessage> Cancel(HttpClient agent, Guid order, string? key = "cancel:1") =>
+        TestPlatform.Send(agent, HttpMethod.Post, $"orders/{order}/cancel", new { reason = "Buyer cancelled" }, key);
+
+    private static async Task<Guid> Placed(HttpClient agent) =>
+        (await TestPlatform.Data(await Place(agent))).GetProperty("orderId").GetGuid();
+
     [Fact]
-    public async Task CancelRoute_IsNotRegistered_BeforeA6()
+    public async Task Cancel_OwnOrder_ReturnsCancelledOnce()
     {
         using var api = new TestPlatform();
         var agent = await api.Connect();
-        var order = await TestPlatform.Data(await Place(agent));
-        var response = await TestPlatform.Send(agent, HttpMethod.Post,
-            $"orders/{order.GetProperty("orderId").GetGuid()}/cancel", new { reason = "test" }, "cancel:test");
-        Assert.Contains(response.StatusCode, new[] { HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed });
+        var id = await Placed(agent);
+
+        var first = await TestPlatform.Data(await Cancel(agent, id));
+        var replay = await TestPlatform.Data(await Cancel(agent, id));
+
+        Assert.Equal(id, first.GetProperty("orderId").GetGuid());
+        Assert.Equal("Cancelled", first.GetProperty("status").GetString());
+        Assert.Equal("Cancelled", replay.GetProperty("status").GetString());
+        Assert.Equal((id, "Buyer cancelled"), Assert.Single(api.Downstream.Cancelled));
+    }
+
+    [Fact]
+    public async Task Cancel_AnotherGrantsOrder_Is404AndNothingIsCancelled()
+    {
+        using var api = new TestPlatform();
+        var first = await api.Connect();
+        var other = await api.Connect();
+        var id = await Placed(first);
+
+        await TestPlatform.Error(await Cancel(other, id), HttpStatusCode.NotFound, "NOT_FOUND");
+        await TestPlatform.Error(await Cancel(first, Guid.NewGuid(), "cancel:2"), HttpStatusCode.NotFound, "NOT_FOUND");
+        Assert.Empty(api.Downstream.Cancelled);
+    }
+
+    [Fact]
+    public async Task Cancel_ShippedOrder_Is409()
+    {
+        using var api = new TestPlatform();
+        var agent = await api.Connect();
+        var id = await Placed(agent);
+        api.Downstream.CancelError = new ApiException(409, "ORDER_NOT_CANCELLABLE", "Shipped");
+
+        await TestPlatform.Error(await Cancel(agent, id), HttpStatusCode.Conflict, "ORDER_NOT_CANCELLABLE");
+    }
+
+    [Fact]
+    public async Task Cancel_NeedsTheOrderScopeAndAKey()
+    {
+        using var api = new TestPlatform();
+        var agent = await api.Connect();
+        var id = await Placed(agent);
+        var readOnly = await api.Connect(["live.read"]);
+
+        await TestPlatform.Error(await Cancel(readOnly, id), HttpStatusCode.Forbidden, "SCOPE_MISSING");
+        await TestPlatform.Error(await Cancel(agent, id, null), HttpStatusCode.BadRequest, "IDEMPOTENCY_KEY_REQUIRED");
+        Assert.Empty(api.Downstream.Cancelled);
     }
 
     [Fact]

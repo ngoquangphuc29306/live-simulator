@@ -62,6 +62,13 @@ public sealed class PlaceOrderHandler(IOrderReservations reservations, IOrderInt
         return order;
     }
 
+    // Only an order this grant placed: the reservation lookup answers 404 for anything else.
+    public async Task<string> Cancel(GrantContext grant, Guid id, string reason, CancellationToken ct)
+    {
+        await reservations.Find(grant.GrantId, id, ct);
+        return await orders.Cancel(grant.AccountId, id, reason, ct);
+    }
+
     public async Task<Order> Get(GrantContext grant, Guid id, CancellationToken ct)
     {
         var reservation = await reservations.Find(grant.GrantId, id, ct);

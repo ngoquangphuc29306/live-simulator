@@ -32,6 +32,8 @@ public interface IOrderInternalClient
     Task<CheckoutReceipt> Checkout(Guid account, Guid live, PlaceOrderRequest request, CancellationToken ct);
     Task<Order> ByOperation(Guid account, string operation, CancellationToken ct);
     Task<Order> GetOrder(Guid account, Guid order, string operation, CancellationToken ct);
+    /// <summary>Returns the order's status after cancelling it.</summary>
+    Task<string> Cancel(Guid account, Guid order, string reason, CancellationToken ct);
 }
 
 public interface IAccountInternalClient
