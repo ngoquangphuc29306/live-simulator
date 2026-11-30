@@ -2,6 +2,7 @@
 import array
 import asyncio
 import logging
+import re
 import math
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -116,6 +117,18 @@ class VadSegmenter:
         return seg
 
 
+def _host_key(identity: str) -> str:
+    """The platform signs the host as `{id}` or `host-{id}-{timestamp}`, new on every join."""
+    match = re.fullmatch(r"host-([0-9a-fA-F-]{36})-\d+", identity)
+    return match.group(1) if match else identity
+
+
+def _joined_at(identity: str) -> int:
+    """Timestamp of a `host-{id}-{timestamp}` session; 0 for the bare id the seller page publishes with."""
+    match = re.fullmatch(r"host-[0-9a-fA-F-]{36}-(\d+)", identity)
+    return int(match.group(1)) if match else 0
+
+
 class _LiveKitHostRoom:
     """Production LiveKit room wrapper subscribing ONLY to the host's audio track."""
 
@@ -132,6 +145,24 @@ class _LiveKitHostRoom:
         room = rtc.Room()
         self._room = room
         host_id = token_info.host_identity
+        host_key = _host_key(host_id)
+        pumps: list[tuple[str, asyncio.Task]] = []
+
+        def _is_host(participant: Any) -> bool:
+            return _host_key(participant.identity) == host_key
+
+        def _start_pump(track: Any, identity: str) -> None:
+            # The host rejoining (or a second device) replaces the earlier one, so speech is never mixed.
+            # Tracks arrive in any order, so an earlier session still in the room is ignored.
+            joined = _joined_at(identity)
+            if joined and any(_joined_at(other) > joined for other, _ in pumps):
+                return
+            for other, task in pumps:
+                if other != identity:
+                    task.cancel()
+            task = asyncio.create_task(_pump_track(track))
+            pumps.append((identity, task))
+            self._stream_tasks.append(task)
 
         async def _pump_track(track: Any) -> None:
             stream = rtc.AudioStream(track, sample_rate=16000, num_channels=1)
@@ -153,13 +184,13 @@ class _LiveKitHostRoom:
 
         @room.on("track_published")
         def _on_published(publication: Any, participant: Any) -> None:
-            if participant.identity == host_id and publication.kind == rtc.TrackKind.KIND_AUDIO:
+            if _is_host(participant) and publication.kind == rtc.TrackKind.KIND_AUDIO:
                 publication.set_subscribed(True)
 
         @room.on("track_subscribed")
         def _on_subscribed(track: Any, publication: Any, participant: Any) -> None:
-            if participant.identity == host_id and track.kind == rtc.TrackKind.KIND_AUDIO:
-                self._stream_tasks.append(asyncio.create_task(_pump_track(track)))
+            if _is_host(participant) and track.kind == rtc.TrackKind.KIND_AUDIO:
+                _start_pump(track, participant.identity)
 
         @room.on("disconnected")
         def _on_disconnected(*_args: Any) -> None:
@@ -168,13 +199,13 @@ class _LiveKitHostRoom:
         opts = rtc.RoomOptions(auto_subscribe=False)
         await room.connect(token_info.url, token_info.token, options=opts)
         for participant in room.remote_participants.values():
-            if participant.identity != host_id:
+            if not _is_host(participant):
                 continue
             for pub in participant.track_publications.values():
                 if pub.kind == rtc.TrackKind.KIND_AUDIO:
                     pub.set_subscribed(True)
                     if pub.track is not None:
-                        self._stream_tasks.append(asyncio.create_task(_pump_track(pub.track)))
+                        _start_pump(pub.track, participant.identity)
 
         try:
             while not self._closed:

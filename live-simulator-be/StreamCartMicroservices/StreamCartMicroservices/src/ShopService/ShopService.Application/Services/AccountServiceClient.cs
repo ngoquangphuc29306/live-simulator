@@ -1,10 +1,12 @@
 ﻿using Microsoft.Extensions.Configuration;
+using Shared.Common.Extensions;
 using Shared.Common.Models;
 using ShopService.Application.DTOs;
 using ShopService.Application.DTOs.Account;
 using ShopService.Application.Interfaces;
 using System;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Threading.Tasks;
 
@@ -30,9 +32,12 @@ namespace ShopService.Application.Services
 
         public async Task UpdateAccountShopInfoAsync(Guid accountId, Guid shopId)
         {
-            var response = await _httpClient.PutAsJsonAsync($"api/accounts/{accountId}/shop", new { 
-                ShopId = shopId 
-            });
+            using var request = new HttpRequestMessage(HttpMethod.Put, $"api/accounts/{accountId}/shop")
+            {
+                Content = JsonContent.Create(new { ShopId = shopId })
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ServiceToken.Internal(_configuration, accountId));
+            var response = await _httpClient.SendAsync(request);
             
             response.EnsureSuccessStatusCode();
         }

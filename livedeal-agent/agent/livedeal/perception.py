@@ -44,6 +44,28 @@ _VARIANT_KEYS = ("color", "size")
 _APPROX_RE = re.compile(
     r"(?<!\w)(?:tầm|khoảng|cỡ|chừng|gần|xấp xỉ|đâu đó|khoang|xap xi|dau do)(?!\w)"
 )
+
+# What the words around a quote say about it. The model chooses the quote, so it can cut off "không phải".
+_BEFORE_REJECTS = re.compile(
+    r"(?<!\w)(?:không phải|chẳng phải|đâu phải|đâu có|không có|chẳng có|làm gì có|ai bảo|không đến|không tới|"
+    r"chưa tới|chưa đến|chưa được|không đủ|chưa đủ|không đạt|không được|không hề|hình như|chắc là|nghĩ là|"
+    r"trước đây|bên cạnh|(?:mẫu|loại|con|cái|bản|chiếc) (?:kia|khác|cũ))(?!\w)"
+    r"|(?<!\w)(?:tầm|khoảng|cỡ|chừng|gần|xấp xỉ|dưới|trên|hơn)(?: (?:bản|con|loại|mẫu|cái|là))?\s*$"
+)
+_AFTER_REJECTS = re.compile(
+    r"(?<!\w)(?:đâu|nhầm|đúng không|phải không|không phải|không ạ|thì phải|nói đùa|hả|nhỉ|rưỡi|đổ lại|trở lại|"
+    r"trở lên)(?!\w)"
+    r"|^\s*(?:hơn(?! nữa)|là (?:mẫu|loại|con|cái|bản) (?:kia|khác|cũ)|hay (?:\d|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười))"
+)
+# A question typed without "?": the clause is nothing but a question word, perhaps with who is being asked.
+_ASKING_TAIL = re.compile(r"\s*(?:không|chưa|à|sao)(?: (?:chị|anh|em|bạn|shop|ạ))*\s*")
+_ASKING_END = re.compile(r"(?<!\w)(?:không|chưa|à|sao)(?: (?:chị|anh|em|bạn|shop|ạ))*\s*$")
+_CLAUSE_BREAK = re.compile(r"[.!?;…](?!\d)|,(?!\d)|(?<!\w)(?:nhưng|còn|chỉ|mà)(?!\w)")
+_ATTRIBUTE_UNITS: dict[str, re.Pattern[str]] = {
+    "capacity_liter": re.compile(r"(?<![^\W\d_])(?:lít|lit|ml)(?!\w)"),
+    "weight_kg": re.compile(r"(?<![^\W\d_])(?:kg|ký|kí|cân|gam|gram|g)(?!\w)"),
+    "power_w": re.compile(r"(?<![^\W\d_])(?:w|kw|oát|watt)(?!\w)"),
+}
 _NEGATED_RE = re.compile(r"\b(?:khong phai|khong co|chua toi|khong du|khong dat|chang phai|khong he)\b")
 _COMPARISON_RE = re.compile(
     r"\b(?:to hon|lon hon|nho hon|nang hon|nhe hon|cao hon|thap hon|manh hon|yeu hon|"
@@ -691,6 +713,42 @@ def _quote_disqualifies_value(quote: str, attribute: str, comp: float | str, uni
     return False
 
 
+def _quote_is_statement(transcript: str, quote: str, attribute: str) -> bool:
+    """True only if every place the quote appears states the value: not denied, asked, hedged or about another item."""
+    own = _ATTRIBUTE_UNITS.get(attribute)
+    if own is not None and not own.search(quote):
+        if any(unit.search(quote) for name, unit in _ATTRIBUTE_UNITS.items() if name != attribute):
+            return False
+
+    found = False
+    # Whole words and numbers only: "5 lít" is not inside "15 lít" or "4,5 lít".
+    for match in re.finditer(rf"(?<!\w)(?<!\d[.,]){re.escape(quote)}(?!\w)", transcript):
+        found = True
+        right = transcript[match.end():]
+        before = _CLAUSE_BREAK.split(transcript[:match.start()])[-1]
+        after = _CLAUSE_BREAK.split(right)[0]
+        asked = right[len(after):].startswith("?") or re.match(r"[,\s]*(?:đúng|phải) không", right)
+        if asked:
+            return False
+        if _BEFORE_REJECTS.search(" ".join(before.split()[-6:])):
+            return False
+        if _ASKING_TAIL.fullmatch(after) or _AFTER_REJECTS.search(" ".join(after.split()[:4])):
+            return False
+    return found
+
+
+def _quote_itself_hedges(quote: str, attribute: str, comp: float, unit: str | None) -> bool:
+    """The same word lists applied inside the quote: a whole-sentence quote has no surrounding words left."""
+    for clause in _CLAUSE_BREAK.split(quote):
+        if _ground_numeric_value(attribute, comp, unit, clause) is None:
+            continue
+        # "à nhầm 4 lít": the number after a leading correction is the new value, not a doubtful one.
+        clause = re.sub(r"^\s*(?:à )?(?:nói )?nhầm[,]? ", "", clause)
+        if any(p.search(clause) for p in (_APPROX_RE, _BEFORE_REJECTS, _AFTER_REJECTS, _ASKING_END)):
+            return True
+    return False
+
+
 async def extract_seller_facts(
     llm: LlmProtocol,
     speech: SellerSpeech,
@@ -715,13 +773,15 @@ async def extract_seller_facts(
         if ef.attribute not in KNOWN_SPEC_KEYS:
             continue
 
-        norm_quote = _norm_ws(ef.quote)
-        if not norm_quote or norm_quote not in norm_transcript:
+        norm_quote = _norm_ws(ef.quote).strip(" .,!?;…")
+        if not norm_quote or not _quote_is_statement(norm_transcript, norm_quote, ef.attribute):
             continue
 
         # Validate & ground value against quote before checking clause-level disqualifiers
         comp = _comparable(ef.value)
         if _quote_disqualifies_value(ef.quote, ef.attribute, comp, ef.unit):
+            continue
+        if isinstance(comp, float) and _quote_itself_hedges(norm_quote, ef.attribute, comp, ef.unit):
             continue
 
         if isinstance(comp, float):

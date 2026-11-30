@@ -24,7 +24,7 @@ namespace OrderService.Api.Controllers
 {
     [Route("api/orders")]
     [ApiController]
-   // [Authorize]
+    [Authorize]
     public class OrderController : ControllerBase
     {
         private readonly IOrderService _orderService;
@@ -91,6 +91,7 @@ namespace OrderService.Api.Controllers
                 {
                     return NotFound();
                 }
+                if (!Caller().CanRead(order.AccountId, order.ShopId)) return Forbid();
                 return Ok(order);
             }
             catch (Exception ex)
@@ -118,6 +119,7 @@ namespace OrderService.Api.Controllers
                 {
                     return NotFound();
                 }
+                if (!Caller().CanRead(order.AccountId, order.ShopId)) return Forbid();
                 return Ok(order);
             }
             catch (Exception ex)
@@ -143,6 +145,7 @@ namespace OrderService.Api.Controllers
         {
             try
             {
+                if (!Caller().IsAdmin && accountId != Caller().Id) return Forbid();
                 var orders = await _orderService.GetOrdersByAccountIdAsync(accountId, filter);
                 return Ok(orders);
             }
@@ -169,6 +172,7 @@ namespace OrderService.Api.Controllers
         {
             try
             {
+                if (!Caller().CanManageShop(shopId)) return Forbid();
                 var orders = await _orderService.GetOrdersByShopIdAsync(shopId, filter);
                 return Ok(orders);
             }
@@ -191,6 +195,7 @@ namespace OrderService.Api.Controllers
         {
             try
             {
+                Caller().Narrow(searchParams);
                 var orders = await _orderService.SearchOrdersAsync(searchParams);
                 return Ok(orders);
             }
@@ -218,6 +223,9 @@ namespace OrderService.Api.Controllers
         {
             try
             {
+                var target = await orders.GetByIdAsync(id.ToString());
+                if (target == null) return NotFound();
+                if (!Caller().MaySetStatus(statusDto.Status, target.AccountId, target.ShopId)) return Forbid();
                 var cancelling = statusDto.Status == OrderStatus.Cancelled;
                 if (cancelling)
                 {
@@ -268,6 +276,7 @@ namespace OrderService.Api.Controllers
         /// <param name="paymentStatusDto">Payment status update data</param>
         /// <returns>Updated order</returns>
         [HttpPut("{id}/payment-status")]
+        [Authorize(Roles = "Admin,OperationManager")]
         [ProducesResponseType(StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -308,10 +317,14 @@ namespace OrderService.Api.Controllers
         [ProducesResponseType(StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-        public async Task<ActionResult<OrderDto>> UpdateTrackingCode(Guid id, [FromBody] UpdateTrackingCodeDto trackingCodeDto)
+        public async Task<ActionResult<OrderDto>> UpdateTrackingCode(Guid id, [FromBody] UpdateTrackingCodeDto trackingCodeDto,
+            [FromServices] OrderService.Application.Interfaces.IRepositories.IOrderRepository orders)
         {
             try
             {
+                var target = await orders.GetByIdAsync(id.ToString());
+                if (target == null) return NotFound();
+                if (!Caller().CanManageShop(target.ShopId)) return Forbid();
                 var modifiedBy = User.Identity?.IsAuthenticated == true ?
                     User.Identity.Name : "system";
 
@@ -339,10 +352,14 @@ namespace OrderService.Api.Controllers
         [ProducesResponseType(StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
         [ProducesResponseType(StatusCodes.Status500InternalServerError)]
-        public async Task<ActionResult<OrderDto>> UpdateShippingInfo(Guid id, [FromBody] UpdateShippingInfoDto shippingInfoDto)
+        public async Task<ActionResult<OrderDto>> UpdateShippingInfo(Guid id, [FromBody] UpdateShippingInfoDto shippingInfoDto,
+            [FromServices] OrderService.Application.Interfaces.IRepositories.IOrderRepository orders)
         {
             try
             {
+                var target = await orders.GetByIdAsync(id.ToString());
+                if (target == null) return NotFound();
+                if (!Caller().CanManageShop(target.ShopId)) return Forbid();
                 var modifiedBy = User.Identity?.IsAuthenticated == true ?
                     User.Identity.Name : "system";
 
@@ -365,6 +382,11 @@ namespace OrderService.Api.Controllers
                 return StatusCode(StatusCodes.Status500InternalServerError, "An error occurred while updating the shipping information");
             }
         }
+
+        private OrderService.Application.Services.OrderCaller Caller() => OrderService.Application.Services.OrderCaller.From(
+            _currentUserService.GetUserId(), _currentUserService.GetShopId(),
+            _currentUserService.IsInRole("Seller") || _currentUserService.IsInRole("Moderator"),
+            _currentUserService.IsInRole("Admin") || _currentUserService.IsInRole("OperationManager"));
 
         private bool MayCancel(Orders order) => OrderService.Application.Services.CancelPermission.Allows(order,
             _currentUserService.GetUserId(), _currentUserService.GetShopId(),
@@ -435,6 +457,7 @@ namespace OrderService.Api.Controllers
         {
             try
             {
+                if (!Caller().CanManageShop(shopId)) return Forbid();
                 var statistics = await _orderService.GetOrderStatisticsAsync(shopId, startDate, endDate);
                 return Ok(statistics);
             }
@@ -455,7 +478,8 @@ namespace OrderService.Api.Controllers
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
-        public async Task<ActionResult<OrderDto>> ConfirmOrderDelivery(Guid orderId)
+        public async Task<ActionResult<OrderDto>> ConfirmOrderDelivery(Guid orderId,
+            [FromServices] OrderService.Application.Interfaces.IRepositories.IOrderRepository orders)
         {
             try
             {
@@ -468,6 +492,9 @@ namespace OrderService.Api.Controllers
                 }
 
                 // Gọi service để xác nhận đơn hàng
+                var existing = await orders.GetByIdAsync(orderId.ToString());
+                if (existing == null) return NotFound();
+                if (existing.AccountId != customerId) return Forbid();
                 var updatedOrder = await _orderService.ConfirmOrderDeliveredAsync(orderId, customerId.ToString());
                 if (updatedOrder == null)
                 {
@@ -543,6 +570,7 @@ namespace OrderService.Api.Controllers
         {
             try
             {
+                if (!Caller().CanManageShop(shopId)) return Forbid();
                 var statistics = await _orderService.GetOrderStatisticsAsync(shopId, fromDate, toDate);
 
                 var result = new OrderStatisticsDTO
@@ -590,6 +618,7 @@ namespace OrderService.Api.Controllers
         {
             try
             {
+                if (!Caller().CanManageShop(shopId)) return Forbid();
                 var from = fromDate ?? DateTime.UtcNow.AddDays(-30);
                 var to = toDate ?? DateTime.UtcNow;
 
@@ -666,6 +695,7 @@ namespace OrderService.Api.Controllers
         {
             try
             {
+                if (!Caller().CanManageShop(shopId)) return Forbid();
                 var from = fromDate ?? DateTime.UtcNow.AddDays(-30);
                 var to = toDate ?? DateTime.UtcNow;
 
@@ -739,6 +769,7 @@ namespace OrderService.Api.Controllers
         {
             try
             {
+                if (!Caller().CanManageShop(shopId)) return Forbid();
                 // Get all orders for the shop within the time period
                 var ordersResult = await _orderService.SearchOrdersAsync(new OrderSearchParamsDto
                 {
@@ -848,6 +879,7 @@ namespace OrderService.Api.Controllers
         {
             try
             {
+                if (!Caller().CanManageShop(shopId)) return Forbid();
                 var from = fromDate ?? DateTime.UtcNow.AddDays(-30);
                 var to = toDate ?? DateTime.UtcNow;
 
@@ -981,13 +1013,15 @@ namespace OrderService.Api.Controllers
         /// <param name="livestreamId">ID của livestream</param>
         /// <returns>Doanh thu và sản phẩm của livestream</returns>
         [HttpGet("livestream/{livestreamId}/revenue")]
-       // [Authorize(Roles = "Seller,Admin,OperationManager")]
+        [Authorize(Roles = "Seller,Admin,OperationManager,Moderator")]
         [ProducesResponseType(typeof(ApiResponse<LivestreamRevenueDto>), 200)]
         [ProducesResponseType(typeof(ApiResponse<object>), 404)]
-        public async Task<IActionResult> GetLivestreamRevenue(Guid livestreamId)
+        public async Task<IActionResult> GetLivestreamRevenue(Guid livestreamId,
+            [FromServices] OrderService.Application.Interfaces.IRepositories.IOrderRepository orders)
         {
             try
             {
+                if ((await orders.GetByLivestreamAsync(livestreamId)).Any(o => !Caller().CanManageShop(o.ShopId))) return Forbid();
                 _logger.LogInformation("📊 Getting revenue for livestream {LivestreamId}", livestreamId);
 
                 var query = new GetLivestreamRevenueQuery
@@ -1018,7 +1052,7 @@ namespace OrderService.Api.Controllers
         /// <param name="toDate">Ngày kết thúc (tùy chọn)</param>
         /// <returns>Thống kê đơn hàng hệ thống</returns>
         [HttpGet("system/statistics")]
-        [Authorize(Roles = "Admin,OperationManager,Moderator")]
+        [Authorize(Roles = "Admin,OperationManager")]
         [ProducesResponseType(typeof(ApiResponse<SystemOrderStatisticsDTO>), 200)]
         [ProducesResponseType(typeof(ApiResponse<object>), 400)]
         public async Task<IActionResult> GetSystemOrderStatistics(
@@ -1154,7 +1188,7 @@ namespace OrderService.Api.Controllers
         /// <param name="limit">Số lượng sản phẩm tối đa trả về</param>
         /// <returns>Danh sách sản phẩm bán chạy</returns>
         [HttpGet("system/top-products")]
-        [Authorize(Roles = "Admin,OperationManager,Moderator")]
+        [Authorize(Roles = "Admin,OperationManager")]
         [ProducesResponseType(typeof(ApiResponse<TopProductsDTO>), 200)]
         [ProducesResponseType(typeof(ApiResponse<object>), 400)]
         public async Task<IActionResult> GetSystemTopSellingProducts(
@@ -1234,7 +1268,7 @@ namespace OrderService.Api.Controllers
         /// <param name="period">Loại thời gian (daily, weekly, monthly)</param>
         /// <returns>Thống kê đơn hàng theo thời gian</returns>
         [HttpGet("system/time-series")]
-        [Authorize(Roles = "Admin,OperationManager,Moderator")]
+        [Authorize(Roles = "Admin,OperationManager")]
         [ProducesResponseType(typeof(ApiResponse<OrderTimeSeriesDTO>), 200)]
         [ProducesResponseType(typeof(ApiResponse<object>), 400)]
         public async Task<IActionResult> GetSystemOrderTimeSeries(

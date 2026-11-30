@@ -1,6 +1,7 @@
 ﻿using AccountService.Application.Commands;
 using AccountService.Application.DTOs;
 using AccountService.Application.Interfaces;
+using AccountService.Application.Services;
 using AccountService.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -46,6 +47,9 @@ namespace AccountService.Api.Controllers
                 ShopId = updateAccountDto.ShopId,
                 UpdatedBy = _currentUserService.GetUserId().ToString() 
             };
+
+            if (!await AccountUpdateAccess.RestrictAsync(_accountService, command, _currentUserService.GetUserId(), User.IsInRole("ITAdmin")))
+                return Forbid();
 
             var updatedAccount = await _accountService.UpdateAccountAsync(command);
 
@@ -300,7 +304,7 @@ namespace AccountService.Api.Controllers
         }
 
         [HttpPut("{id}/shop")]
-        [AllowAnonymous] 
+        [Authorize(Policy = "Internal")]
         [ProducesResponseType(typeof(ApiResponse<AccountDto>), 200)]
         [ProducesResponseType(typeof(ApiResponse<object>), 400)]
         public async Task<IActionResult> UpdateAccountShopInfo(Guid id, [FromBody] UpdateShopInfoDto dto)

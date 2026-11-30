@@ -194,6 +194,7 @@ namespace LivestreamService.Api.Controllers
         /// </summary>
         /// </summary>
         [HttpPut("livestream/{livestreamId}/product/{productId}/variant/{variantId}")]
+        [Authorize]
         //[Authorize(Roles = "Seller")]
         [ProducesResponseType(typeof(ApiResponse<LivestreamProductDTO>), 200)]
         public async Task<IActionResult> UpdateLivestreamProduct(
@@ -239,6 +240,7 @@ namespace LivestreamService.Api.Controllers
         /// Ghim/bỏ ghim sản phẩm
         /// </summary>
         [HttpPatch("livestream/{livestreamId}/product/{productId}/variant/{variantId}/pin")]
+        [Authorize]
        // [Authorize(Roles = "Seller")]
         [ProducesResponseType(typeof(ApiResponse<LivestreamProductDTO>), 200)]
         public async Task<IActionResult> PinProduct(
@@ -282,6 +284,7 @@ namespace LivestreamService.Api.Controllers
         /// Cập nhật số lượng tồn kho sản phẩm
         /// </summary>
         [HttpPatch("livestream/{livestreamId}/product/{productId}/stock")]
+        [Authorize]
         public async Task<IActionResult> UpdateStock(
     Guid livestreamId,
     string productId,
@@ -326,6 +329,7 @@ namespace LivestreamService.Api.Controllers
         /// Xóa sản phẩm khỏi livestream
         /// </summary>
         [HttpDelete("livestream/{livestreamId}/product/{productId}/variant/{variantId}")]
+        [Authorize]
        // [Authorize(Roles = "Seller")]
         [ProducesResponseType(typeof(ApiResponse<bool>), 200)]
         public async Task<IActionResult> DeleteLivestreamProduct(
@@ -481,6 +485,7 @@ namespace LivestreamService.Api.Controllers
         /// Xóa sản phẩm khỏi livestream bằng ID
         /// </summary>
         [HttpDelete("{id}")]
+        [Authorize]
        // [Authorize(Roles = "Seller")]
         [ProducesResponseType(typeof(ApiResponse<bool>), 200)]
         [ProducesResponseType(typeof(ApiResponse<object>), 404)]
@@ -499,6 +504,10 @@ namespace LivestreamService.Api.Controllers
                 var result = await _mediator.Send(command);
                 return Ok(ApiResponse<bool>.SuccessResult(result, "Đã xóa sản phẩm khỏi livestream"));
             }
+            catch (UnauthorizedAccessException)
+            {
+                return Forbid();
+            }
             catch (KeyNotFoundException ex)
             {
                 return NotFound(ApiResponse<object>.ErrorResult(ex.Message));
@@ -514,6 +523,7 @@ namespace LivestreamService.Api.Controllers
         /// Ghim/bỏ ghim sản phẩm bằng ID
         /// </summary>
         [HttpPatch("{id}/pin")]
+        [Authorize]
         //[Authorize(Roles = "Seller")]
         [ProducesResponseType(typeof(ApiResponse<LivestreamProductDTO>), 200)]
         [ProducesResponseType(typeof(ApiResponse<object>), 404)]
@@ -535,6 +545,10 @@ namespace LivestreamService.Api.Controllers
                 var result = await _mediator.Send(command);
                 return Ok(ApiResponse<LivestreamProductDTO>.SuccessResult(result, request.IsPin ? "Đã ghim sản phẩm" : "Đã bỏ ghim sản phẩm"));
             }
+            catch (UnauthorizedAccessException)
+            {
+                return Forbid();
+            }
             catch (KeyNotFoundException ex)
             {
                 return NotFound(ApiResponse<object>.ErrorResult(ex.Message));
@@ -550,6 +564,7 @@ namespace LivestreamService.Api.Controllers
         /// Cập nhật số lượng tồn kho sản phẩm bằng ID
         /// </summary>
         [HttpPatch("{id}/stock")]
+        [Authorize]
         //[Authorize(Roles = "Seller")]
         [ProducesResponseType(typeof(ApiResponse<LivestreamProductDTO>), 200)]
         [ProducesResponseType(typeof(ApiResponse<object>), 404)]
@@ -570,6 +585,10 @@ namespace LivestreamService.Api.Controllers
 
                 var result = await _mediator.Send(command);
                 return Ok(ApiResponse<LivestreamProductDTO>.SuccessResult(result, "Đã cập nhật số lượng"));
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return Forbid();
             }
             catch (KeyNotFoundException ex)
             {

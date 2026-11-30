@@ -92,6 +92,8 @@ class TaskWorker:
         self._now = now
 
         self.inbox = TaskInbox()
+        # Button presses waiting to hear that their turn reached the checkpoint, by id() of the queued item.
+        self._acks: dict[int, asyncio.Future[bool]] = {}
         self._committed_cursor: str | None = None
         self._seen_event_ids: set[str] = set()
         self._bg_tasks: list[asyncio.Task] = []
@@ -107,8 +109,25 @@ class TaskWorker:
     def get_committed_cursor(self) -> str | None:
         return self._committed_cursor
 
-    async def submit_user_action(self, payload: dict[str, Any]) -> None:
-        await self.inbox.put(InboxItem(kind="user", payload=payload, received_at=self._now()))
+    async def submit_user_action(self, payload: dict[str, Any]) -> asyncio.Future[bool]:
+        """The future resolves True once the action's effect is saved, False if it was lost."""
+        item = InboxItem(kind="user", payload=payload, received_at=self._now())
+        saved = asyncio.get_running_loop().create_future()
+        self._acks[id(item)] = saved
+        await self.inbox.put(item)
+        return saved
+
+    def _ack(self, item: InboxItem, saved: bool) -> None:
+        future = self._acks.pop(id(item), None)
+        if future is not None and not future.done():
+            future.set_result(saved)
+
+    def fail_pending(self) -> None:
+        """The worker is gone: whatever is still queued was never saved."""
+        for future in self._acks.values():
+            if not future.done():
+                future.set_result(False)
+        self._acks.clear()
 
     async def submit_speech(self, speech: SellerSpeech) -> None:
         await self.inbox.put(InboxItem(kind="speech", payload=speech, received_at=self._now()))
@@ -246,7 +265,7 @@ class TaskWorker:
                     await asyncio.sleep(0.5 * 2 ** attempt)
         return None
 
-    async def _save_stopped(self, state: dict[str, Any]) -> None:
+    async def _save_stopped(self, state: dict[str, Any]) -> bool:
         values: dict[str, Any] = {"stopped": True}
         if state.get("pending_order") is None:
             values["status"] = TaskState.ENDED
@@ -254,6 +273,8 @@ class TaskWorker:
             await self.graph.aupdate_state(self.config, values, as_node="act")
         except Exception:
             log.exception("Task %s: could not save the stop", self.task.task_id)
+            return False
+        return True
 
     @staticmethod
     def _is_stop_signal(item: InboxItem) -> bool:
@@ -339,7 +360,7 @@ class TaskWorker:
                             initialized = False
                         if self._is_stop_signal(item):
                             # The stop could not run: save it as stopped so recovery does not resume the task.
-                            await self._save_stopped(current_state)
+                            self._ack(item, await self._save_stopped(current_state))
                             if current_state.get("pending_order") is None:
                                 return current_state
                             # An order is in flight: stay to reconcile it (stopped, so never resent).
@@ -347,10 +368,12 @@ class TaskWorker:
                             self._listener_stop.set()
                             self._sync_timers(current_state)
                             continue
+                        self._ack(item, False)
                         failures += 1
                         # An overdue timer is rescheduled at once; pause so a turn that always fails cannot spin.
                         await asyncio.sleep(min(5.0, 0.5 * 2 ** (failures - 1)))
                         continue
+                    self._ack(item, True)
                     failures = 0
                     current_state = dict(result)
                     self._committed_cursor = current_state.get("sse_cursor")
@@ -457,6 +480,7 @@ class Supervisor:
             try:
                 return await worker.run()
             finally:
+                worker.fail_pending()
                 self._workers.pop(task.task_id, None)
                 if self._account_tasks.get(account_id) == task.task_id:
                     self._account_tasks.pop(account_id, None)
@@ -465,11 +489,11 @@ class Supervisor:
         self._tasks[task.task_id] = asyncio.create_task(_runner())
         return worker
 
-    async def submit_user_action(self, task_id: str, payload: dict[str, Any]) -> None:
+    async def submit_user_action(self, task_id: str, payload: dict[str, Any]) -> asyncio.Future[bool]:
         worker = self._workers.get(task_id)
         if worker is None:
             raise KeyError(f"Task {task_id} is not running")
-        await worker.submit_user_action(payload)
+        return await worker.submit_user_action(payload)
 
     async def submit_speech(self, task_id: str, speech: SellerSpeech) -> None:
         worker = self._workers.get(task_id)

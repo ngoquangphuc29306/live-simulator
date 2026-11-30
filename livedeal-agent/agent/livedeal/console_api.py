@@ -152,6 +152,8 @@ def note(reason: str) -> str | None:
     code, _, detail = reason.partition(":")
     if code == "QUOTE_ERROR":
         return "Không lấy được giá mới từ nền tảng"
+    if code == "RECHECK_ERROR":
+        return "Chưa đọc lại được sản phẩm, hãy xác nhận lại"
     if code == "ORDER_REJECTED":
         return f"Nền tảng từ chối đơn: {REFUSED.get(detail, 'điều kiện đặt đơn không còn đúng')}"
     return NOTES.get(reason)
@@ -172,8 +174,12 @@ def describe(node: str, reason_code: str, evidence: list[str], data: dict) -> st
         return f"Đạt điều kiện: tổng {money(data['total'])}{voucher}. Chờ bạn xác nhận"
     if (node, reason_code) == ("send_order", "ORDER_REJECTED"):
         return note(f"ORDER_REJECTED:{data.get('code') or ''}")
-    if node == "perceive" and (reason_code in CONFIRM_FAILURES or reason_code.startswith("QUOTE_ERROR:")):
+    if node in ("perceive", "prepare_order") and (
+            reason_code in CONFIRM_FAILURES or reason_code.startswith(("QUOTE_ERROR:", "RECHECK_ERROR:"))):
         return f"Chưa đặt đơn: {note(reason_code)}"
+    # `act` repeats the reason of a recheck that `prepare_order` already explained.
+    if node == "act" and (reason_code in CONFIRM_FAILURES or reason_code.startswith("RECHECK_ERROR:")):
+        return None
     if sentence := SENTENCES.get((node, reason_code)):
         return sentence
     # Any other reconcile code is the platform refusing the lookup, so nobody knows if the order exists.
@@ -520,7 +526,6 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             raise ApiError(400, "PERMISSION_NOT_GRANTED", "Kết nối không có quyền này")
         return await act(task_id, grant, {"type": "USER_ANSWERED", **body.model_dump()})
 
-    @app.post("/api/tasks/{task_id}/seller-speech", status_code=202)
     async def inject_seller_speech(task_id: str, body: SpeechBody, grant: Grant = Depends(current_grant)):
         """Injects pre-transcribed seller speech into the task's inbox (used by B9 Scenario Runner)."""
         task = await own_task(task_id, grant)
@@ -531,6 +536,10 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             raise ApiError(501, "SPEECH_INJECT_UNSUPPORTED", "Runtime không hỗ trợ nạp lời người bán")
         await submit_speech(task_id, body.text, product_id=body.product_id, occurred_at=body.occurred_at)
         return {"taskId": task_id}
+
+    # Whoever can call this decides what "the seller said", so it exists only when switched on for testing.
+    if settings.allow_speech_injection:
+        app.post("/api/tasks/{task_id}/seller-speech", status_code=202)(inject_seller_speech)
 
     @app.post("/api/tasks/{task_id}/orders/{order_id}/cancel")
     async def cancel_order(task_id: str, order_id: str, body: CancelBody | None = None,

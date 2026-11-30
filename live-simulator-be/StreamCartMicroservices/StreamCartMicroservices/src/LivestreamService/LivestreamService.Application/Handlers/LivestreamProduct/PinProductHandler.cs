@@ -59,6 +59,9 @@ namespace LivestreamService.Application.Handlers.LivestreamProduct
                     throw new KeyNotFoundException("Livestream not found");
                 }
 
+                if (!livestream.IsRunBy(request.SellerId))
+                    throw new UnauthorizedAccessException("Only the seller or host of this livestream may change its products");
+
                 //if (livestream.LivestreamHostId != request.SellerId)
                 //{
                 //    throw new UnauthorizedAccessException("You can only pin/unpin products in your own livestream");

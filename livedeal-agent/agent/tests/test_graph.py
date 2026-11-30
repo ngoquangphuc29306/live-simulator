@@ -484,3 +484,39 @@ async def test_answering_no_to_a_permission_is_not_asked_again():
     assert after["user_question"] is None and after["status"] != TaskState.ASKING_USER
     assert fp.comments == []
     await sup.stop_all()
+
+
+def _catalog_capacity(fp: FakePlatform, capacity: float) -> None:
+    """A catalog edit: the attributes change, the live row's version does not."""
+    fp.items[AF500_ID] = fp.items[AF500_ID].model_copy(update={"attributes": {"capacity_liter": capacity}})
+
+
+@pytest.mark.parametrize("close_mode", ["confirm_first", "auto_order"])
+async def test_catalog_change_before_ordering_stops_the_order(close_mode: str):
+    clock = MutableClock(T0)
+    fp = FakePlatform(now=clock)
+    fp.vouchers.clear()
+    fp.items[AF500_ID] = fp.items[AF500_ID].model_copy(
+        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000}
+    )
+    fp.pin(AF500_ID)
+    task = make_task(f"t_catalog_{close_mode}", close_mode=close_mode)
+    graph = build_graph(GraphDeps(client=fp, now=clock), checkpointer=MemorySaver(serde=make_serde()))
+    cfg = {"configurable": {"thread_id": task.task_id}}
+    snap = await fp.get_snapshot(LIVE_ID)
+    first = {**initial_state(task), "item": InboxItem(kind="snapshot", payload=snap, received_at=clock())}
+
+    if close_mode == "auto_order":
+        _catalog_capacity(fp, 4)
+        st = await graph.ainvoke(first, cfg)
+    else:
+        st = await graph.ainvoke(first, cfg)
+        card_id = st["card"].card_id
+        _catalog_capacity(fp, 4)
+        confirm = InboxItem(kind="user", payload={"type": "USER_CONFIRMED", "card_id": card_id}, received_at=clock())
+        st = await graph.ainvoke({"item": confirm}, cfg)
+
+    assert fp.order_requests == []
+    assert st["order"] is None and st["pending_order"] is None and st["card"] is None
+    assert "CONSTRAINT_NO_LONGER_MET" in st["reasons"]
+    assert st["world"].cart[AF500_ID].attributes["capacity_liter"] == 4
