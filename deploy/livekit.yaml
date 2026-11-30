@@ -1,0 +1,12 @@
+# LiveKit on the demo server. The address clients use for media is given on the command line (--node-ip).
+# Signalling (7880) is reached through Caddy on /rtc; media goes straight to 7881/tcp and 7882/udp.
+port: 7880
+bind_addresses:
+  - 0.0.0.0
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: false
+# shortcut: no TURN server, add one if a network blocks both 7881 and 7882
+logging:
+  level: info

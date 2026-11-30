@@ -1,13 +1,12 @@
 # Triển khai LiveHunt (1 máy EC2)
 
-Chỉ Caddy mở ra ngoài (80, 443). Video dùng LiveKit Cloud.
+Mở ra ngoài: Caddy (80, 443) và media của LiveKit (7881/tcp, 7882/udp).
 
 ## 1. Tạo ở ngoài
-1. **EC2** (`ap-southeast-1`): Ubuntu 24.04 x86_64, `t3a.medium` (4 GB), ổ gp3 40 GB. Gắn Elastic IP.
-   Security group: 22 chỉ từ IP của bạn; 80 và 443 từ mọi nơi.
-2. **DuckDNS** (duckdns.org): tạo 2 tên cùng trỏ về Elastic IP, ví dụ `livehunt` và `livehunt-agent`.
-3. **LiveKit Cloud** (cloud.livekit.io): tạo project, lấy URL, API key, API secret.
-4. **AWS Budgets**: đặt cảnh báo chi phí. Dừng máy khi không dùng.
+1. **EC2** (`ap-southeast-1`): Ubuntu 24.04 x86_64, `t3.large`, ổ gp3 60 GB. Gắn Elastic IP.
+   Security group: 22 chỉ từ IP của bạn; 80, 443, 7881/tcp, 7882/udp từ mọi nơi.
+2. **DuckDNS**: 2 tên cùng trỏ về Elastic IP (`livehunt-platform`, `livehunt-agent`).
+3. **AWS Budgets**: đặt cảnh báo chi phí. Dừng máy khi không dùng.
 
 ## 2. Chuẩn bị máy
 ```bash
@@ -18,19 +17,12 @@ sudo usermod -aG docker $USER   # đăng xuất rồi đăng nhập lại
 git clone <repo> momo && cd momo/live-simulator-be/StreamCartMicroservices/StreamCartMicroservices
 ```
 
-## 3. Biến môi trường (`.env` trong thư mục trên)
+## 3. Biến môi trường
 ```bash
-cp .env.example .env
-cat ../../../deploy/env.example >> .env
-nano .env
+sh ~/apps/livehunt/deploy/make-env.sh
 ```
-Điền theo ghi chú trong `deploy/env.example`. Dòng trùng tên: dòng dưới cùng được dùng.
-Sinh giá trị ngẫu nhiên:
-```bash
-openssl rand -hex 24                                   # mật khẩu, JWT_SECRET_KEY, AGENT_CLIENT_SECRET
-openssl rand -base64 32 | tr '+/' '-_'                 # TOKEN_ENC_KEY
-printf %s "<AGENT_CLIENT_SECRET>" | sha256sum          # AGENT_APP_SECRET_HASH
-```
+Script sinh mật khẩu và khoá, chỉ hỏi key OpenAI, ghi `BE/.env` (chỉ bạn đọc được).
+Tên miền hoặc IP khác mặc định: đặt `PLATFORM_HOST`, `AGENT_HOST`, `SERVER_IP` trước lệnh.
 
 ## 4. Build (từng cái một, đỡ tốn RAM)
 ```bash
@@ -75,4 +67,4 @@ python3 scripts/setup-demo.py    # shop, live, người mua mẫu; tài khoản 
 ```bash
 git pull && docker compose build <service> && docker compose up -d <service>
 ```
-Đổi tên miền hoặc LiveKit thì phải build lại `web`.
+Đổi tên miền thì phải build lại `web`.

@@ -4,6 +4,12 @@
 	@internal path /internal /internal/*
 	respond @internal 404
 
+	# Video signalling: the LiveKit client adds /rtc to the address it is given.
+	@rtc path /rtc /rtc/*
+	handle @rtc {
+		reverse_proxy livekit:7880
+	}
+
 	@gateway path /api/* /agent-api/* /signalrchat* /notificationHub* /hubs/*
 	handle @gateway {
 		reverse_proxy api-gateway:80 {

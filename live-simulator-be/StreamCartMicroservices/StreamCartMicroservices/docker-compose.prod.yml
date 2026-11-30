@@ -8,8 +8,7 @@ x-prod: &prod
     options: { max-size: "10m", max-file: "3" }
 
 services:
-  # Not run in the demo: video is LiveKit Cloud, the rest is not needed.
-  livekit: { profiles: ["off"] }
+  # Not needed in the demo.
   redis: { profiles: ["off"] }
   redis-insight: { profiles: ["off"] }
   chatbot-service: { profiles: ["off"] }
@@ -35,6 +34,19 @@ services:
       postgres: { condition: service_healthy }
       shop-service: { condition: service_started }
       account-service: { condition: service_started }
+      livekit: { condition: service_started }
+
+  # Our own LiveKit: Caddy carries signalling, media comes in on these two ports (open them on the firewall).
+  livekit:
+    <<: *prod
+    ports: !override
+      - "7881:7881/tcp"
+      - "7882:7882/udp"
+    volumes: !override
+      - ../../../deploy/livekit.yaml:/etc/livekit.yaml:ro
+    environment: !override
+      - "LIVEKIT_KEYS=${LIVEKIT_API_KEY:?set LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET:?set LIVEKIT_API_SECRET}"
+    command: --config /etc/livekit.yaml --node-ip ${LIVEKIT_EXTERNAL_IP:?set LIVEKIT_EXTERNAL_IP}
 
   web:
     <<: *prod
