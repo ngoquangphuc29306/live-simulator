@@ -78,19 +78,6 @@
       "SwaggerKey": "account"
     },
     {
-      "DownstreamPathTemplate": "/api/image/file/{name}",
-      "DownstreamScheme": "http",
-      "DownstreamHostAndPorts": [
-        {
-          "Host": "account-service",
-          "Port": 80
-        }
-      ],
-      "UpstreamPathTemplate": "/api/image/file/{name}",
-      "UpstreamHttpMethod": [ "GET" ],
-      "SwaggerKey": "account"
-    },
-    {
       "DownstreamPathTemplate": "/api/addresses/{everything}",
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
