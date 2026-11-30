@@ -232,6 +232,15 @@ internal sealed class FakeDownstream : ILivestreamInternalClient, IAccountIntern
     public DefaultAddress DefaultAddress { get; set; } = new(true, "City", "District");
     public ApiException? ListenError { get; set; }
     public int CheckoutCalls;
+    public ConcurrentQueue<(Guid Order, string Reason)> Cancelled { get; } = new();
+    public ApiException? CancelError { get; set; }
+    public Task<string> Cancel(Guid account, Guid order, string reason, CancellationToken ct)
+    {
+        if (CancelError is not null)
+            throw CancelError;
+        Cancelled.Enqueue((order, reason));
+        return Task.FromResult("Cancelled");
+    }
 
     public Task<Live> GetLive(Guid account, Guid live, CancellationToken ct) =>
         live == State.LiveId ? Task.FromResult(State) : throw ApiException.NotFound();

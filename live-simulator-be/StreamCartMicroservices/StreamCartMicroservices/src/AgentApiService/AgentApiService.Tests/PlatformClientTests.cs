@@ -14,6 +14,30 @@ namespace AgentApiService.Tests;
 public class PlatformClientTests
 {
     [Fact]
+    public async Task Cancel_SendsTheReasonAndReadsTheRefusalCode()
+    {
+        var order = Guid.NewGuid();
+        var refuse = false;
+        using var http = Client(async request =>
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal($"/api/orders/{order}/cancel", request.RequestUri!.AbsolutePath);
+            var body = await request.Content!.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("Buyer cancelled", body.GetProperty("cancelReason").GetString());
+            return refuse
+                ? Reply(HttpStatusCode.Conflict, new { code = "ORDER_NOT_CANCELLABLE", message = "Shipped" })
+                : Reply(HttpStatusCode.OK, new { id = order, orderStatus = 5 });
+        });
+        var client = new OrderInternalClient(http, Jwt());
+
+        Assert.Equal("Cancelled", await client.Cancel(TestPlatform.AccountId, order, "Buyer cancelled", default));
+        refuse = true;
+        var error = await Assert.ThrowsAsync<ApiException>(() =>
+            client.Cancel(TestPlatform.AccountId, order, "Buyer cancelled", default));
+        Assert.Equal((409, "ORDER_NOT_CANCELLABLE"), (error.Status, error.Body.Error!.Code));
+    }
+
+    [Fact]
     public async Task Checkout_UsesInternalClaimsAndEnrichesFromRealOrderFields()
     {
         var account = TestPlatform.AccountId;

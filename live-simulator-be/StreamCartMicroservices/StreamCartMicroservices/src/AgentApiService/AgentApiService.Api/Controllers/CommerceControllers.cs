@@ -93,7 +93,14 @@ public sealed class OrdersController(IOrderInternalClient orders, PlaceOrderHand
     public async Task<IActionResult> Get(Guid orderId, CancellationToken ct) =>
         Result(await handler.Get(Grant, orderId, ct));
 
-    // shortcut: cancel route intentionally omitted until P1 merges A6 (order cancel auth + stock release).
+    [RequireScope("order"), Idempotent]
+    [HttpPost("orders/{orderId:guid}/cancel")]
+    public async Task<IActionResult> Cancel(Guid orderId, CancelRequest request, CancellationToken ct) =>
+        Result(new
+        {
+            orderId,
+            status = await handler.Cancel(Grant, orderId, request.Reason ?? "Cancelled by the agent's user", ct)
+        });
 }
 
 internal static class CommerceRegistration
