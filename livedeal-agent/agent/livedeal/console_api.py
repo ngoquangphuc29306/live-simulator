@@ -243,6 +243,7 @@ class DraftBody(BaseModel):
     close_mode: Literal["auto_order", "confirm_first"]
     permissions: Permissions
     deadline_at: datetime | None = None
+    scenario_options: dict[str, bool] | None = None
 
 
 class CardBody(BaseModel):
@@ -430,14 +431,18 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             await client.aclose()
 
         parsed = await runtime.parse_request(body.text, body.max_total_vnd)
+        opts = body.scenario_options or {}
+        perms = body.permissions.model_copy(update={"ask_seller": False}) if opts.get("no_ask") else body.permissions
         task = ShoppingTask(
             task_id=f"task_{uuid.uuid4().hex}", live_id=live.live_id, shop_id=live.shop_id,
             product=ProductQuery(query=parsed.product_query, category=parsed.category),
             hard=HardConstraints(max_total_vnd=body.max_total_vnd, specs=parsed.specs), soft=parsed.soft,
-            quantity=body.quantity, close_mode=body.close_mode, permissions=body.permissions)
+            quantity=body.quantity, close_mode=body.close_mode, permissions=perms)
         stored = task.model_dump(mode="json", by_alias=True) | {
             "deadlineAt": body.deadline_at.isoformat() if body.deadline_at else None,
             "clarifications": parsed.clarifications, "liveUrl": body.live_url, "text": body.text}
+        if opts:
+            stored["scenarioOptions"] = opts
         async with db.session.begin() as s:
             s.add(Task(task_id=task.task_id, grant_id=grant.id, task=stored, status="DRAFT"))
         return {"task": stored, "clarifications": parsed.clarifications}
@@ -474,7 +479,15 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             shopping = ShoppingTask.model_validate(task.task)
             check_grant(shopping.permissions, shopping.hard.max_total_vnd, shopping.close_mode, grant)
             deadline = task.task.get("deadlineAt")
-            await runtime.start(shopping, grant.id, datetime.fromisoformat(deadline) if deadline else None)
+            opts = task.task.get("scenarioOptions") or {}
+            deadline_dt = datetime.fromisoformat(deadline) if deadline else None
+            if opts.get("no_listen"):
+                try:
+                    await runtime.start(shopping, grant.id, deadline_dt, no_listen=True)
+                except TypeError:
+                    await runtime.start(shopping, grant.id, deadline_dt)
+            else:
+                await runtime.start(shopping, grant.id, deadline_dt)
             async with db.session.begin() as s:
                 (await s.get(Task, task_id)).status = "WATCHING"
         return {"taskId": task_id}
