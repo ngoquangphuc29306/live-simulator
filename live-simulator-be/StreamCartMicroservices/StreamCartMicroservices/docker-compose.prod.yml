@@ -7,6 +7,12 @@ x-prod: &prod
     driver: json-file
     options: { max-size: "10m", max-file: "3" }
 
+# Pictures go to a private S3 bucket when S3_BUCKET is set in .env; without it uploads still use Appwrite.
+x-images: &images
+  S3_BUCKET: ${S3_BUCKET:-}
+  AWS_REGION: ${AWS_REGION:-ap-southeast-1}
+  PUBLIC_BASE_URL: https://${PLATFORM_HOST}
+
 services:
   # Not needed in the demo.
   redis: { profiles: ["off"] }
@@ -19,9 +25,9 @@ services:
   postgres: { <<: *prod }
   mongo: { <<: *prod }
   rabbitmq: { <<: *prod }
-  account-service: { <<: *prod }
+  account-service: { <<: *prod, environment: *images }
   shop-service: { <<: *prod }
-  product-service: { <<: *prod }
+  product-service: { <<: *prod, environment: *images }
   cart-service: { <<: *prod }
   order-service: { <<: *prod }
   agent-api-service: { <<: *prod }
