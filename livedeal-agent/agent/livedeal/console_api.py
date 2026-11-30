@@ -309,7 +309,8 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
     @app.exception_handler(PlatformError)
     async def platform_error(_, error: PlatformError):
         status = error.status if error.status in (400, 401, 403, 404, 409, 429) else 502
-        return JSONResponse({"code": error.code, "message": "Nền tảng trả lỗi"}, status_code=status)
+        message = {"ORDER_NOT_CANCELLABLE": "Đơn đã giao cho vận chuyển, không huỷ được"}.get(error.code, "Nền tảng trả lỗi")
+        return JSONResponse({"code": error.code, "message": message}, status_code=status)
 
     @app.middleware("http")
     async def json_only(request: Request, call_next):
@@ -410,6 +411,9 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
     async def status_of(task: Task) -> tuple[str, dict]:
         """The runtime's checkpoint is the truth; the table only keeps a summary for lists."""
         state = await runtime.get_state(task.task_id)
+        # A cancel happens outside the graph, whose checkpoint keeps saying ORDERED.
+        if task.status == "CANCELLED":
+            return "CANCELLED", state or {}
         if state is None:
             # Started but unknown to the runtime (lost on restart): it is over, not running forever.
             state, status = {}, task.status if task.status in NOT_RUNNING else "ENDED"

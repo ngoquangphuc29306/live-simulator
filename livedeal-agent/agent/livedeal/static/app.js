@@ -58,6 +58,7 @@ function render() {
   $('start').hidden = status !== 'DRAFT'
   $('start').disabled = task.clarifications.length > 0
   $('stop').hidden = status === 'DRAFT' || FINISHED.includes(status)
+  $('cancel-order').hidden = status !== 'ORDERED' || !view.order?.order_id
 
   const conditions = Object.entries(view.evaluation || {}).map(([key, verdict]) => `${key} ${VERDICT[verdict] || verdict}`)
   $('conditions').textContent = [view.candidate && `Ứng viên: ${view.candidate}`, conditions.join(' · ')].filter(Boolean).join(' — ')
@@ -159,6 +160,8 @@ $('form').addEventListener('submit', (event) => {
 
 $('start').onclick = (e) => run(e.target, () => api(`/tasks/${taskId}/start`, {}))
 $('stop').onclick = (e) => run(e.target, () => api(`/tasks/${taskId}/stop`, {}))
+$('cancel-order').onclick = (e) => view.order && confirm('Huỷ đơn này?') &&
+  run(e.target, () => api(`/tasks/${taskId}/orders/${view.order.order_id}/cancel`, {}))
 // A poll may have removed the card or question just before the click; then there is nothing to send.
 const onCard = (action) => (e) => view.card && run(e.target, () => api(`/tasks/${taskId}/${action}`, { card_id: view.card.card_id }))
 $('confirm').onclick = onCard('confirm')
