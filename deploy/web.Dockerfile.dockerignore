@@ -1,0 +1,5 @@
+node_modules
+.next
+# A developer's .env.local would override the server's addresses.
+.env
+.env.*

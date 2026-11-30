@@ -200,7 +200,7 @@ function VerifyPage() {
               <Image src="/logo2 .png" alt="Logo" width={80} height={80} priority />
             </div>
           </Link>
-          <h1 className="text-white text-2xl font-bold mb-8">StreamCart</h1>
+          <h1 className="text-white text-2xl font-bold mb-8">LiveHunt</h1>
           <p className="  mb-2  flex gap-2 font-medium text-white text-center ">
             <Mail />
             Xác thực email

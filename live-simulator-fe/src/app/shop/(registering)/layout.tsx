@@ -20,7 +20,7 @@ export default async function LayoutRegisterShop({
             </h1>
           </div>
           <p className="text-lg text-gray-600 mb-8 max-w-2xl mx-auto">
-            Tham gia StreamCart và tiếp cận hàng triệu khách hàng trên toàn quốc
+            Tham gia LiveHunt và tiếp cận hàng triệu khách hàng trên toàn quốc
           </p>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 ">

@@ -35,7 +35,7 @@ export function HeaderNewShop() {
           className="w-11 h-11 object-contain"
         />
         <div className="text-xl text-momo-light font-semibold font-sans">
-          Stream Cart
+          LiveHunt
         </div>
       </div>
       <div className="flex items-center justify-end h-full">

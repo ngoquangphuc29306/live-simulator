@@ -23,7 +23,7 @@ function LoginPage() {
             <Image src="/logo2 .png" alt="Logo" width={250} height={250} priority />
           </div>
         </Link>
-        <h1 className="text-white text-4xl font-bold mb-8">StreamCart</h1>
+        <h1 className="text-white text-4xl font-bold mb-8">LiveHunt</h1>
         <p className="text-white/80  text-xl mb-12 font-semibold text-center px-12 font-sans">
           Bạn chưa có tài khoản? Hãy đăng ký để trãi nghiệm mua sắm tốt nhất.
         </p>

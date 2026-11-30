@@ -38,7 +38,7 @@ export function Navigation() {
             className="w-12 h-12 object-contain"
           />
           <div className="text-2xl text-momo-light font-semibold ml-2">
-            Stream Cart
+            LiveHunt
           </div>
         </Link>
 

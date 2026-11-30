@@ -271,7 +271,7 @@ class SpeechBody(BaseModel):
 
 
 class CancelBody(BaseModel):
-    reason: str = Field(default="Người dùng huỷ trên LiveDeal Console", max_length=300)
+    reason: str = Field(default="Người dùng huỷ trên LiveHunt Console", max_length=300)
 
 
 def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exchange=None, platform=None,
@@ -300,7 +300,7 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
                 await shutdown_fn()
             await db.close()
 
-    app = FastAPI(title="LiveDeal Console", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app = FastAPI(title="LiveHunt Console", lifespan=lifespan, docs_url=None, redoc_url=None)
 
     @app.exception_handler(ApiError)
     async def api_error(_, error: ApiError):
@@ -556,7 +556,7 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             result = await client.cancel_order(
                 order_id,
                 f"cancel:{order_id}",
-                reason=(body.reason if body else "Người dùng huỷ trên LiveDeal Console"),
+                reason=(body.reason if body else "Người dùng huỷ trên LiveHunt Console"),
             )
         finally:
             await client.aclose()

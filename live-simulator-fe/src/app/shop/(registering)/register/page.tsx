@@ -534,7 +534,7 @@ function Page() {
               <div>
                 <h4 className="font-medium text-blue-900">Cam kết bảo mật</h4>
                 <p className="text-sm text-blue-700 mt-1">
-                  Thông tin của bạn được mã hóa và bảo mật tuyệt đối. StreamCart
+                  Thông tin của bạn được mã hóa và bảo mật tuyệt đối. LiveHunt
                   cam kết không chia sẻ thông tin cá nhân với bên thứ ba.
                 </p>
               </div>

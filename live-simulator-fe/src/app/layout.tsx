@@ -15,7 +15,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Stream Cart",
+  title: "LiveHunt",
   description: "Web mua sắm live stream",
   icons: {
     icon: [

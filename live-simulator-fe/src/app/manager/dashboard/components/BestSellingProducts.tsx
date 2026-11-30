@@ -26,7 +26,7 @@ function BestSellingProducts() {
       setLoading(true);
       try {
         // TODO: Gọi API thực tế: http://localhost:8000/api/products/bestselling?count=5
-        const response = await fetch('http://localhost:8000/api/products/bestselling?count=5');
+        const response = await fetch(`${process.env.NEXT_PUBLIC_API_BASE_URL}/products/bestselling?count=5`);
         
         if (response.ok) {
           const data = await response.json();

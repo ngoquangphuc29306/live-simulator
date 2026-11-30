@@ -139,7 +139,7 @@ export default function SellerLiveStream() {
         {livestream.joinToken ? (
           devicesChecked && (
             <LiveKitRoom
-              serverUrl="ws://localhost:7880"
+              serverUrl={process.env.NEXT_PUBLIC_LIVEKIT_URL || "ws://localhost:7880"}
               token={livestream.joinToken}
               connect
               connectOptions={{

@@ -24,7 +24,7 @@ function ActiveLivestreams() {
       setLoading(true);
       try {
         // TODO: Gọi API thực tế: http://localhost:8000/api/livestreams/active?promotedOnly=true
-        const response = await fetch('http://localhost:8000/api/livestreams/active?promotedOnly=true');
+        const response = await fetch(`${process.env.NEXT_PUBLIC_API_BASE_URL}/livestreams/active?promotedOnly=true`);
         
         if (response.ok) {
           const data = await response.json();

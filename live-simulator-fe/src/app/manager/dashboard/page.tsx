@@ -11,7 +11,7 @@ function page() {
       <div className="bg-white h-fit w-full py-4 px-8 shadow">
         <h2 className="text-lg font-bold">Quản lý hệ thống</h2>
         <h2 className="text-black/70">
-          Tổng quan và thống kê toàn hệ thống StreamCart
+          Tổng quan và thống kê toàn hệ thống LiveHunt
         </h2>
       </div>
 

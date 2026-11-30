@@ -44,7 +44,7 @@ function Header() {
             className="w-11 h-11 object-contain"
           />
           <div className="text-2xl text-momo-light font-semibold font-sans">
-            Stream Cart
+            LiveHunt
           </div>
         </div>
 
