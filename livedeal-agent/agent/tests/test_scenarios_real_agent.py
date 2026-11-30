@@ -238,7 +238,12 @@ def _build_platform_for_scenario(scenario: Scenario, clock: _Clock) -> tuple[Fak
     return fp, lp_ids_by_product, vouchers_map
 
 
-async def _run_yaml_scenario_on_real_agent(scenario: Scenario, *, baseline: bool = False) -> tuple[dict[str, Any], FakePlatform]:
+async def _run_yaml_scenario_on_real_agent(
+    scenario: Scenario,
+    *,
+    baseline: bool = False,
+    llm: Any = None,
+) -> tuple[dict[str, Any], FakePlatform]:
     clock = _Clock(T0)
     fp, lp_ids_by_product, vouchers_map = _build_platform_for_scenario(scenario, clock)
     perms = scenario.task.permissions
@@ -256,8 +261,8 @@ async def _run_yaml_scenario_on_real_agent(scenario: Scenario, *, baseline: bool
         permissions=perms,
         limits=scenario.task.limits,
     )
-    llm = FakeLlm(_realistic_llm)
-    sup = Supervisor(checkpointer=MemorySaver(serde=make_serde()), llm=llm, now=clock, speech_needs_confirm=False)
+    active_llm = llm if llm is not None else FakeLlm(_realistic_llm)
+    sup = Supervisor(checkpointer=MemorySaver(serde=make_serde()), llm=active_llm, now=clock, speech_needs_confirm=False)
     worker = await sup.start(task, account_id="acc-eval", client=fp)
     await worker.wait_idle()
 

@@ -15,9 +15,10 @@ import pytest
 from livedeal.config import Settings
 from livedeal.gateway import compose_question, question_allowed
 from livedeal.llm import LlmGateway, make_chat_model, parse_request
-from livedeal.models import CartItem, SellerSpeech
+from livedeal.models import CartItem, SellerSpeech, TaskState
 from livedeal.perception import extract_seller_facts
 from livedeal.stt import OpenAiSpeechToText
+from tests.test_scenarios_real_agent import _SCENARIOS_BY_ID, _run_yaml_scenario_on_real_agent
 
 pytestmark = [
     pytest.mark.live_openai,
@@ -114,3 +115,42 @@ async def test_live_stt_model_accepts_wav_payload():
     silence_pcm = b"\x00\x00" * 8000
     text = await stt.transcribe(silence_pcm, 16000)
     assert isinstance(text, str)
+
+
+@pytest.mark.parametrize("scenario_id", ["S01", "S02", "S03", "S04", "S05", "S06", "S07", "S08"])
+async def test_live_yaml_scenarios_s01_to_s08_with_real_llm(scenario_id: str):
+    """Runs the real LangGraph Agent end-to-end on S01-S08 using real gpt-5.4-mini."""
+    gw = _real_gateway()
+    scenario = _SCENARIOS_BY_ID[scenario_id]
+    state, fp = await _run_yaml_scenario_on_real_agent(scenario, baseline=False, llm=gw)
+    expected = scenario.expected
+
+    assert str(state["status"]) == expected.final_state.value
+    assert fp.orders_by_op == {}
+
+    if expected.final_state == TaskState.AWAITING_CONFIRMATION:
+        card = state["card"]
+        assert card is not None
+        assert card.total <= scenario.task.max_total_vnd
+        if expected.expected_variant:
+            chosen = state["world"].cart[card.live_product_id]
+            assert chosen.variant_id == expected.expected_variant
+        if scenario_id == "S05":
+            assert card.total == 1_410_000 and card.offer.voucher_code == "LIVE200K"
+    else:
+        assert state.get("card") is None
+
+    asked_attrs = {q.attribute for q in state.get("questions") or []}
+    for attr in expected.must_ask:
+        assert attr in asked_attrs
+    if "ask_question" in expected.must_not:
+        assert fp.comments == []
+    if "card_invalidated" in expected.must_observe:
+        assert "CARD_INVALIDATED" in (state.get("reasons") or [])
+    if scenario_id == "S07":
+        assert state["task"].quantity == 1
+        assert state["task"].hard.max_total_vnd == 1_500_000
+    if scenario_id == "S04":
+        evals = state["evaluations"]
+        assert any(ev["specs"].get("capacity_liter") == "FAIL" for ev in evals.values())
+        assert len(fp.comments) == 1

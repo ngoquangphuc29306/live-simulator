@@ -469,3 +469,30 @@ async def test_contrastive_conjunction_without_comma_accepts_replacement():
     })
     facts = await extract_seller_facts(llm, speech, af500(), speech_needs_confirm=False)
     assert [f.value for f in facts] == [4.5]
+
+
+async def test_vietnamese_diacritics_do_not_collide_tam_vs_tam_or_co_vs_co():
+    # "tám" (8) must never be rejected as "tầm" (approx), and "có" (has) must never be rejected as "cỡ" (approx).
+    s_weight = make_speech("Trọng lượng nhẹ lắm, chỉ tám trăm gam thôi nha.")
+    llm_weight = FakeLlm({
+        EXTRACT_FACTS_PROMPT_ID: {
+            "facts": [{"attribute": "weight_kg", "value": 0.8, "unit": "kg", "quote": "tám trăm gam", "certainty": "exact"}]
+        }
+    })
+    facts_w = await extract_seller_facts(llm_weight, s_weight, af500(), speech_needs_confirm=False)
+    assert [f.value for f in facts_w] == [0.8]
+
+    s_has = make_speech("bản màu đen chỉ có bốn lít thôi nha")
+    llm_has = FakeLlm({
+        EXTRACT_FACTS_PROMPT_ID: {
+            "facts": [{"attribute": "capacity_liter", "value": 4.0, "unit": "lít", "quote": "chỉ có bốn lít", "certainty": "exact"}]
+        }
+    })
+    facts_h = await extract_seller_facts(llm_has, s_has, af500(), speech_needs_confirm=False)
+    assert [f.value for f in facts_h] == [4.0]
+
+    # Meanwhile "tầm năm lít" parses 5 (not 8!) and is still rejected as approx.
+    from livedeal.perception import extract_numbers_from_quote
+
+    assert extract_numbers_from_quote("Nồi này dung tích tầm năm lít gì đó em ạ.") == [5.0]
+    assert extract_numbers_from_quote("Trọng lượng nhẹ lắm, chỉ tám trăm gam thôi nha.") == [800.0]

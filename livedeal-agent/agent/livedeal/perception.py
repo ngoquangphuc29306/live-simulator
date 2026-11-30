@@ -40,7 +40,10 @@ _CLAUSE_SPLIT_RE = re.compile(r"(?<!\d),(?!\d)|[;.!?]+")
 _CONTRAST_SPLIT_RE = re.compile(r"\b(?:nhung|ma|con|chu|that ra|thuc ra|a nham|nham)\b")
 _VARIANT_KEYS = ("color", "size")
 
-_APPROX_RE = re.compile(r"\b(?:tam|khoang|co|chung|gan|xap xi|dau do)\b")
+# Keep Vietnamese diacritics for ambiguous single words ("tầm" != "tám", "cỡ" != "có", "gần" != "gắn").
+_APPROX_RE = re.compile(
+    r"(?<!\w)(?:tầm|khoảng|cỡ|chừng|gần|xấp xỉ|đâu đó|khoang|xap xi|dau do)(?!\w)"
+)
 _NEGATED_RE = re.compile(r"\b(?:khong phai|khong co|chua toi|khong du|khong dat|chang phai|khong he)\b")
 _COMPARISON_RE = re.compile(
     r"\b(?:to hon|lon hon|nho hon|nang hon|nhe hon|cao hon|thap hon|manh hon|yeu hon|"
@@ -70,7 +73,7 @@ _QUOTE_UNIT_CONVERSIONS: dict[str, list[tuple[re.Pattern[str], float]]] = {
     "power_w": [(re.compile(r"\b(?:kw|kilowatt)\b"), 1000.0)],
 }
 
-_VN_DIGITS: dict[str, int] = {
+_VN_DIGITS_ASCII: dict[str, int] = {
     "khong": 0,
     "linh": 0,
     "le": 0,
@@ -87,7 +90,34 @@ _VN_DIGITS: dict[str, int] = {
     "chin": 9,
 }
 
-_VN_NUM_WORDS = frozenset(_VN_DIGITS.keys()) | {"muoi", "tram", "nghin", "ngan", "phay", "cham", "ruoi"}
+# Accented table avoids false collisions ("tầm" != "tám", "lắm" != "lăm", "từ" != "tư", "muối" != "mười").
+_VN_DIGITS_ACCENTED: dict[str, int] = {
+    "không": 0,
+    "linh": 0,
+    "lẻ": 0,
+    "một": 1,
+    "mốt": 1,
+    "hai": 2,
+    "ba": 3,
+    "bốn": 4,
+    "tư": 4,
+    "năm": 5,
+    "lăm": 5,
+    "sáu": 6,
+    "bảy": 7,
+    "bẩy": 7,
+    "tám": 8,
+    "chín": 9,
+}
+
+_VN_NUM_WORDS_ASCII = frozenset(_VN_DIGITS_ASCII.keys()) | {"muoi", "tram", "nghin", "ngan", "phay", "cham", "ruoi"}
+_VN_NUM_WORDS_ACCENTED = frozenset(_VN_DIGITS_ACCENTED.keys()) | {
+    "mười", "mươi", "trăm", "nghìn", "ngàn", "phẩy", "chấm", "rưỡi",
+}
+_VN_TOKEN_MAP = {
+    "mười": "muoi", "mươi": "muoi", "trăm": "tram", "nghìn": "nghin", "ngàn": "ngan",
+    "phẩy": "phay", "chấm": "cham", "rưỡi": "ruoi",
+}
 
 
 class ExtractedFact(BaseModel):
@@ -131,8 +161,8 @@ def _parse_vn_int_tokens(tokens: list[str]) -> int | None:
         if tok.isdigit():
             current = int(tok)
             saw_number = True
-        elif tok in _VN_DIGITS:
-            current = _VN_DIGITS[tok]
+        elif tok in _VN_DIGITS_ASCII:
+            current = _VN_DIGITS_ASCII[tok]
             saw_number = True
         elif tok == "muoi":
             # 'mười' (10) at start or after hundred/thousand vs 'mươi' (x10) after digit >= 2
@@ -173,23 +203,34 @@ def extract_numbers_from_quote(quote: str) -> list[float]:
             except ValueError:
                 pass
 
-    # 2. Spoken Vietnamese number sequences
-    tokens = _words(quote)
-    n = len(tokens)
+    # 2. Spoken Vietnamese number sequences (preserve diacritics when present to avoid tầm/tám, lắm/lăm collisions)
+    has_diacritics = any(ord(c) > 127 for c in quote)
+    if has_diacritics:
+        raw_tokens = re.findall(r"[a-zà-ỹ0-9]+", quote.lower())
+        is_num_tok = lambda t: t in _VN_NUM_WORDS_ACCENTED or t.isdigit()  # noqa: E731
+        to_canon = lambda t: _VN_TOKEN_MAP.get(t, _strip_accents(t) if t in _VN_DIGITS_ACCENTED else t)  # noqa: E731
+    else:
+        raw_tokens = _words(quote)
+        is_num_tok = lambda t: t in _VN_NUM_WORDS_ASCII or t.isdigit()  # noqa: E731
+        to_canon = lambda t: t  # noqa: E731
+
+    n = len(raw_tokens)
     i = 0
     while i < n:
-        if tokens[i] not in _VN_NUM_WORDS and not tokens[i].isdigit():
+        if not is_num_tok(raw_tokens[i]):
             i += 1
             continue
         j = i
-        while j < n and (tokens[j] in _VN_NUM_WORDS or tokens[j].isdigit()):
+        while j < n and is_num_tok(raw_tokens[j]):
             j += 1
-        seq = tokens[i:j]
+        seq = [to_canon(t) for t in raw_tokens[i:j]]
+        raw_seq = raw_tokens[i:j]
         i = j
 
         # Trim stray leading/trailing non-starting connectors like 'phay'/'cham'/'ruoi'
         while seq and seq[0] in ("phay", "cham", "ruoi"):
             seq = seq[1:]
+            raw_seq = raw_seq[1:]
         if not seq:
             continue
 
@@ -199,8 +240,8 @@ def extract_numbers_from_quote(quote: str) -> list[float]:
             whole = _parse_vn_int_tokens(seq[:sep_idx])
             frac_tokens = seq[sep_idx + 1:]
             if whole is not None and frac_tokens:
-                if all(t in _VN_DIGITS or t.isdigit() for t in frac_tokens):
-                    frac_str = "".join(str(_VN_DIGITS[t]) if t in _VN_DIGITS else t for t in frac_tokens)
+                if all(t in _VN_DIGITS_ASCII or t.isdigit() for t in frac_tokens):
+                    frac_str = "".join(str(_VN_DIGITS_ASCII[t]) if t in _VN_DIGITS_ASCII else t for t in frac_tokens)
                     numbers.append(float(f"{whole}.{frac_str}"))
                 else:
                     frac_int = _parse_vn_int_tokens(frac_tokens)
@@ -222,19 +263,20 @@ def extract_numbers_from_quote(quote: str) -> list[float]:
                     numbers.append(float(base_val) + 0.5)
             continue
 
-        # Handle pure integer sequence (exclude single-word 'nam' meaning 'year' unless followed/preceded by unit?
-        # Wait: 'nam' IS both 5 and 'year'! If someone says '1 nam' -> tokens ['1', 'nam'], wait:
-        # _parse_vn_int_tokens(['1', 'nam']) would overwrite current=1 with 5! Let's prevent digit + 'nam' collision!)
+        # Prevent "<num> năm" (e.g. "1 năm", "hai năm" = years) from collapsing into 5
         if len(seq) == 2 and seq[0].isdigit() and seq[1] == "nam":
             numbers.append(float(int(seq[0])))
             continue
-        if len(seq) >= 2 and seq[-1] == "nam" and all(t in _VN_DIGITS or t in ("muoi", "tram", "nghin", "ngan") for t in seq[:-1]):
-            # e.g. "mot nam" = 1 year, NOT 1 followed by 5; "hai nam" = 2 years!
+        if (
+            len(seq) >= 2
+            and seq[-1] == "nam"
+            and raw_seq[-1] in ("năm", "nam")
+            and all(t in _VN_DIGITS_ASCII or t in ("muoi", "tram", "nghin", "ngan") for t in seq[:-1])
+        ):
             prefix_val = _parse_vn_int_tokens(seq[:-1])
             if prefix_val is not None:
                 numbers.append(float(prefix_val))
-            # Also check if it's "muoi nam" (15)
-            if seq[-2] == "muoi":
+            if seq[-2] == "muoi" and not has_diacritics:
                 full_val = _parse_vn_int_tokens(seq)
                 if full_val is not None:
                     numbers.append(float(full_val))
@@ -642,8 +684,9 @@ def _quote_disqualifies_value(quote: str, attribute: str, comp: float | str, uni
 
     target_clauses = matching_clauses or [quote]
     for clause in target_clauses:
+        lower_clause = _norm_ws(clause)
         plain_clause = _norm_plain(clause)
-        if _APPROX_RE.search(plain_clause) or _NEGATED_RE.search(plain_clause) or _COMPARISON_RE.search(plain_clause):
+        if _APPROX_RE.search(lower_clause) or _NEGATED_RE.search(plain_clause) or _COMPARISON_RE.search(plain_clause):
             return True
     return False
 
