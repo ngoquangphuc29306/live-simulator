@@ -77,6 +77,7 @@ Lưu ý:
 - Migration database **không** tự áp (workflow chỉ cảnh báo).
 - Sửa tay file trong `~/apps/livehunt` thì lần deploy sau dừng lại, không ghi đè.
 - Máy tắt thì job chờ trên GitHub tới khi máy bật (tối đa 24 giờ).
+- Caddy và LiveKit được tạo lại khi file cấu hình khác với lúc container được tạo (kể cả khi rollback). Chạy tay `docker compose up -d` cũng tạo lại hai container này một lần.
 - `.env` không bị đụng. Thêm biến mới thì tự thêm vào `.env` trên máy chủ trước khi merge.
 
 Deploy tay: `sh ~/apps/livehunt/deploy/update.sh <thư mục git có code mới>`. Đổi tên miền thì sửa cả hai URL trong workflow.
