@@ -143,8 +143,12 @@ namespace ShopService.Application.Services
             }
         }
 
+        // shortcut: one lock for all payments in this one process; a unique index on the order id if ShopService is ever scaled out.
+        private static readonly SemaphoreSlim PaymentLock = new(1, 1);
+
         public async Task<bool> ProcessShopPaymentAsync(ShopPaymentDTO paymentRequest)
         {
+            await PaymentLock.WaitAsync();
             try
             {
                 // Kiểm tra shop có tồn tại không
@@ -163,9 +167,14 @@ namespace ShopService.Application.Services
                     return false;
                 }
 
-                // Cộng tiền vào ví
+                // A caller that never saw our answer asks again; the order is paid once.
+                var commission = WalletTransactionType.Commission.ToString();
+                if (!string.IsNullOrEmpty(paymentRequest.OrderId) && await _walletTransactionRepository.ExistsAsync(
+                        t => t.OrderId == paymentRequest.OrderId && t.Type == commission))
+                    return true;
+
+                // Cộng tiền vào ví; the insert below saves the balance and the record together.
                 wallet.AddFunds(paymentRequest.Amount, "System");
-                await _walletRepository.ReplaceAsync(wallet.Id.ToString(), wallet);
                 var transaction = new WalletTransaction()
                 {
                     Amount = paymentRequest.Amount,
@@ -199,6 +208,10 @@ namespace ShopService.Application.Services
                 _logger.LogError(ex, "Lỗi khi xử lý thanh toán cho shop {ShopId}, đơn hàng {OrderId}",
                     paymentRequest.ShopId, paymentRequest.OrderId);
                 throw;
+            }
+            finally
+            {
+                PaymentLock.Release();
             }
         }
         public async Task<bool> AddFundsAsync(Guid walletId, decimal amount, string modifiedBy)
