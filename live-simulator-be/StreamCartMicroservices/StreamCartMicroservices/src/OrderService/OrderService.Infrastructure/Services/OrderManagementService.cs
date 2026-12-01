@@ -733,7 +733,6 @@ namespace OrderService.Infrastructure.Services
 
                     case OrderStatus.Cancelled:
                         order.UpdateStatus(OrderStatus.Cancelled, request.ModifiedBy);
-                        await UpdateStockOnOrderCancelledAsync(order);   
                         message = "Đơn hàng đã bị hủy";
                         break;
 
@@ -743,6 +742,8 @@ namespace OrderService.Infrastructure.Services
                 }
 
                 await _orderRepository.ReplaceAsync(order.Id.ToString(), order);
+                if (request.NewStatus == OrderStatus.Cancelled)
+                    await UpdateStockOnOrderCancelledAsync(order);
 
                 var shippingAddressDto = new ShippingAddressDto
                 {
