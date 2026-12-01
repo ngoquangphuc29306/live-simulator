@@ -77,10 +77,12 @@ public class PrivateChatAccessTests
     [Fact]
     public void Connection_headers_and_query_are_never_logged()
     {
-        var source = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
-            "../../../../LivestreamService.Infrastructure/Hubs/SignalRChatHub.cs"));
-        var code = File.ReadAllText(source);
-        Assert.DoesNotContain("Request.Headers.Select", code);
-        Assert.DoesNotContain("Request.Query.Select", code);
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../.."));
+        var sources = Directory.GetFiles(root, "*.cs", SearchOption.AllDirectories)
+            .Where(p => !p.Contains("Tests") && !p.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}"));
+        var logging = new System.Text.RegularExpressions.Regex(
+            @"Request\.(Headers|Query)\.Select|Request\.QueryString\b[^;]*\)\s*;|Log\w*\([^;]*Request\.(Headers|Query)",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+        Assert.DoesNotContain(sources, p => logging.IsMatch(File.ReadAllText(p)));
     }
 }

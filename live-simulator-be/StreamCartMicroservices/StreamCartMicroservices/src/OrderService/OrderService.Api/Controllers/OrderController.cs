@@ -430,6 +430,12 @@ namespace OrderService.Api.Controllers
             }
             catch (InvalidOperationException ex)
             {
+                var now = await orders.GetByIdAsync(id.ToString());
+                if (now?.OrderStatus == OrderStatus.Cancelled)
+                {
+                    await liveCheckout.ReleaseCancelledAsync(now);
+                    return Ok(await _orderService.GetOrderByIdAsync(id));
+                }
                 // The agent contract's code for an order that can no longer be cancelled.
                 return Conflict(new { code = "ORDER_NOT_CANCELLABLE", message = ex.Message });
             }

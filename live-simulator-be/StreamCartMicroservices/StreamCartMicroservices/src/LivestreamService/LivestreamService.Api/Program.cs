@@ -203,7 +203,6 @@ builder.Logging.AddFilter("Microsoft.AspNetCore.SignalR", LogLevel.Trace);
 builder.Logging.AddFilter("Microsoft.AspNetCore.Http.Connections", LogLevel.Trace);
 var app = builder.Build();
 
-app.UseMiddleware<SignalRDebugMiddleware>();
 
 app.UseForwardedHeaders();
 app.UseRouting();

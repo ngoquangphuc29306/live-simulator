@@ -717,7 +717,6 @@ namespace OrderService.Infrastructure.Services
                     case OrderStatus.Completed:
                         order.UpdateStatus(OrderStatus.Completed, request.ModifiedBy);
                         message = "Đơn hàng đã hoàn tất";
-                        await ConfirmOrderDeliveredAsync(request.OrderId, request.ModifiedBy);
 
                         break;
 
@@ -744,6 +743,8 @@ namespace OrderService.Infrastructure.Services
                 await _orderRepository.ReplaceAsync(order.Id.ToString(), order);
                 if (request.NewStatus == OrderStatus.Cancelled)
                     await UpdateStockOnOrderCancelledAsync(order);
+                if (request.NewStatus == OrderStatus.Completed)
+                    await ConfirmOrderDeliveredAsync(request.OrderId, request.ModifiedBy);
 
                 var shippingAddressDto = new ShippingAddressDto
                 {

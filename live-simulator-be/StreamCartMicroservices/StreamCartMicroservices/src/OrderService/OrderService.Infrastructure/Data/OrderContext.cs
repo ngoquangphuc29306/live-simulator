@@ -51,6 +51,7 @@ namespace OrderService.Infrastructure.Data
             }
             catch (DbUpdateConcurrencyException e)
             {
+                ChangeTracker.Clear();
                 throw new InvalidOperationException("Đơn vừa được thay đổi bởi người khác, hãy tải lại", e);
             }
         }

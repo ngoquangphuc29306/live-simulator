@@ -41,6 +41,9 @@ public class OrderStatusRaceTests : IAsyncLifetime
         theirs.UpdateStatus(second, "shop");
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => other.SaveChangesAsync());
+        // the refused change is dropped, so a job that carries on with its next order can still save
+        Assert.Empty(other.ChangeTracker.Entries());
+        await other.SaveChangesAsync();
         await using var check = Db();
         Assert.Equal(first, (await check.Orders.SingleAsync()).OrderStatus);
     }
