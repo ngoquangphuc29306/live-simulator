@@ -39,6 +39,7 @@ services:
   # Our own LiveKit: Caddy carries signalling, media comes in on these two ports (open them on the firewall).
   livekit:
     <<: *prod
+    labels: { config-sum: "${LIVEKIT_CONFIG_SUM:-}" }
     ports: !override
       - "7881:7881/tcp"
       - "7882:7882/udp"
@@ -101,6 +102,7 @@ services:
 
   caddy:
     <<: *prod
+    labels: { config-sum: "${CADDY_CONFIG_SUM:-}" }
     image: caddy:2-alpine
     ports:
       - "80:80"

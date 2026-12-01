@@ -444,6 +444,9 @@ namespace OrderService.Infrastructure.Services
 
                 
 
+                // Xử lý thanh toán cho shop, trước tiên: nếu lỗi thì chưa cộng gì và có thể gọi lại
+                await ProcessPaymentToShopAsync(order);
+
                 // Cập nhật trạng thái đơn hàng
                 var orderItems = await _orderItemRepository.GetByOrderIdAsync(order.Id);
                 foreach (var orderItem in orderItems)
@@ -484,8 +487,6 @@ namespace OrderService.Infrastructure.Services
                         }
                     }
                 }
-                // Xử lý thanh toán cho shop
-                await ProcessPaymentToShopAsync(order);
                 return await MapOrderToDto(order);
             }
             catch (Exception ex)
@@ -717,7 +718,6 @@ namespace OrderService.Infrastructure.Services
                     case OrderStatus.Completed:
                         order.UpdateStatus(OrderStatus.Completed, request.ModifiedBy);
                         message = "Đơn hàng đã hoàn tất";
-                        await ConfirmOrderDeliveredAsync(request.OrderId, request.ModifiedBy);
 
                         break;
 
@@ -733,7 +733,6 @@ namespace OrderService.Infrastructure.Services
 
                     case OrderStatus.Cancelled:
                         order.UpdateStatus(OrderStatus.Cancelled, request.ModifiedBy);
-                        await UpdateStockOnOrderCancelledAsync(order);   
                         message = "Đơn hàng đã bị hủy";
                         break;
 
@@ -742,7 +741,12 @@ namespace OrderService.Infrastructure.Services
                         throw new InvalidOperationException($"Không hỗ trợ chuyển sang trạng thái: {request.NewStatus}");
                 }
 
+                // Completed can never be changed again, so the shop is paid first: a failed payment can be retried.
+                if (request.NewStatus == OrderStatus.Completed)
+                    await ConfirmOrderDeliveredAsync(request.OrderId, request.ModifiedBy);
                 await _orderRepository.ReplaceAsync(order.Id.ToString(), order);
+                if (request.NewStatus == OrderStatus.Cancelled)
+                    await UpdateStockOnOrderCancelledAsync(order);
 
                 var shippingAddressDto = new ShippingAddressDto
                 {

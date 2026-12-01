@@ -2,6 +2,7 @@
 import asyncio
 import json
 import secrets
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -14,7 +15,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import select, update
 
 from livedeal.config import Settings
@@ -174,10 +175,14 @@ def describe(node: str, reason_code: str, evidence: list[str], data: dict) -> st
         return f"Đạt điều kiện: tổng {money(data['total'])}{voucher}. Chờ bạn xác nhận"
     if (node, reason_code) == ("send_order", "ORDER_REJECTED"):
         return note(f"ORDER_REJECTED:{data.get('code') or ''}")
+    if (node, reason_code) == ("prepare_order", "TASK_DEADLINE"):
+        return "Chưa đặt đơn: đã quá hạn của task"
     if node in ("perceive", "prepare_order") and (
             reason_code in CONFIRM_FAILURES or reason_code.startswith(("QUOTE_ERROR:", "RECHECK_ERROR:"))):
         return f"Chưa đặt đơn: {note(reason_code)}"
     # `act` repeats the reason of a recheck that `prepare_order` already explained.
+    if (node, reason_code) == ("act", "TASK_DEADLINE"):
+        return None
     if node == "act" and (reason_code in CONFIRM_FAILURES or reason_code.startswith("RECHECK_ERROR:")):
         return None
     if sentence := SENTENCES.get((node, reason_code)):
@@ -248,7 +253,7 @@ class DraftBody(BaseModel):
     max_total_vnd: int = Field(gt=0)
     close_mode: Literal["auto_order", "confirm_first"]
     permissions: Permissions
-    deadline_at: datetime | None = None
+    deadline_at: AwareDatetime | None = None
     scenario_options: dict[str, bool] | None = None
 
 
@@ -285,6 +290,9 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
     trace = TraceLogger(db)
     # shortcut: one Console process; the one-task-per-account check needs a database lock to run several.
     start_lock = asyncio.Lock()
+    # shortcut: kept in memory like start_lock; a restart forgets the counts.
+    recent_drafts: dict[str, list[float]] = {}
+    drafting: set[str] = set()  # accounts with an analysis running: one each
 
     @asynccontextmanager
     async def lifespan(_):
@@ -440,7 +448,18 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         finally:
             await client.aclose()
 
-        parsed = await runtime.parse_request(body.text, body.max_total_vnd)
+        now = time.monotonic()
+        mine = [at for at in recent_drafts.get(grant.account_id, []) if now - at < 600]
+        if len(mine) >= settings.drafts_per_account_per_10_min:
+            raise ApiError(429, "TOO_MANY_DRAFTS", "Bạn đã xem lại task quá nhiều lần, thử lại sau ít phút")
+        if grant.account_id in drafting or len(drafting) >= settings.drafts_at_once:
+            raise ApiError(429, "BUSY", "Hệ thống đang bận phân tích yêu cầu, thử lại sau vài giây")
+        recent_drafts[grant.account_id] = [*mine, now]
+        drafting.add(grant.account_id)
+        try:
+            parsed = await runtime.parse_request(body.text, body.max_total_vnd)
+        finally:
+            drafting.discard(grant.account_id)
         opts = body.scenario_options or {}
         perms = body.permissions.model_copy(update={"ask_seller": False}) if opts.get("no_ask") else body.permissions
         task = ShoppingTask(
@@ -491,6 +510,8 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             deadline = task.task.get("deadlineAt")
             opts = task.task.get("scenarioOptions") or {}
             deadline_dt = datetime.fromisoformat(deadline) if deadline else None
+            if deadline_dt is not None and deadline_dt <= datetime.now(deadline_dt.tzinfo or UTC):
+                raise ApiError(409, "DEADLINE_PASSED", "Hạn của task đã qua, hãy tạo lại task")
             if opts.get("no_listen"):
                 try:
                     await runtime.start(shopping, grant.id, deadline_dt, no_listen=True)

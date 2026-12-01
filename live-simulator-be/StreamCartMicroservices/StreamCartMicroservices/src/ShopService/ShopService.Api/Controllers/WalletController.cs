@@ -26,7 +26,7 @@ namespace ShopService.Api.Controllers
         }
 
         [HttpGet("{id}")]
-        //[Authorize]
+        [Authorize]
         [ProducesResponseType(StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
         public async Task<ActionResult<WalletDTO>> GetWallet(Guid id)
@@ -34,16 +34,21 @@ namespace ShopService.Api.Controllers
             var wallet = await _walletService.GetWalletByIdAsync(id);
             if (wallet == null)
                 return NotFound();
+            if (!IsStaff() && (!Guid.TryParse(_currentUserService.GetShopId(), out var own) ||
+                               (await _walletService.GetWalletByShopIdAsync(own))?.Id != wallet.Id))
+                return Forbid();
 
             return Ok(wallet);
         }
 
         [HttpGet("shop/{shopId}")]
-        //[Authorize]
+        [Authorize]
         [ProducesResponseType(StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
         public async Task<ActionResult<WalletDTO>> GetWalletByShopId(Guid shopId)
         {
+            if (!MayUse(shopId)) return Forbid();
+
             var wallet = await _walletService.GetWalletByShopIdAsync(shopId);
             if (wallet == null)
                 return NotFound();
@@ -73,11 +78,12 @@ namespace ShopService.Api.Controllers
         }
 
         [HttpPut("shop/{shopId}/banking-info")]
-       // [Authorize]
+        [Authorize]
         [ProducesResponseType(StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
         public async Task<ActionResult<WalletDTO>> UpdateShopWalletBankingInfo(Guid shopId, [FromBody] UpdateWalletDTO updateWalletDTO)
         {
+            if (!MayUse(shopId)) return Forbid();
             try
             {
                string userId = User.FindFirst("id")?.Value;
@@ -99,8 +105,8 @@ namespace ShopService.Api.Controllers
             }
         }
 
-        [HttpPost("shop-payment")]
-        //[Authorize(Roles = "System")]
+        // Called by OrderService over the container network only: the gateway never routes /internal.
+        [HttpPost("~/internal/wallets/shop-payment")]
         [ProducesResponseType(StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
         public async Task<IActionResult> ProcessShopPayment([FromBody] ShopPaymentDTO paymentRequest)
@@ -120,5 +126,11 @@ namespace ShopService.Api.Controllers
                 return BadRequest(new { error = ex.Message });
             }
         }
+
+        private bool IsStaff() =>
+            User.IsInRole("Admin") || User.IsInRole("OperationManager") || User.IsInRole("ITAdmin");
+
+        private bool MayUse(Guid shopId) =>
+            IsStaff() || (Guid.TryParse(_currentUserService.GetShopId(), out var own) && own == shopId);
     }
 }

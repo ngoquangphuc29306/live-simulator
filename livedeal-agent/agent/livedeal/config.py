@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     speech_needs_confirm: bool = False
     # Lets typed text stand in for the seller's voice, for the scenario runner only. Never on when public.
     allow_speech_injection: bool = False
+    # Drafting a task calls the language model before any task limit applies, and anyone can register.
+    drafts_per_account_per_10_min: int = 10
+    drafts_at_once: int = 3
     token_enc_key: str = ""
     agent_db_password: str = "change-me"
     database_url: str = ""

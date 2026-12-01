@@ -63,8 +63,21 @@ python3 scripts/setup-demo.py    # shop, live, người mua mẫu; tài khoản 
 - Từ máy khác, các cổng 5432, 5672, 15672, 8000, 8100 đóng.
 - Người bán mở live có camera; tài khoản hai xem được; giao task cho Agent và đặt thử một đơn.
 
-## Sau khi sửa code
+## Sau khi sửa code: tự deploy
+Mỗi lần code vào `main`, GitHub Actions (`.github/workflows/deploy.yml`) chạy `deploy/update.sh` ngay trên máy chủ: lấy code mới, build, `up -d`, rồi kiểm hai trang web. Chạy tay: tab **Actions → Deploy → Run workflow**.
+
+Cài một lần trên máy chủ: mở GitHub repo → **Settings → Actions → Runners → New self-hosted runner → Linux x64**, chạy các lệnh tải trang đó đưa ra (token chỉ dán trên máy chủ). Ở bước cấu hình, thêm nhãn `livehunt`, rồi cài thành dịch vụ để tự chạy lại sau khi khởi động máy:
 ```bash
-git pull && docker compose build <service> && docker compose up -d <service>
+./config.sh --url <repo-url> --token <token trên trang> --labels livehunt --unattended
+sudo ./svc.sh install $USER && sudo ./svc.sh start
 ```
-Đổi tên miền thì phải build lại `web`.
+
+Lưu ý:
+- Ai push được vào repo thì chạy được lệnh trên máy chủ. Giữ repo private.
+- Migration database **không** tự áp (workflow chỉ cảnh báo).
+- Sửa tay file trong `~/apps/livehunt` thì lần deploy sau dừng lại, không ghi đè.
+- Máy tắt thì job chờ trên GitHub tới khi máy bật (tối đa 24 giờ).
+- Caddy và LiveKit được tạo lại khi file cấu hình khác với lúc container được tạo (kể cả khi rollback). Chạy tay `docker compose up -d` cũng tạo lại hai container này một lần.
+- `.env` không bị đụng. Thêm biến mới thì tự thêm vào `.env` trên máy chủ trước khi merge.
+
+Deploy tay: `sh ~/apps/livehunt/deploy/update.sh <thư mục git có code mới>`. Đổi tên miền thì sửa cả hai URL trong workflow.

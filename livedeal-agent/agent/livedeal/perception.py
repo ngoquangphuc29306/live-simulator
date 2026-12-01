@@ -210,6 +210,14 @@ def _parse_vn_int_tokens(tokens: list[str]) -> int | None:
     return total + current
 
 
+_MAY_CORRECT_RE = re.compile(r"(?<!\w)(?:không phải|chẳng phải|đâu phải|không có|nhầm|đính chính|sửa lại)(?!\w)")
+
+
+def may_change_a_spec(text: str) -> bool:
+    """A number, a denial or a correction: words that could undo something the seller said before."""
+    return bool(extract_numbers_from_quote(text) or _MAY_CORRECT_RE.search(_norm_ws(text)))
+
+
 def extract_numbers_from_quote(quote: str) -> list[float]:
     """Extracts digit and Vietnamese spoken numbers from a quote (e.g. '5,5', 'năm phẩy năm', 'mười hai')."""
     numbers: list[float] = []

@@ -98,11 +98,28 @@ def _real_category(value: object) -> str | None:
     return value
 
 
+# "AF-500", "AF500", "K1": letters then digits. "5L" and "1500W" start with digits and are sizes.
+# Typed apart ("AF 500") only counts for capitals and three or more digits, so "size 42" stays a size.
+_MODEL_CODE_RE = re.compile(r"(?<![^\W_])([A-Z]{1,6}(?= \d{3}) |[A-Za-z]{1,6}-?)(\d{1,5})(?![^\W_])")
+
+
+def _has_model_codes(query: str, name: str) -> bool:
+    """Every model code the buyer named is in the product's name: same letters, same number."""
+    return all(
+        # shops write the dash as -, an en dash, a non-breaking hyphen, a space, a dot or nothing
+        re.search(rf"(?<![^\W_]){letters.strip(' -')}[-\u2010-\u2015 .]?{digits}(?![0-9])", name, re.IGNORECASE)
+        for letters, digits in _MODEL_CODE_RE.findall(query)
+    )
+
+
 def _category_matches(task: ShoppingTask, item: CartItem) -> bool:
+    if not _has_model_codes(task.product.query, item.name):
+        return False
     category = _real_category(item.category) or _real_category(item.attributes.get("category"))
     if category:
         return _words(category) == _words(task.product.category)
-    query, name = _words(task.product.query), _words(item.name)
+    # model codes were checked above, however the shop writes them
+    query, name = _words(_MODEL_CODE_RE.sub(" ", task.product.query)), _words(item.name)
     # The name must also open with the same noun: "Giấy lót nồi chiên ..." is an accessory, not a fryer.
     if bool(query) and name[:1] == query[:1] and set(query) <= set(name):
         return True

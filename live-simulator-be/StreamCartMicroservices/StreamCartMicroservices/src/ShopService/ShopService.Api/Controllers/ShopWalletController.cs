@@ -32,7 +32,7 @@ namespace ShopService.Api.Controllers
             _walletService = walletService;
         }
         [HttpPost]
-        //[Authorize(Roles = "OperationManager,Seller")]
+        [Authorize(Roles = "Seller")]
         [ProducesResponseType(typeof(ApiResponse<WalletTransaction>), 201)]
         [ProducesResponseType(typeof(ApiResponse<object>), 400)]
         public async Task<IActionResult> CreateWalletTransaction([FromBody] CreateWalletTransactionDTO request)
@@ -43,9 +43,7 @@ namespace ShopService.Api.Controllers
             try
             {
                 string userId = _currentUserService.GetUserId().ToString();
-                string? shopId = Request.Headers["X-Shop-Id"].FirstOrDefault()
-                                ?? User.FindFirst("ShopId")?.Value
-                                ?? _currentUserService.GetShopId();
+                string? shopId = _currentUserService.GetShopId();
 
                 if (string.IsNullOrEmpty(shopId))
                 {
@@ -57,6 +55,12 @@ namespace ShopService.Api.Controllers
                     // ✅ Get from header if current user service fails
                     userId = Request.Headers["X-User-Id"].FirstOrDefault() ?? "system";
                 }
+                // Deposits and payouts are recorded by the platform; a seller may only request a withdrawal.
+                if (request.Type != WalletTransactionType.Withdraw)
+                    return BadRequest(ApiResponse<object>.ErrorResult("Chỉ được tạo yêu cầu rút tiền"));
+                request.Status = WalletTransactionStatus.Pending;
+                request.TransactionId = null;
+
                 CreateWalletTraansactionCommand command = new CreateWalletTraansactionCommand()
                 {
                     CreateWalletTransactionDTO = request,
@@ -78,7 +82,7 @@ namespace ShopService.Api.Controllers
             }
         }
         [HttpPatch("{id}")]
-       // [Authorize(Roles = "OperationManager,Seller")]
+        [Authorize(Roles = "Admin,OperationManager,ITAdmin")]
         [ProducesResponseType(typeof(ApiResponse<WalletTransaction>), 200)]
         [ProducesResponseType(typeof(ApiResponse<object>), 400)]
         public async Task<IActionResult> UpdateWalletTransaction([FromForm] WalletTransactionStatus status, [FromRoute] string id)
@@ -118,7 +122,7 @@ namespace ShopService.Api.Controllers
             }
         }
         [HttpGet]
-        //[Authorize(Roles = "OperationManager,Seller")]
+        [Authorize]
         [ProducesResponseType(typeof(ApiResponse<ListWalletransationDTO>), 200)]
         [ProducesResponseType(typeof(ApiResponse<object>), 400)]
         public async Task<IActionResult> FilterWalletTransaction([FromQuery] FilterWalletTransactionDTO filter)
@@ -128,8 +132,10 @@ namespace ShopService.Api.Controllers
 
             try
             {
-                string? shopId = User.FindFirst("ShopId")?.Value;
-
+                var isStaff = User.IsInRole("Admin") || User.IsInRole("OperationManager") || User.IsInRole("ITAdmin");
+                string? shopId = _currentUserService.GetShopId();
+                // Without a shop the query is unfiltered, which only staff may see.
+                if (!isStaff && string.IsNullOrEmpty(shopId)) return Forbid();
                 var command = new FilterWalletTransactionQuery
                 {
                     ShopId = shopId,
@@ -149,7 +155,7 @@ namespace ShopService.Api.Controllers
             }
         }
         [HttpGet("{id}")]
-       // [Authorize(Roles = "OperationManager,Seller")]
+        [Authorize]
         [ProducesResponseType(typeof(ApiResponse<WalletTransaction>), 200)]
         [ProducesResponseType(typeof(ApiResponse<object>), 400)]
         public async Task<IActionResult> GetWalletTransactionById([FromRoute] string id)
@@ -164,11 +170,15 @@ namespace ShopService.Api.Controllers
                     Id = id
                 };
                 var apiResponse = await _mediator.Send(command);
-                if (apiResponse.Success == true)
-                {
-                    return Ok(apiResponse);
-                }
-                else return BadRequest(apiResponse);
+                if (apiResponse.Success != true)
+                    return BadRequest(apiResponse);
+
+                // A transaction carries bank details: its own shop or staff only.
+                var isStaff = User.IsInRole("Admin") || User.IsInRole("OperationManager") || User.IsInRole("ITAdmin");
+                if (!isStaff && (!Guid.TryParse(_currentUserService.GetShopId(), out var own) ||
+                                 (await _walletService.GetWalletByShopIdAsync(own))?.Id != apiResponse.Data?.WalletId))
+                    return Forbid();
+                return Ok(apiResponse);
             }
             catch (Exception ex)
             {
@@ -180,7 +190,7 @@ namespace ShopService.Api.Controllers
         /// Cập nhật balance của wallet
         /// </summary>
         [HttpPatch("shop/{shopId}/balance")]
-        [Authorize]
+        [Authorize(Roles = "Admin,OperationManager,ITAdmin")]
         public async Task<IActionResult> UpdateWalletBalance(Guid shopId, [FromBody] UpdateWalletBalanceRequest request)
         {
             try

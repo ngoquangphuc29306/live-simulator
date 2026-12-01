@@ -42,6 +42,20 @@ namespace OrderService.Infrastructure.Data
         {
         }
 
+        // InvalidOperationException is what the order endpoints already answer as "not possible any more".
+        public override async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                return await base.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException e)
+            {
+                ChangeTracker.Clear();
+                throw new InvalidOperationException("Đơn vừa được thay đổi bởi người khác, hãy tải lại", e);
+            }
+        }
+
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -75,10 +89,12 @@ namespace OrderService.Infrastructure.Data
                     .HasColumnName("order_date")
                     .IsRequired();
 
+                // A write applies only if the status is still the one that was read (a cancel against a confirm).
                 entity.Property(e => e.OrderStatus)
                     .HasColumnName("order_status")
                     .HasConversion<string>()
                     .HasMaxLength(50)
+                    .IsConcurrencyToken()
                     .IsRequired();
 
 

@@ -29,9 +29,10 @@ namespace LivestreamService.Infrastructure.Hubs
         private readonly IAccountServiceClient _accountServiceClient;
         private readonly IMediator _mediator; 
         private readonly ILivestreamProductRepository _livestreamProductRepository;
+        private readonly IChatRoomRepository _chatRooms;
 
 
-        public SignalRChatHub(ILogger<SignalRChatHub> logger, ICurrentUserService currentUserService, IStreamViewRepository streamViewRepository, ILivestreamRepository livestreamRepository, IAccountServiceClient accountServiceClient, IMediator mediator, ILivestreamProductRepository livestreamProductRepository)
+        public SignalRChatHub(ILogger<SignalRChatHub> logger, ICurrentUserService currentUserService, IStreamViewRepository streamViewRepository, ILivestreamRepository livestreamRepository, IAccountServiceClient accountServiceClient, IMediator mediator, ILivestreamProductRepository livestreamProductRepository, IChatRoomRepository chatRooms)
         {
             _logger = logger;
             _currentUserService = currentUserService;
@@ -40,6 +41,19 @@ namespace LivestreamService.Infrastructure.Hubs
             _accountServiceClient = accountServiceClient;
             _mediator = mediator;
             _livestreamProductRepository = livestreamProductRepository;
+            _chatRooms = chatRooms;
+        }
+
+        // The same rule as the HTTP chat: the room's buyer, or an account of the room's shop.
+        private async Task<bool> MayUseChatRoom(string chatRoomId)
+        {
+            if (!Guid.TryParse(chatRoomId, out var id) || !Guid.TryParse(GetCurrentUserId(), out var user))
+                return false;
+            var room = await _chatRooms.GetByIdAsync(id.ToString());
+            if (room == null) return false;
+            if (room.UserId == user) return true;
+            return room.ShopId != Guid.Empty &&
+                   (await _accountServiceClient.GetAccountByIdAsync(user))?.ShopId == room.ShopId;
         }
 
         public async Task StartViewingLivestream(string livestreamId)
@@ -322,10 +336,6 @@ namespace LivestreamService.Infrastructure.Hubs
                 var httpContext = Context.GetHttpContext();
                 if (httpContext != null)
                 {
-                    _logger.LogInformation("🔧 Connection Headers: {Headers}",
-                        string.Join(", ", httpContext.Request.Headers.Select(h => $"{h.Key}={h.Value}") ?? new string[0]));
-                    _logger.LogInformation("🔧 Connection Query: {Query}",
-                        string.Join(", ", httpContext.Request.Query.Select(q => $"{q.Key}={q.Value}") ?? new string[0]));
                     _logger.LogInformation("🔧 Protocol: {Protocol}, Scheme: {Scheme}, Host: {Host}",
                         httpContext.Request.Protocol, httpContext.Request.Scheme, httpContext.Request.Host);
                 }
@@ -455,6 +465,12 @@ namespace LivestreamService.Infrastructure.Hubs
 
             try
             {
+                if (!await MayUseChatRoom(chatRoomId))
+                {
+                    await Clients.Caller.SendAsync("Error", "Access denied");
+                    return;
+                }
+
                 var userId = GetCurrentUserId();
                 await Groups.AddToGroupAsync(Context.ConnectionId, $"chatroom_{chatRoomId}");
 
@@ -476,6 +492,8 @@ namespace LivestreamService.Infrastructure.Hubs
 
             try
             {
+                if (!await MayUseChatRoom(chatRoomId)) return;
+
                 var userId = GetCurrentUserId();
                 await Groups.RemoveFromGroupAsync(Context.ConnectionId, $"chatroom_{chatRoomId}");
 
@@ -500,6 +518,12 @@ namespace LivestreamService.Infrastructure.Hubs
 
             try
             {
+                if (!await MayUseChatRoom(chatRoomId))
+                {
+                    await Clients.Caller.SendAsync("Error", "Access denied");
+                    return;
+                }
+
                 var userName = GetCurrentUserName();
                 var userId = GetCurrentUserId();
 
@@ -558,6 +582,8 @@ namespace LivestreamService.Infrastructure.Hubs
 
             try
             {
+                if (!await MayUseChatRoom(chatRoomId)) return;
+
                 await Clients.OthersInGroup($"chatroom_{chatRoomId}")
                     .SendAsync("UserTyping", new
                     {

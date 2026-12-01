@@ -1,0 +1,39 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time; a newer push waits, it does not cut a running build.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # A runner installed on the server itself: no SSH key in GitHub and port 22 stays closed to the world.
+    runs-on: [self-hosted, livehunt]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Update the running app
+        run: sh deploy/update.sh "$GITHUB_WORKSPACE"
+
+      - name: Check the site answers
+        run: |
+          curl -fsS -o /dev/null --retry 20 --retry-delay 6 --retry-all-errors https://livehunt-platform.duckdns.org
+          code=000
+          for i in $(seq 20); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' https://livehunt-agent.duckdns.org/api/me || true)
+            [ "$code" = 401 ] && exit 0
+            sleep 6
+          done
+          echo "Agent answered $code, expected 401"
+          exit 1
