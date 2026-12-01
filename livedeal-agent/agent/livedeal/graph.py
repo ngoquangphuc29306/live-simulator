@@ -34,6 +34,7 @@ from livedeal.models import (
     WorldModel,
 )
 from livedeal.perception import (
+    may_change_a_spec,
     apply_event,
     apply_snapshot,
     extract_seller_facts,
@@ -364,6 +365,12 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     reason_code = "SPEECH_FACTS_EXTRACTED" if extracted else "SPEECH_NO_FACTS"
                 else:
                     reason_code = "SPEECH_LLM_SKIPPED"
+                    # Unread words may be a correction: what was heard before has to be confirmed again.
+                    if may_change_a_spec(speech.text):
+                        facts = [f.model_copy(update={"status": "stale"})
+                                 if f.live_product_id == lp_id and f.source == "seller_speech" else f
+                                 for f in facts]
+                        patch["facts"] = facts
                 patch["touched_ids"] = [lp_id]
 
         elif item.kind == "timer":
@@ -715,6 +722,9 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     or any(v != "PASS" for v in check.specs.values())
                 ):
                     fail_reason = "CONSTRAINT_NO_LONGER_MET"
+        # Checked last: reading the cart takes time, and an overdue timer may still be waiting in the inbox.
+        if task.deadline_at is not None and deps.now() >= task.deadline_at:
+            fail_reason = "TASK_DEADLINE"
         if fail_reason is not None:
             await _log_trace(deps, task.task_id, "prepare_order", fail_reason, [], {}, t0)
             patch = {
@@ -730,8 +740,10 @@ def build_graph(deps: GraphDeps, checkpointer=None):
             if revoked:
                 patch["stopped"] = True
             # After a failed read the card stays, so the buyer can press confirm again.
-            if fail_reason in ("ITEM_REMOVED", "CONSTRAINT_NO_LONGER_MET"):
+            if fail_reason in ("ITEM_REMOVED", "CONSTRAINT_NO_LONGER_MET", "TASK_DEADLINE"):
                 patch["card"] = None
+            if fail_reason == "TASK_DEADLINE":
+                patch.update(stopped=True, stop_after_cleanup=True, cleanup_cart=True)
             return patch
 
         patch = gateway.prepare_order(state, decision.offer, decision.live_product_id)

@@ -175,6 +175,8 @@ def describe(node: str, reason_code: str, evidence: list[str], data: dict) -> st
         return f"Đạt điều kiện: tổng {money(data['total'])}{voucher}. Chờ bạn xác nhận"
     if (node, reason_code) == ("send_order", "ORDER_REJECTED"):
         return note(f"ORDER_REJECTED:{data.get('code') or ''}")
+    if (node, reason_code) == ("prepare_order", "TASK_DEADLINE"):
+        return "Chưa đặt đơn: đã quá hạn của task"
     if node in ("perceive", "prepare_order") and (
             reason_code in CONFIRM_FAILURES or reason_code.startswith(("QUOTE_ERROR:", "RECHECK_ERROR:"))):
         return f"Chưa đặt đơn: {note(reason_code)}"
@@ -506,6 +508,8 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             deadline = task.task.get("deadlineAt")
             opts = task.task.get("scenarioOptions") or {}
             deadline_dt = datetime.fromisoformat(deadline) if deadline else None
+            if deadline_dt is not None and deadline_dt <= datetime.now(deadline_dt.tzinfo or UTC):
+                raise ApiError(409, "DEADLINE_PASSED", "Hạn của task đã qua, hãy tạo lại task")
             if opts.get("no_listen"):
                 try:
                     await runtime.start(shopping, grant.id, deadline_dt, no_listen=True)
