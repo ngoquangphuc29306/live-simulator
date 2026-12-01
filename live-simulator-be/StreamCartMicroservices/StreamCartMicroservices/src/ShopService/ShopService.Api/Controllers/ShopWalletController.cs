@@ -170,11 +170,15 @@ namespace ShopService.Api.Controllers
                     Id = id
                 };
                 var apiResponse = await _mediator.Send(command);
-                if (apiResponse.Success == true)
-                {
-                    return Ok(apiResponse);
-                }
-                else return BadRequest(apiResponse);
+                if (apiResponse.Success != true)
+                    return BadRequest(apiResponse);
+
+                // A transaction carries bank details: its own shop or staff only.
+                var isStaff = User.IsInRole("Admin") || User.IsInRole("OperationManager") || User.IsInRole("ITAdmin");
+                if (!isStaff && (!Guid.TryParse(_currentUserService.GetShopId(), out var own) ||
+                                 (await _walletService.GetWalletByShopIdAsync(own))?.Id != apiResponse.Data?.WalletId))
+                    return Forbid();
+                return Ok(apiResponse);
             }
             catch (Exception ex)
             {

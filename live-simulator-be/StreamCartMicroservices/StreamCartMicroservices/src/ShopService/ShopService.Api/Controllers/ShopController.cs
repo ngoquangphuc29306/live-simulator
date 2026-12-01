@@ -34,14 +34,14 @@ namespace ShopService.Api.Controllers
         private bool IsStaff() =>
             User.IsInRole("Admin") || User.IsInRole("OperationManager") || User.IsInRole("ITAdmin");
 
-        private async Task<bool> Owns(Guid shopId) =>
-            (await _shopManagementService.GetShopByIdAsync(shopId))?.AccountId is { } owner &&
-            owner == _currentUserService.GetUserId();
+        // From the signed token: a shop's account list can name a moderator first.
+        private bool Owns(Guid shopId) =>
+            User.IsInRole("Seller") && Guid.TryParse(_currentUserService.GetShopId(), out var own) && own == shopId;
 
         // Bank, tax and licence details are for the owner and the staff who approve shops.
         private ShopDto ForCaller(ShopDto shop)
         {
-            if (User.Identity?.IsAuthenticated == true && (IsStaff() || shop.AccountId == _currentUserService.GetUserId()))
+            if (IsStaff() || Owns(shop.Id))
                 return shop;
             shop.BankAccountNumber = shop.BankName = shop.TaxNumber = shop.BusinessLicenseImageURL = "";
             return shop;
@@ -193,7 +193,7 @@ namespace ShopService.Api.Controllers
             try
             {
 
-                if (!await Owns(id)) return Forbid();
+                if (!Owns(id)) return Forbid();
 
                 var accessToken = HttpContext.Request.Headers["Authorization"].ToString().Replace("Bearer ", "");
                 var shop = await _shopManagementService.UpdateRejectedShopAsync(updateShopDto, accountId, accessToken,id);
@@ -231,7 +231,7 @@ namespace ShopService.Api.Controllers
 
             try
             {
-                if (!await Owns(id)) return Forbid();
+                if (!Owns(id)) return Forbid();
 
                 var command = new UpdateShopCommand
                 {
@@ -247,7 +247,7 @@ namespace ShopService.Api.Controllers
                 if (shop == null)
                     return NotFound();
 
-                return Ok(shop);
+                return Ok(ForCaller(shop));
             }
             catch (Exception ex)
             {
@@ -281,13 +281,13 @@ namespace ShopService.Api.Controllers
 
             try
             {
-                if (!await Owns(id)) return Forbid();
+                if (!Owns(id)) return Forbid();
 
                 var shop = await _shopManagementService.UpdateShopBankingInfoAsync(id, bankingInfo, accountId);
                 if (shop == null)
                     return NotFound();
 
-                return Ok(shop);
+                return Ok(ForCaller(shop));
             }
             catch (Exception ex)
             {
@@ -317,7 +317,7 @@ namespace ShopService.Api.Controllers
             //if (!(await HasShopPermission(id, accountId)))
             //    return Forbid();
 
-            if (!IsStaff() && !await Owns(id)) return Forbid();
+            if (!IsStaff() && !Owns(id)) return Forbid();
 
             var result = await _shopManagementService.DeleteShopAsync(id, accountId);
             if (!result)
@@ -348,13 +348,13 @@ namespace ShopService.Api.Controllers
             //if (!(await HasShopPermission(id, accountId)))
             //    return Forbid();
 
-            if (!IsStaff() && !await Owns(id)) return Forbid();
+            if (!IsStaff() && !Owns(id)) return Forbid();
 
             var shop = await _shopManagementService.UpdateShopStatusAsync(id, active, accountId);
             if (shop == null)
                 return NotFound();
 
-            return Ok(shop);
+            return Ok(ForCaller(shop));
         }
 
         #endregion
@@ -382,7 +382,7 @@ namespace ShopService.Api.Controllers
             if (shop == null)
                 return NotFound();
 
-            return Ok(shop);
+            return Ok(ForCaller(shop));
         }
 
         /// <summary>
@@ -407,7 +407,7 @@ namespace ShopService.Api.Controllers
             if (shop == null)
                 return NotFound();
 
-            return Ok(shop);
+            return Ok(ForCaller(shop));
         }
 
         /// <summary>
@@ -656,7 +656,7 @@ namespace ShopService.Api.Controllers
             if (shop == null)
                 return NotFound();
 
-            return Ok(shop);
+            return Ok(ForCaller(shop));
         }
         /// <summary>
         /// Cập nhật tỷ lệ hoàn thành đơn hàng của shop
@@ -686,7 +686,7 @@ namespace ShopService.Api.Controllers
                 if (shop == null)
                     return NotFound(new { error = "Shop không tồn tại" });
 
-                return Ok(shop);
+                return Ok(ForCaller(shop));
             }
             catch (Exception ex)
             {
@@ -721,7 +721,7 @@ namespace ShopService.Api.Controllers
                 if (shop == null)
                     return NotFound();
 
-                return Ok(shop);
+                return Ok(ForCaller(shop));
             }
             catch (Exception ex)
             {
@@ -797,7 +797,7 @@ namespace ShopService.Api.Controllers
                 if (shop == null)
                     return NotFound(ApiResponse<object>.ErrorResult($"Shop với ID {id} không tồn tại"));
 
-                return Ok(ApiResponse<ShopDto>.SuccessResult(shop, "Cập nhật rating shop thành công"));
+                return Ok(ApiResponse<ShopDto>.SuccessResult(ForCaller(shop), "Cập nhật rating shop thành công"));
             }
             catch (Exception ex)
             {

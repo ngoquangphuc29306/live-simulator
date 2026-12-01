@@ -119,6 +119,7 @@ namespace PaymentService.Infrastructure.Services
         {
             try
             {
+                SetAuthorizationHeader();
                 var response = await _httpClient.GetAsync($"{_walletServiceBaseUrl}/api/wallets/shop/{shopId}");
                 return response.IsSuccessStatusCode;
             }
@@ -133,6 +134,7 @@ namespace PaymentService.Infrastructure.Services
         {
             try
             {
+                SetAuthorizationHeader();
                 var response = await _httpClient.GetAsync($"{_walletServiceBaseUrl}/api/shop-wallet/{transactionId}");
 
                 if (response.StatusCode == HttpStatusCode.NotFound)
