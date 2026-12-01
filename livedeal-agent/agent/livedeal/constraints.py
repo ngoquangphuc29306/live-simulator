@@ -99,13 +99,15 @@ def _real_category(value: object) -> str | None:
 
 
 # "AF-500", "AF500", "K1": letters then digits. "5L" and "1500W" start with digits and are sizes.
-_MODEL_CODE_RE = re.compile(r"(?<![^\W_])([A-Za-z]{1,6})-?(\d{1,5})(?![^\W_])")
+# Typed apart ("AF 500") only counts for capitals and three or more digits, so "size 42" stays a size.
+_MODEL_CODE_RE = re.compile(r"(?<![^\W_])([A-Z]{1,6}(?= \d{3}) |[A-Za-z]{1,6}-?)(\d{1,5})(?![^\W_])")
 
 
 def _has_model_codes(query: str, name: str) -> bool:
     """Every model code the buyer named is in the product's name: same letters, same number."""
     return all(
-        re.search(rf"(?<![^\W_]){letters}[- ]?{digits}(?![0-9])", name, re.IGNORECASE)
+        # shops write the dash as -, an en dash, a non-breaking hyphen, a space, a dot or nothing
+        re.search(rf"(?<![^\W_]){letters.strip(' -')}[-\u2010-\u2015 .]?{digits}(?![0-9])", name, re.IGNORECASE)
         for letters, digits in _MODEL_CODE_RE.findall(query)
     )
 

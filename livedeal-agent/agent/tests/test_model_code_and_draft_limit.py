@@ -51,7 +51,19 @@ async def test_one_account_cannot_keep_drafting(env):
         assert (await other.post("/api/tasks/draft", json=draft())).status_code == 200
 
 
-async def test_only_a_few_drafts_are_analysed_at_once(env):
+@pytest.mark.parametrize("query, name, verdict", [
+    ("nồi chiên AF 500", "Nồi chiên BX-700", "FAIL"),
+    ("nồi chiên AF 500", "Nồi chiên AF-500", "PASS"),
+    ("nồi chiên AF-500", "Nồi chiên AF–500 màu đen", "PASS"),
+    ("nồi chiên AF-500", "Nồi chiên AF‑500", "PASS"),
+    ("giày size 42", "giày size 42", "PASS"),
+])
+def test_codes_typed_with_a_space_or_another_dash(query, name, verdict):
+    found = item(name=name, category="noi_chien_khong_dau")
+    assert evaluate(asks_for(query), found, [], None).category == verdict
+
+
+async def test_an_account_analyses_one_draft_at_a_time(env):
     app, _, runtime, _ = env
     gate, running = asyncio.Event(), []
     parse = runtime.parse_request
@@ -62,13 +74,43 @@ async def test_only_a_few_drafts_are_analysed_at_once(env):
         return await parse(text, max_total_vnd)
 
     runtime.parse_request = slow
-    async with browser(app) as client:
-        await connect(client)
-        requests = [asyncio.create_task(client.post("/api/tasks/draft", json=draft())) for _ in range(5)]
-        for _ in range(100):
+    async with browser(app) as one, browser(app) as other:
+        await connect(one)
+        await connect(other, "code-b")
+        first = asyncio.create_task(one.post("/api/tasks/draft", json=draft()))
+        while not running:
             await asyncio.sleep(0.01)
-            if sum(r.done() for r in requests) >= 2:
-                break
-        assert len(running) == 3
+        assert (await asyncio.wait_for(one.post("/api/tasks/draft", json=draft()), 5)).status_code == 429
+        # one busy account does not take the places of the others
+        second = asyncio.create_task(other.post("/api/tasks/draft", json=draft()))
+        while len(running) < 2:
+            await asyncio.sleep(0.01)
         gate.set()
-        assert sorted([(await r).status_code for r in requests]) == [200, 200, 200, 429, 429]
+        assert [(await first).status_code, (await second).status_code] == [200, 200]
+
+
+async def test_only_a_few_drafts_are_analysed_at_once(env):
+    app, platform, runtime, _ = env
+    platform.accounts = {f"code-{i}": f"account-{i}" for i in range(5)}
+    gate, running = asyncio.Event(), []
+    parse = runtime.parse_request
+
+    async def slow(text, max_total_vnd):
+        running.append(text)
+        await gate.wait()
+        return await parse(text, max_total_vnd)
+
+    runtime.parse_request = slow
+    clients = [browser(app) for _ in range(5)]
+    for i, client in enumerate(clients):
+        await connect(client, f"code-{i}")
+    requests = [asyncio.create_task(c.post("/api/tasks/draft", json=draft())) for c in clients]
+    for _ in range(200):
+        await asyncio.sleep(0.01)
+        if sum(r.done() for r in requests) >= 2:
+            break
+    assert len(running) == 3
+    gate.set()
+    assert sorted([(await r).status_code for r in requests]) == [200, 200, 200, 429, 429]
+    for client in clients:
+        await client.aclose()

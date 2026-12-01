@@ -37,6 +37,7 @@ services:
       - STT_MODEL=${STT_MODEL:-gpt-transcribe}
       - SPEECH_NEEDS_CONFIRM=${SPEECH_NEEDS_CONFIRM:-false}
       - ALLOW_SPEECH_INJECTION=${ALLOW_SPEECH_INJECTION:-false}
+      - DRAFTS_PER_ACCOUNT_PER_10_MIN=${DRAFTS_PER_ACCOUNT_PER_10_MIN:-10}
       - TOKEN_ENC_KEY=${TOKEN_ENC_KEY:-}
       - DATABASE_URL=postgresql+asyncpg://livedeal:${AGENT_DB_PASSWORD:?set AGENT_DB_PASSWORD in livedeal-agent/.env}@agent-db:5432/livedeal
     restart: unless-stopped

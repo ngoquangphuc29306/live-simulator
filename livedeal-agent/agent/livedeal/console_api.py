@@ -288,7 +288,7 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
     start_lock = asyncio.Lock()
     # shortcut: kept in memory like start_lock; a restart forgets the counts.
     recent_drafts: dict[str, list[float]] = {}
-    drafting = 0
+    drafting: set[str] = set()  # accounts with an analysis running: one each
 
     @asynccontextmanager
     async def lifespan(_):
@@ -444,19 +444,18 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         finally:
             await client.aclose()
 
-        nonlocal drafting
         now = time.monotonic()
         mine = [at for at in recent_drafts.get(grant.account_id, []) if now - at < 600]
         if len(mine) >= settings.drafts_per_account_per_10_min:
             raise ApiError(429, "TOO_MANY_DRAFTS", "Bạn đã xem lại task quá nhiều lần, thử lại sau ít phút")
-        if drafting >= settings.drafts_at_once:
+        if grant.account_id in drafting or len(drafting) >= settings.drafts_at_once:
             raise ApiError(429, "BUSY", "Hệ thống đang bận phân tích yêu cầu, thử lại sau vài giây")
         recent_drafts[grant.account_id] = [*mine, now]
-        drafting += 1
+        drafting.add(grant.account_id)
         try:
             parsed = await runtime.parse_request(body.text, body.max_total_vnd)
         finally:
-            drafting -= 1
+            drafting.discard(grant.account_id)
         opts = body.scenario_options or {}
         perms = body.permissions.model_copy(update={"ask_seller": False}) if opts.get("no_ask") else body.permissions
         task = ShoppingTask(
