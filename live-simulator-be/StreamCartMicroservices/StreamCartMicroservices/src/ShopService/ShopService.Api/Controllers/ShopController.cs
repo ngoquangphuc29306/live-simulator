@@ -31,6 +31,22 @@ namespace ShopService.Api.Controllers
             _currentUserService = currentUserService;
         }
 
+        private bool IsStaff() =>
+            User.IsInRole("Admin") || User.IsInRole("OperationManager") || User.IsInRole("ITAdmin");
+
+        private async Task<bool> Owns(Guid shopId) =>
+            (await _shopManagementService.GetShopByIdAsync(shopId))?.AccountId is { } owner &&
+            owner == _currentUserService.GetUserId();
+
+        // Bank, tax and licence details are for the owner and the staff who approve shops.
+        private ShopDto ForCaller(ShopDto shop)
+        {
+            if (User.Identity?.IsAuthenticated == true && (IsStaff() || shop.AccountId == _currentUserService.GetUserId()))
+                return shop;
+            shop.BankAccountNumber = shop.BankName = shop.TaxNumber = shop.BusinessLicenseImageURL = "";
+            return shop;
+        }
+
         #region Public Endpoints
 
         /// <summary>
@@ -47,7 +63,7 @@ namespace ShopService.Api.Controllers
             if (shop == null)
                 return NotFound();
 
-            return Ok(shop);
+            return Ok(ForCaller(shop));
         }
 
         /// <summary>
@@ -60,7 +76,7 @@ namespace ShopService.Api.Controllers
         public async Task<ActionResult<IEnumerable<ShopDto>>> SearchShops([FromQuery] string query)
         {
             var shops = await _shopManagementService.SearchShopsByNameAsync(query);
-            return Ok(shops);
+            return Ok(shops.Select(ForCaller).ToList());
         }
 
         /// <summary>
@@ -95,6 +111,9 @@ namespace ShopService.Api.Controllers
                 searchTerm,
                 sortBy,
                 ascending);
+
+            foreach (var shop in pagedShops.Items) ForCaller(shop);
+
 
             return Ok(pagedShops);
         }
@@ -174,6 +193,8 @@ namespace ShopService.Api.Controllers
             try
             {
 
+                if (!await Owns(id)) return Forbid();
+
                 var accessToken = HttpContext.Request.Headers["Authorization"].ToString().Replace("Bearer ", "");
                 var shop = await _shopManagementService.UpdateRejectedShopAsync(updateShopDto, accountId, accessToken,id);
                 return Ok( shop);
@@ -210,6 +231,8 @@ namespace ShopService.Api.Controllers
 
             try
             {
+                if (!await Owns(id)) return Forbid();
+
                 var command = new UpdateShopCommand
                 {
                     Id = id,
@@ -258,6 +281,8 @@ namespace ShopService.Api.Controllers
 
             try
             {
+                if (!await Owns(id)) return Forbid();
+
                 var shop = await _shopManagementService.UpdateShopBankingInfoAsync(id, bankingInfo, accountId);
                 if (shop == null)
                     return NotFound();
@@ -292,6 +317,8 @@ namespace ShopService.Api.Controllers
             //if (!(await HasShopPermission(id, accountId)))
             //    return Forbid();
 
+            if (!IsStaff() && !await Owns(id)) return Forbid();
+
             var result = await _shopManagementService.DeleteShopAsync(id, accountId);
             if (!result)
                 return NotFound();
@@ -320,6 +347,8 @@ namespace ShopService.Api.Controllers
             // Kiểm tra người dùng có quyền với shop không
             //if (!(await HasShopPermission(id, accountId)))
             //    return Forbid();
+
+            if (!IsStaff() && !await Owns(id)) return Forbid();
 
             var shop = await _shopManagementService.UpdateShopStatusAsync(id, active, accountId);
             if (shop == null)
