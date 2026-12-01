@@ -2,6 +2,7 @@
 import asyncio
 import json
 import secrets
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -285,6 +286,9 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
     trace = TraceLogger(db)
     # shortcut: one Console process; the one-task-per-account check needs a database lock to run several.
     start_lock = asyncio.Lock()
+    # shortcut: kept in memory like start_lock; a restart forgets the counts.
+    recent_drafts: dict[str, list[float]] = {}
+    drafting = 0
 
     @asynccontextmanager
     async def lifespan(_):
@@ -440,7 +444,19 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         finally:
             await client.aclose()
 
-        parsed = await runtime.parse_request(body.text, body.max_total_vnd)
+        nonlocal drafting
+        now = time.monotonic()
+        mine = [at for at in recent_drafts.get(grant.account_id, []) if now - at < 600]
+        if len(mine) >= settings.drafts_per_account_per_10_min:
+            raise ApiError(429, "TOO_MANY_DRAFTS", "Bạn đã xem lại task quá nhiều lần, thử lại sau ít phút")
+        if drafting >= settings.drafts_at_once:
+            raise ApiError(429, "BUSY", "Hệ thống đang bận phân tích yêu cầu, thử lại sau vài giây")
+        recent_drafts[grant.account_id] = [*mine, now]
+        drafting += 1
+        try:
+            parsed = await runtime.parse_request(body.text, body.max_total_vnd)
+        finally:
+            drafting -= 1
         opts = body.scenario_options or {}
         perms = body.permissions.model_copy(update={"ask_seller": False}) if opts.get("no_ask") else body.permissions
         task = ShoppingTask(
