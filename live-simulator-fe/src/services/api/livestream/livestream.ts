@@ -180,7 +180,7 @@ export const updateLivestream = async (Id: string, data: UpdateLivestream) => {
       throw new Error("Not found token.");
     }
 
-    const response = await fetch(`http://localhost:8000/api/livestreams/${Id}`, {
+    const response = await fetch(`${process.env.NEXT_PUBLIC_API_BASE_URL}/livestreams/${Id}`, {
       method: 'PUT',
       headers: {
         'Authorization': `Bearer ${token}`,
@@ -296,7 +296,7 @@ export const getLivestreamActive = async () => {
 // Gọi API mới từ localhost
 export const getLivestreamByIdFromAPI = async (livestreamId: string) => {
   try {
-    const response = await fetch(`http://localhost:8000/api/livestreams/${livestreamId}`);
+    const response = await fetch(`${process.env.NEXT_PUBLIC_API_BASE_URL}/livestreams/${livestreamId}`);
     const result = await response.json();
     
     if (!response.ok) {
@@ -322,7 +322,7 @@ export const getLivestreamProducts = async (livestreamId: string) => {
       throw new Error("Not found token.");
     }
 
-    const response = await fetch(`http://localhost:8000/api/livestream-products/livestream/${livestreamId}`, {
+    const response = await fetch(`${process.env.NEXT_PUBLIC_API_BASE_URL}/livestream-products/livestream/${livestreamId}`, {
       headers: {
         'Authorization': `Bearer ${token}`,
         'Content-Type': 'application/json',
@@ -354,7 +354,7 @@ export const getBestSellingProducts = async (livestreamId: string, limit: number
       throw new Error("Not found token.");
     }
 
-    const response = await fetch(`http://localhost:8000/api/livestream-products/livestream/${livestreamId}/best-selling?limit=${limit}`, {
+    const response = await fetch(`${process.env.NEXT_PUBLIC_API_BASE_URL}/livestream-products/livestream/${livestreamId}/best-selling?limit=${limit}`, {
       headers: {
         'Authorization': `Bearer ${token}`,
         'Content-Type': 'application/json',

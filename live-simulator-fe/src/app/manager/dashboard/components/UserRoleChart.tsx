@@ -44,9 +44,9 @@ function UserRoleChart() {
         // Moderator (role = 3): http://localhost:8000/api/accounts/by-role/3
 
         const [customerRes, sellerRes, moderatorRes] = await Promise.all([
-          fetch('http://localhost:8000/api/accounts/by-role/1'),
-          fetch('http://localhost:8000/api/accounts/by-role/2'),
-          fetch('http://localhost:8000/api/accounts/by-role/3'),
+          fetch(`${process.env.NEXT_PUBLIC_API_BASE_URL}/accounts/by-role/1`),
+          fetch(`${process.env.NEXT_PUBLIC_API_BASE_URL}/accounts/by-role/2`),
+          fetch(`${process.env.NEXT_PUBLIC_API_BASE_URL}/accounts/by-role/3`),
         ])
 
         let customerCount = 0,

@@ -1,0 +1,29 @@
+# HTTPS in front of everything. Caddy gets the certificates itself once both names point at this server.
+{$PLATFORM_HOST} {
+	# Internal endpoints are for service-to-service calls only.
+	@internal path /internal /internal/*
+	respond @internal 404
+
+	# Video signalling: the LiveKit client adds /rtc to the address it is given.
+	@rtc path /rtc /rtc/*
+	handle @rtc {
+		reverse_proxy livekit:7880
+	}
+
+	@gateway path /api/* /agent-api/* /signalrchat* /notificationHub* /hubs/*
+	handle @gateway {
+		reverse_proxy api-gateway:80 {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}
+
+{$AGENT_HOST} {
+	# The task timeline is a stream: pass each line on at once.
+	reverse_proxy agent:8100 {
+		flush_interval -1
+	}
+}

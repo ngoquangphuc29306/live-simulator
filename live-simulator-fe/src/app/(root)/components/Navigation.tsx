@@ -16,6 +16,7 @@ import {
   ScrollText,
   ShoppingCart,
   UserRound,
+  Store,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
@@ -83,7 +84,7 @@ export function Navigation() {
             className="w-11 h-11 object-contain"
           />
           <div className="text-xl text-momo-light font-semibold font-sans">
-            Stream Cart
+            LiveHunt
           </div>
         </Link>
         <SearchBar />
@@ -169,6 +170,17 @@ export function Navigation() {
               <NavigationMenuContent className="mt-16 py-2 rounded-md bg-white text-black shadow-xl">
                 <ul className="grid w-[200px] gap-4">
                   <li>
+                    {(user.role === 2 || user.role === 3) && (
+                      <NavigationMenuLink asChild>
+                        <Link
+                          href={user.shopId ? "/shop/dashboard" : "/shop/register"}
+                          className="flex-row items-center gap-2"
+                        >
+                          <Store />
+                          Quản lý shop
+                        </Link>
+                      </NavigationMenuLink>
+                    )}
                     <NavigationMenuLink asChild>
                       <Link
                         href={`/customer/profile`}

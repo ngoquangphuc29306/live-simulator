@@ -377,7 +377,7 @@ async def test_the_eleventh_running_task_in_the_system_is_refused(env):
 async def test_pages_are_served(env):
     async with browser(env[0]) as client:
         page = await client.get("/")
-        assert page.status_code == 200 and "LiveDeal" in page.text
+        assert page.status_code == 200 and "LiveHunt" in page.text
         assert (await client.get("/static/app.js")).status_code == 200
 
 

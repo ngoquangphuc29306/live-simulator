@@ -411,7 +411,7 @@ export default function ScreenLive({ liveStreamId }: ScreenLiveProps) {
           <LiveKitRoom
             audio={false}
             video={false}
-            serverUrl="ws://localhost:7880"
+            serverUrl={process.env.NEXT_PUBLIC_LIVEKIT_URL || "ws://localhost:7880"}
             token={viewerToken}
             connect={true}
             connectOptions={{

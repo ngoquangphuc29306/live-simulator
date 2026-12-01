@@ -219,8 +219,8 @@ function ConnectAgentInner() {
         {wrongRole && (
           <p className="text-sm text-red-600">
             {roleUnknown
-              ? "Không xác định được vai trò tài khoản. Vui lòng đăng xuất và đăng nhập lại bằng tài khoản Khách hàng (Customer) để kết nối LiveDeal Agent."
-              : "Chỉ tài khoản Khách hàng (Customer) mới được phép kết nối LiveDeal Agent."}
+              ? "Không xác định được vai trò tài khoản. Vui lòng đăng xuất và đăng nhập lại bằng tài khoản Khách hàng (Customer) để kết nối LiveHunt Agent."
+              : "Chỉ tài khoản Khách hàng (Customer) mới được phép kết nối LiveHunt Agent."}
           </p>
         )}
 

@@ -9,7 +9,7 @@ const nextConfig: NextConfig = {
       },
       {
         protocol: "https",
-        hostname: "fra.cloud.appwrite.io",
+        hostname: "**.cloud.appwrite.io",
       },
       {
         protocol: "https",

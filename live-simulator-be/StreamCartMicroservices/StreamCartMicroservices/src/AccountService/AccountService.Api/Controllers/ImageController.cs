@@ -1,5 +1,6 @@
 ﻿using AccountService.Application.Commands.ImageCommand;
 using MediatR;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
@@ -16,7 +17,10 @@ namespace AccountService.Api.Controllers
         }
 
 
+        // Anyone could otherwise fill the storage account.
+        [Authorize]
         [HttpPost("upload")]
+        [RequestSizeLimit(6 * 1024 * 1024)]
         public async Task<IActionResult> Upload([FromForm] UploadImageCommand file)
         {
             if (file.Image == null || file.Image.Length == 0)
