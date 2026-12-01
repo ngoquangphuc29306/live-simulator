@@ -82,3 +82,38 @@ async def test_no_new_order_after_the_deadline(close_mode):
 
 def test_the_buyer_is_told_the_deadline_stopped_the_order():
     assert describe("prepare_order", "TASK_DEADLINE", [], {}).startswith("Chưa đặt đơn: ")
+
+
+def test_a_deadline_needs_a_timezone():
+    from pydantic import ValidationError
+
+    from livedeal.console_api import DraftBody
+    from tests.test_console_api import draft
+
+    with pytest.raises(ValidationError):
+        DraftBody.model_validate(draft(deadline_at="2026-12-02T20:00:00"))
+    assert DraftBody.model_validate(draft(deadline_at="2026-12-02T20:00:00+07:00")).deadline_at.tzinfo
+
+
+async def test_the_timeline_says_the_deadline_stopped_it_not_the_buyer():
+    clock = MutableClock(T0)
+    task = make_task("t_trace", close_mode="auto_order", deadline_at=T0 + timedelta(seconds=60))
+    clock.advance(120)
+    rows = []
+
+    class Trace:
+        async def log(self, task_id, node, reason_code, evidence, data, started):
+            rows.append((node, reason_code))
+
+    fp = FakePlatform(now=clock)
+    fp.vouchers.clear()
+    fp.items[AF500_ID] = fp.items[AF500_ID].model_copy(
+        update={"price": 1_300_000, "attributes": {"capacity_liter": 5.5}})
+    fp.pin(AF500_ID)
+    graph = build_graph(GraphDeps(client=fp, now=clock, trace=Trace()), checkpointer=MemorySaver(serde=make_serde()))
+    snap = await fp.get_snapshot(LIVE_ID)
+    await graph.ainvoke({**initial_state(task), "item": InboxItem(kind="snapshot", payload=snap, received_at=clock())},
+                        {"configurable": {"thread_id": task.task_id}})
+
+    assert ("prepare_order", "TASK_DEADLINE") in rows
+    assert ("act", "USER_REJECTED_STOP") not in rows

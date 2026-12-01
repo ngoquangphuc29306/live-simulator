@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import select, update
 
 from livedeal.config import Settings
@@ -181,6 +181,8 @@ def describe(node: str, reason_code: str, evidence: list[str], data: dict) -> st
             reason_code in CONFIRM_FAILURES or reason_code.startswith(("QUOTE_ERROR:", "RECHECK_ERROR:"))):
         return f"Chưa đặt đơn: {note(reason_code)}"
     # `act` repeats the reason of a recheck that `prepare_order` already explained.
+    if (node, reason_code) == ("act", "TASK_DEADLINE"):
+        return None
     if node == "act" and (reason_code in CONFIRM_FAILURES or reason_code.startswith("RECHECK_ERROR:")):
         return None
     if sentence := SENTENCES.get((node, reason_code)):
@@ -251,7 +253,7 @@ class DraftBody(BaseModel):
     max_total_vnd: int = Field(gt=0)
     close_mode: Literal["auto_order", "confirm_first"]
     permissions: Permissions
-    deadline_at: datetime | None = None
+    deadline_at: AwareDatetime | None = None
     scenario_options: dict[str, bool] | None = None
 
 

@@ -896,7 +896,9 @@ def build_graph(deps: GraphDeps, checkpointer=None):
         if state.get("stop_after_cleanup"):
             patch["stopped"] = True
             patch["status"] = TaskState.ENDED
-            await _log_trace(deps, task.task_id, "act", "USER_REJECTED_STOP", [], {}, t0)
+            # The deadline refusal has its own line from prepare_order.
+            late = decision is not None and decision.reason_code == "TASK_DEADLINE"
+            await _log_trace(deps, task.task_id, "act", "TASK_DEADLINE" if late else "USER_REJECTED_STOP", [], {}, t0)
             return patch
 
         if decision is None:
