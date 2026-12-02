@@ -62,8 +62,14 @@ public sealed record GrantContext(Guid GrantId, string AppId, Guid AccountId, st
 public sealed record AuthorizeRequest(string AppId, string[] Scopes, Limits Limits, string State);
 public sealed record ExchangeRequest(string Code, string ClientSecret);
 public sealed record LinkRequest(string Url);
-public sealed record Live(Guid LiveId, Guid ShopId, string ShopName, string Title, string Status,
-    DateTime? StartedAt, DateTime? EndedAt);
+public sealed record Live(
+    Guid LiveId, Guid ShopId, string ShopName, Guid? HostId, string? HostName,
+    string Title, string Status, DateTime? ScheduledStartTime, DateTime? StartedAt, DateTime? EndedAt,
+    string? ThumbnailUrl, string[] Tags);
+public sealed record Creator(
+    Guid CreatorId, string Kind, string Name, Guid ShopId, string ShopName,
+    string? AvatarUrl, decimal? Rating, int ActiveLiveCount, int UpcomingLiveCount, string[] Tags);
+public sealed record ShopSummary(Guid ShopId, string ShopName, string? LogoUrl, decimal? RatingAverage);
 public sealed record CartItem(Guid LiveProductId, Guid ProductId, Guid? VariantId, string Name, string? Category,
     IReadOnlyDictionary<string, JsonElement> Attributes, long Price, long OriginalPrice, int Stock, bool IsPinned,
     long Version);

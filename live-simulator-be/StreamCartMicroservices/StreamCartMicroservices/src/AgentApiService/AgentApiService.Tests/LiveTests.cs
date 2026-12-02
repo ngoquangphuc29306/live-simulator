@@ -61,4 +61,42 @@ public class LiveTests
         await TestPlatform.Error(await api.Comment(secondGrant, "ask:3"), HttpStatusCode.TooManyRequests, "RATE_LIMITED");
         Assert.Equal(2, api.Downstream.Comments.Count);
     }
+
+    [Fact]
+    public async Task ListLives_FiltersByStatusHostAndQuery()
+    {
+        using var api = new TestPlatform();
+        var agent = await api.Connect();
+
+        var both = await TestPlatform.Data(await agent.GetAsync("lives?status=live,scheduled"));
+        var lives = both.GetProperty("lives").EnumerateArray().ToArray();
+        Assert.Equal(2, lives.Length);
+        Assert.Equal("live", lives[0].GetProperty("status").GetString());
+        Assert.Equal("scheduled", lives[1].GetProperty("status").GetString());
+        Assert.Equal(TestPlatform.HostId, lives[0].GetProperty("hostId").GetGuid());
+        Assert.Equal("Lan Bếp KOC", lives[0].GetProperty("hostName").GetString());
+
+        var upcoming = await TestPlatform.Data(await agent.GetAsync("lives?status=scheduled&q=flash"));
+        var upcomingItem = Assert.Single(upcoming.GetProperty("lives").EnumerateArray());
+        Assert.Equal(TestPlatform.UpcomingLiveId, upcomingItem.GetProperty("liveId").GetGuid());
+
+        await TestPlatform.Error(await agent.GetAsync("lives?status=invalid"), HttpStatusCode.BadRequest, "INVALID_REQUEST");
+    }
+
+    [Fact]
+    public async Task ListCreators_AggregatesHostsAndRequiresLiveReadScope()
+    {
+        using var api = new TestPlatform();
+        var agent = await api.Connect();
+        var data = await TestPlatform.Data(await agent.GetAsync("creators?q=Lan"));
+        var creator = Assert.Single(data.GetProperty("creators").EnumerateArray());
+        Assert.Equal(TestPlatform.HostId, creator.GetProperty("creatorId").GetGuid());
+        Assert.Equal("host", creator.GetProperty("kind").GetString());
+        Assert.Equal(1, creator.GetProperty("activeLiveCount").GetInt32());
+        Assert.Equal(1, creator.GetProperty("upcomingLiveCount").GetInt32());
+
+        var noRead = await api.Connect(["order"]);
+        await TestPlatform.Error(await noRead.GetAsync("creators"), HttpStatusCode.Forbidden, "SCOPE_MISSING");
+        await TestPlatform.Error(await noRead.GetAsync("lives"), HttpStatusCode.Forbidden, "SCOPE_MISSING");
+    }
 }

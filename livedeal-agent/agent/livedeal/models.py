@@ -19,7 +19,9 @@ class SpecConstraint(Wire):
 
 class ProductQuery(Wire):
     query: str
-    category: str
+    category: str | None = None
+    target_live_product_id: str | None = None
+    target_product_id: str | None = None
 
 
 class HardConstraints(Wire):
@@ -39,10 +41,12 @@ class Permissions(Wire):
 class Limits(Wire):
     max_questions: int = 3
     question_cooldown_s: int = 30
+    question_cooldown_after_answer_s: int = 5
     reply_timeout_s: int = 60
     confirm_timeout_s: int = 300
     max_llm_calls: int = 40
     max_listen_minutes: int = 60
+    over_budget_ask_margin_pct: float = 0.20
 
 
 class ShoppingTask(Wire):
@@ -57,10 +61,12 @@ class ShoppingTask(Wire):
     permissions: Permissions
     limits: Limits = Field(default_factory=Limits)
     deadline_at: datetime | None = None
+    interactive_mode: bool = False
 
 
 class TaskState(StrEnum):
     DRAFT = "DRAFT"
+    SCHEDULED = "SCHEDULED"
     WATCHING = "WATCHING"
     EVALUATING = "EVALUATING"
     WAITING_REPLY = "WAITING_REPLY"
@@ -88,21 +94,66 @@ class Fact(Wire):
     live_product_id: str
     attribute: str
     value: float | str | list[str]
-    source: Literal["cart", "seller_speech", "description"]
+    source: Literal["cart", "seller_speech", "description", "user_confirmed_speech"]
     evidence_event_id: str
     evidence_text: str | None = None
     observed_at: datetime
     status: Literal["observed", "verified", "conflicted", "stale"]
 
 
+class ApproxObservation(Wire):
+    observation_id: str
+    live_product_id: str
+    attribute: str
+    value: float | str
+    quote: str
+    speech_id: str
+    observed_at: datetime
+
+
 class Live(Wire):
     live_id: str
     shop_id: str
     shop_name: str
+    host_id: str | None = None
+    host_name: str | None = None
     title: str
     status: Literal["scheduled", "live", "ended"]
+    scheduled_start_time: datetime | None = None
     started_at: datetime | None = None
     ended_at: datetime | None = None
+    thumbnail_url: str | None = None
+    tags: list[str] = Field(default_factory=list)
+
+
+class Creator(Wire):
+    creator_id: str
+    kind: Literal["host", "shop"]
+    name: str
+    shop_id: str
+    shop_name: str
+    avatar_url: str | None = None
+    rating: float | None = None
+    active_live_count: int = 0
+    upcoming_live_count: int = 0
+    tags: list[str] = Field(default_factory=list)
+
+
+class FavoriteCreator(Wire):
+    creator_id: str
+    kind: Literal["host", "shop"] = "host"
+    name: str
+    shop_id: str
+    shop_name: str
+    added_at: datetime | None = None
+
+
+class BuyerPreferences(Wire):
+    account_id: str
+    favorite_creators: list[FavoriteCreator] = Field(default_factory=list)
+    preferred_categories: list[str] = Field(default_factory=list)
+    default_max_total_vnd: int | None = None
+    default_close_mode: Literal["auto_order", "confirm_first"] = "confirm_first"
 
 
 class CartItem(Wire):
@@ -164,6 +215,7 @@ class Question(Wire):
     question_id: str
     live_product_id: str
     attribute: str
+    attributes: list[str] = Field(default_factory=list)
     text: str
     comment_id: str | None = None
     asked_at: datetime
@@ -243,6 +295,7 @@ class Decision(Wire):
     action: Literal["STOP", "WAIT", "ASK_SELLER", "ASK_USER", "PROPOSE", "PLACE_ORDER", "NOTIFY"]
     live_product_id: str | None = None
     attribute: str | None = None
+    attributes: list[str] = Field(default_factory=list)
     offer: Offer | None = None
     reason_code: str
     data: dict[str, Any] = Field(default_factory=dict)

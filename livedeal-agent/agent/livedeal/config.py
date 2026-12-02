@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     agent_client_id: str = "livedeal"
     agent_client_secret: str = ""
     agent_public_url: str = "http://localhost:8100"
+    allowed_embed_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     openai_api_key: str = ""
     llm_model: str = "gpt-5.4-mini"
     stt_model: str = "gpt-transcribe"

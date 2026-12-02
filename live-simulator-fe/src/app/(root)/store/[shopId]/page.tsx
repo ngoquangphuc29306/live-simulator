@@ -9,22 +9,15 @@ import ProfileStore from "./components/ProfileStore";
 import ProductsGrid from "./components/ProductsGrid";
 import LoadingScreen from "@/components/common/LoadingScreen";
 import ChatWithShop from "../../components/ChatWithShop";
-import ChatBot from "../../components/ChatBot";
 
 export default function StorePage() {
   const { shopId } = useParams<{ shopId: string }>();
 
   const [shop, setShop] = useState<Shop | null>(null);
   const [loading, setLoading] = useState(true);
-  const [openBot, setOpenBot] = useState(false);
   const [openShop, setOpenShop] = useState(false);
-  const handleOpenBot = () => {
-    setOpenBot((prev) => !prev);
-    if (!openBot) setOpenShop(false);
-  };
   const handleOpenShop = () => {
     setOpenShop((prev) => !prev);
-    if (!openShop) setOpenBot(false);
   };
   useEffect(() => {
     const fetchProduct = async () => {
@@ -68,7 +61,6 @@ export default function StorePage() {
           <ProductsGrid shopId={shopId} />
         </div>
       </div>
-      <ChatBot open={openBot} setOpen={handleOpenBot} />
       <ChatWithShop open={openShop} setOpen={setOpenShop} shopId={shopId} />
     </div>
   );

@@ -33,7 +33,9 @@ internal sealed class TestPlatform : WebApplicationFactory<Program>
     private const string JwtKey = "fake-jwt-key-for-agent-api-test-only";
     public static readonly Guid AccountId = new("1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed");
     public static readonly Guid LiveId = new("3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b");
+    public static readonly Guid UpcomingLiveId = new("3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6c");
     public static readonly Guid ShopId = new("9b1c7d2e-4f3a-4b5c-8d6e-7f8a9b0c1d2e");
+    public static readonly Guid HostId = new("4c2e1f7a-9b3d-4e6f-8a1c-2d3e4f5a6b7c");
     public static readonly Guid ProductId = new("a1000000-0000-4000-8000-000000000001");
     public static readonly Guid ProductId2 = new("a1000000-0000-4000-8000-000000000002");
     public static readonly Guid OrderId = new("f1000000-0000-4000-8000-000000000001");
@@ -216,7 +218,20 @@ internal sealed class FakeClock : TimeProvider
 internal sealed class FakeDownstream : ILivestreamInternalClient, IAccountInternalClient, IProductInternalClient,
     IShopInternalClient, IOrderInternalClient
 {
-    public Live State { get; set; } = new(TestPlatform.LiveId, TestPlatform.ShopId, "Shop", "Sale", "live", TestPlatform.Start, null);
+    public Live State { get; set; } = new(
+        TestPlatform.LiveId, TestPlatform.ShopId, "Bếp Nhà Lan", TestPlatform.HostId, "Lan Bếp KOC",
+        "Sale đồ bếp cuối tuần", "live", TestPlatform.Start, TestPlatform.Start, null,
+        "https://cdn.test/live.jpg", ["gia-dung", "noi-chien"]);
+    public Live[] UpcomingLives { get; set; } =
+    [
+        new(TestPlatform.UpcomingLiveId, TestPlatform.ShopId, "Bếp Nhà Lan", TestPlatform.HostId, "Lan Bếp KOC",
+            "Flash sale tối thứ 6", "scheduled", TestPlatform.Start.AddHours(4), null, null,
+            "https://cdn.test/live-flash.jpg", ["flash-sale", "gia-dung"])
+    ];
+    public ShopSummary[] Shops { get; set; } =
+    [
+        new(TestPlatform.ShopId, "Bếp Nhà Lan", "https://cdn.test/shop.jpg", 4.8m)
+    ];
     public LiveProduct[] Items { get; set; } =
     [
         new(TestPlatform.ProductId, Guid.NewGuid(), null, "Kettle", 290_000, 350_000, 5, true, 1),
@@ -242,8 +257,18 @@ internal sealed class FakeDownstream : ILivestreamInternalClient, IAccountIntern
         return Task.FromResult("Cancelled");
     }
 
-    public Task<Live> GetLive(Guid account, Guid live, CancellationToken ct) =>
-        live == State.LiveId ? Task.FromResult(State) : throw ApiException.NotFound();
+    public Task<Live> GetLive(Guid account, Guid live, CancellationToken ct)
+    {
+        if (live == State.LiveId) return Task.FromResult(State);
+        var up = UpcomingLives.FirstOrDefault(l => l.LiveId == live);
+        return up is not null ? Task.FromResult(up) : throw ApiException.NotFound();
+    }
+    public Task<Live[]> GetActiveLives(Guid account, CancellationToken ct) =>
+        Task.FromResult(State.Status == "live" ? new[] { State } : Array.Empty<Live>());
+    public Task<Live[]> GetUpcomingLives(Guid account, CancellationToken ct) =>
+        Task.FromResult(UpcomingLives);
+    public Task<Live[]> GetShopLives(Guid account, Guid shop, CancellationToken ct) =>
+        Task.FromResult(new[] { State }.Concat(UpcomingLives).Where(l => l.ShopId == shop).ToArray());
     public Task<LiveProduct[]> GetProducts(Guid account, Guid live, CancellationToken ct) => Task.FromResult(Items);
     public Task<LiveProduct> GetProduct(Guid account, Guid live, Guid liveProduct, CancellationToken ct) =>
         Task.FromResult(Items.SingleOrDefault(p => p.LiveProductId == liveProduct) ?? throw ApiException.NotFound());
@@ -256,6 +281,8 @@ internal sealed class FakeDownstream : ILivestreamInternalClient, IAccountIntern
     public Task<DefaultAddress> Address(Guid account, CancellationToken ct) => Task.FromResult(DefaultAddress);
     public Task EnsureShopExists(Guid account, Guid shop, CancellationToken ct) =>
         shop == TestPlatform.ShopId ? Task.CompletedTask : throw ApiException.NotFound();
+    public Task<ShopSummary[]> ListShops(Guid account, string? search, int limit, CancellationToken ct) =>
+        Task.FromResult(Shops.Where(s => string.IsNullOrWhiteSpace(search) || s.ShopName.Contains(search, StringComparison.OrdinalIgnoreCase)).Take(limit).ToArray());
     public Task<Voucher[]> LiveVouchers(Guid account, Guid shop, Guid live, CancellationToken ct) => Task.FromResult(Vouchers);
     public Task<Voucher[]> Wallet(Guid account, CancellationToken ct) =>
         Task.FromResult(Vouchers.Where(v => v.InWallet == true).ToArray());

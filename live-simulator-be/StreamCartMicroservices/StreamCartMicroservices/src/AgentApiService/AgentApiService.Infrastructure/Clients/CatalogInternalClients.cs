@@ -54,6 +54,23 @@ public sealed class ShopInternalClient(HttpClient http, InternalJwt jwt, TimePro
     public async Task EnsureShopExists(Guid account, Guid shop, CancellationToken ct) =>
         await Get(account, $"/api/shops/{shop}", ct);
 
+    public async Task<ShopSummary[]> ListShops(Guid account, string? search, int limit, CancellationToken ct)
+    {
+        var size = Math.Clamp(limit, 1, 50);
+        var query = $"/api/shops?pageNumber=1&pageSize={size}&status=Active";
+        if (!string.IsNullOrWhiteSpace(search))
+            query += $"&searchTerm={Uri.EscapeDataString(search.Trim())}";
+        var data = await Get(account, query, ct);
+        return data.List("items", s =>
+        {
+            var logo = s.Either("logoUrl", "logoURL").Text();
+            if (string.IsNullOrWhiteSpace(logo)) logo = null;
+            decimal? rating = s.Field("ratingAverage").ValueKind == JsonValueKind.Number
+                ? s.Field("ratingAverage").GetDecimal() : null;
+            return new ShopSummary(s.Field("id").As<Guid>(), s.Field("shopName").Text() ?? "", logo, rating);
+        });
+    }
+
     public async Task<Voucher[]> LiveVouchers(Guid account, Guid shop, Guid live, CancellationToken ct)
     {
         var shopVouchers = Get(account, $"/api/vouchers/shop/{shop}", ct);

@@ -10,7 +10,7 @@ from livedeal.models import CartItem, Fact, Quote, ShoppingTask, SpecConstraint
 
 Verdict = Literal["PASS", "FAIL", "UNKNOWN"]
 WORST = {"PASS": 0, "UNKNOWN": 1, "FAIL": 2}
-TRUSTED_SOURCES = {"cart", "seller_speech"}
+TRUSTED_SOURCES = {"cart", "seller_speech", "user_confirmed_speech"}
 THOUSANDS = re.compile(r"[1-9]\d{0,2}([.,]\d{3})+")
 
 
@@ -80,7 +80,16 @@ def _check(constraint: SpecConstraint, actual: float | str) -> Verdict:
     return "PASS" if ok else "FAIL"
 
 
-_MISSING_CATEGORIES = frozenset({"uncategorized", "chua phan loai"})
+_MISSING_CATEGORIES = frozenset({
+    "uncategorized",
+    "chua phan loai",
+    "gia dung",
+    "do gia dung",
+    "nha bep",
+    "dien tu",
+    "thiet bi gia dinh",
+    "khac",
+})
 _CATEGORY_CORE_PHRASES: dict[str, tuple[tuple[str, ...], ...]] = {
     "noi_chien_khong_dau": (("noi", "chien"),),
     "am_sieu_toc": (("am", "sieu", "toc"), ("am", "dun")),
@@ -113,11 +122,16 @@ def _has_model_codes(query: str, name: str) -> bool:
 
 
 def _category_matches(task: ShoppingTask, item: CartItem) -> bool:
+    if task.product.target_live_product_id:
+        return item.live_product_id == task.product.target_live_product_id
+    if task.product.target_product_id:
+        return item.product_id == task.product.target_product_id
     if not _has_model_codes(task.product.query, item.name):
         return False
+    task_cat = (task.product.category or "").strip()
     category = _real_category(item.category) or _real_category(item.attributes.get("category"))
-    if category:
-        return _words(category) == _words(task.product.category)
+    if category and task_cat:
+        return _words(category) == _words(task_cat)
     # model codes were checked above, however the shop writes them
     query, name = _words(_MODEL_CODE_RE.sub(" ", task.product.query)), _words(item.name)
     # The name must also open with the same noun: "Giấy lót nồi chiên ..." is an accessory, not a fryer.
@@ -125,11 +139,19 @@ def _category_matches(task: ShoppingTask, item: CartItem) -> bool:
         return True
     # Allow shortened product names (e.g. "Nồi chiên AF-700" for category "noi_chien_khong_dau")
     # as long as the name opens with the category's core noun phrase and keeps any extra model keywords from query.
-    cat_key = "_".join(_words(task.product.category))
-    extra_query_words = set(query) - set(_words(task.product.category))
-    for phrase in _CATEGORY_CORE_PHRASES.get(cat_key, ()):
-        if tuple(name[:len(phrase)]) == phrase and extra_query_words <= set(name):
-            return True
+    if task_cat:
+        cat_key = "_".join(_words(task_cat))
+        extra_query_words = set(query) - set(_words(task_cat))
+        for phrase in _CATEGORY_CORE_PHRASES.get(cat_key, ()):
+            if tuple(name[:len(phrase)]) == phrase and extra_query_words <= set(name):
+                return True
+    elif query:
+        # Open-category chatbot search: head noun matches and >= half of meaningful query words appear in name.
+        significant = [w for w in query if len(w) >= 2]
+        if significant and name[:1] == query[:1]:
+            hits = sum(1 for w in significant if w in name)
+            if hits >= max(1, (len(significant) + 1) // 2):
+                return True
     return False
 
 

@@ -19,7 +19,7 @@ from livedeal.config import Settings
 from livedeal.console_api import ApiError, RequestDraft, create_app
 from livedeal.console_runtime import LiveConsoleRuntime
 from livedeal.db import Database, TraceLogger
-from livedeal.models import GrantInfo, ResolvedLink, ShoppingTask, SpecConstraint
+from livedeal.models import CartItem, Creator, GrantInfo, Live, ResolvedLink, ShoppingTask, SpecConstraint
 
 
 def money(value: int) -> str:
@@ -54,6 +54,40 @@ class StubPlatform:
     async def resolve_link(self, url):
         return ResolvedLink(type="live", live_id="stub-live", shop_id="stub-shop", status="live")
 
+    async def list_lives(self, *, status="live,scheduled", shop_id=None, host_id=None, q=None, limit=20):
+        now = datetime.now(UTC)
+        return [
+            Live(live_id="stub-live", shop_id="stub-shop", shop_name="Bếp Nhà Lan",
+                 host_id="stub-host-1", host_name="Lan Bếp KOC", title="Sale đồ bếp cuối tuần",
+                 status="live", scheduled_start_time=now, started_at=now, tags=["gia-dung", "noi-chien"]),
+            Live(live_id="stub-live-2", shop_id="stub-shop", shop_name="Bếp Nhà Lan",
+                 host_id="stub-host-1", host_name="Lan Bếp KOC", title="Flash sale tối nay 20:00",
+                 status="scheduled", scheduled_start_time=now + timedelta(hours=2), tags=["flash-sale"]),
+        ]
+
+    async def list_creators(self, *, q=None, limit=20):
+        return [
+            Creator(creator_id="stub-host-1", kind="host", name="Lan Bếp KOC", shop_id="stub-shop",
+                    shop_name="Bếp Nhà Lan", rating=4.9, active_live_count=1, upcoming_live_count=1,
+                    tags=["gia-dung", "noi-chien"]),
+        ]
+
+    async def get_live(self, live_id):
+        for lv in await self.list_lives():
+            if lv.live_id == live_id:
+                return lv
+        return (await self.list_lives())[0]
+
+    async def get_cart(self, live_id):
+        return [
+            CartItem(live_product_id="stub-lp-1", product_id="stub-p-1", name="Nồi chiên không dầu AF-500",
+                     category="noi_chien_khong_dau", attributes={}, price=1_590_000, original_price=1_890_000,
+                     stock=5, is_pinned=True, version=1),
+            CartItem(live_product_id="stub-lp-2", product_id="stub-p-2", name="Ấm siêu tốc K1",
+                     category="am_sieu_toc", attributes={"capacity_liter": 1.7}, price=290_000,
+                     original_price=350_000, stock=12, is_pinned=False, version=1),
+        ]
+
     async def get_default_address(self):
         return {"hasDefault": True}
 
@@ -71,21 +105,58 @@ class StubRuntime:
         return RequestDraft(product_query="nồi chiên không dầu", category="noi_chien_khong_dau",
                             specs=[SpecConstraint(key="capacity_liter", op=">=", value=5)])
 
-    async def _log(self, task_id, node, code, message):
-        await self.trace.log(task_id, node, code, [message], {}, None)
+    async def _log(self, task_id, node, code, message, data=None):
+        await self.trace.log(task_id, node, code, [message] if message else [], data or {}, None)
 
     async def start(self, task: ShoppingTask, grant_id: str, deadline_at: datetime | None):
-        self.states[task.task_id] = {"status": "WATCHING", "evaluation": {"Dung tích ≥ 5 lít": "UNKNOWN", "Trong ngân sách": "UNKNOWN"}}
+        self.states[task.task_id] = {
+            "status": "WATCHING",
+            "candidate": "Nồi chiên không dầu AF-500",
+            "evaluation": {"Dung tích ≥ 5 lít": "UNKNOWN", "Trong ngân sách": "UNKNOWN"},
+            "live_activity": {
+                "live_id": task.live_id,
+                "live_status": "live",
+                "watching": True,
+                "sse_connected": True,
+                "audio_status": "connecting",
+                "pinned_name": "Nồi chiên không dầu AF-500",
+                "questions_asked": 0,
+                "max_questions": task.limits.max_questions,
+                "pending_question": None,
+                "last_seller_speech": None,
+            },
+        }
         self.jobs[task.task_id] = asyncio.create_task(self._story(task.task_id, task.hard.max_total_vnd))
 
     async def _story(self, task_id, budget):
         state = self.states[task_id]
-        await self._log(task_id, "perceive", "PINNED", "[Giả lập] Ghim AF-500 giá 1.590.000đ")
+        act = state["live_activity"]
+        await self._log(task_id, "perceive", "SNAPSHOT_APPLIED", "", {
+            "live_title": "Sale đồ bếp cuối tuần", "live_status": "live", "pinned_name": "Nồi chiên không dầu AF-500",
+        })
+        await asyncio.sleep(0.5)
+        act["audio_status"] = "listening"
+        await self._log(task_id, "listener", "LISTENER_CONNECTED", "", {"room": "stub-room"})
         await asyncio.sleep(self.step)
-        state["status"], state["candidate"] = "WAITING_REPLY", "Nồi chiên AF-500"
-        await self._log(task_id, "act", "ASK_SELLER", "[Giả lập] 🤖 Shop ơi, AF-500 dung tích bao nhiêu lít ạ?")
+        q_text = "Shop ơi, Nồi chiên không dầu AF-500 dung tích bao nhiêu lít ạ?"
+        now = datetime.now(UTC)
+        state["status"], state["candidate"] = "WAITING_REPLY", "Nồi chiên không dầu AF-500"
+        act["questions_asked"] = 1
+        act["pending_question"] = {
+            "question_id": "stub-q1",
+            "text": q_text,
+            "item_name": "Nồi chiên không dầu AF-500",
+            "asked_at": now.isoformat(),
+            "timeout_at": (now + timedelta(seconds=45)).isoformat(),
+        }
+        await self._log(task_id, "gateway", "ASK_SELLER_SENT", "", {"text": q_text})
         await asyncio.sleep(self.step)
-        await self._log(task_id, "perceive", "SELLER_SPEECH", "[Giả lập] Người bán nói: “năm phẩy năm lít”")
+        speech_text = "Dạ mẫu AF-500 dung tích năm phẩy năm lít nha bạn ơi"
+        act["pending_question"] = None
+        act["last_seller_speech"] = speech_text
+        await self._log(task_id, "perceive", "SPEECH_FACTS_EXTRACTED", f"s_1:{speech_text}", {
+            "speech_text": speech_text, "answered_question": q_text, "extracted": ["capacity_liter=5.5"],
+        })
         total = 1_610_000
         state["evaluation"] = {"Dung tích ≥ 5 lít": "PASS", "Trong ngân sách": "PASS" if total <= budget else "FAIL"}
         if total > budget:
@@ -94,7 +165,7 @@ class StubRuntime:
             return
         state["status"] = "AWAITING_CONFIRMATION"
         state["card"] = {"card_id": f"card-{task_id}", "name": "Nồi chiên AF-500", "total": total}
-        await self._log(task_id, "act", "PROPOSE", f"[Giả lập] Đạt mọi điều kiện, tổng {money(total)} — chờ bạn xác nhận")
+        await self._log(task_id, "act", "PROPOSE_CARD", "", {"total": total})
 
     async def submit_user_action(self, task_id, payload):
         state = self.states.get(task_id)
@@ -106,7 +177,11 @@ class StubRuntime:
                 job.cancel()
             state.pop("card", None)
             state["status"] = "ENDED"
-            await self._log(task_id, "act", "STOPPED", "Bạn đã dừng task")
+            if isinstance(state.get("live_activity"), dict):
+                state["live_activity"]["watching"] = False
+                state["live_activity"]["audio_status"] = "stopped"
+                state["live_activity"]["pending_question"] = None
+            await self._log(task_id, "perceive", "USER_STOPPED", "Bạn đã dừng task")
         elif card and payload.get("card_id") == card["card_id"]:
             state.pop("card")
             if kind == "USER_CONFIRMED":

@@ -3,6 +3,9 @@ namespace AgentApiService.Application;
 public interface ILivestreamInternalClient
 {
     Task<Live> GetLive(Guid account, Guid live, CancellationToken ct);
+    Task<Live[]> GetActiveLives(Guid account, CancellationToken ct);
+    Task<Live[]> GetUpcomingLives(Guid account, CancellationToken ct);
+    Task<Live[]> GetShopLives(Guid account, Guid shop, CancellationToken ct);
     Task<LiveProduct[]> GetProducts(Guid account, Guid live, CancellationToken ct);
     Task<LiveProduct> GetProduct(Guid account, Guid live, Guid liveProduct, CancellationToken ct);
     Task<Comment> Comment(Guid account, Guid live, string text, string displayName, CancellationToken ct);
@@ -21,6 +24,7 @@ public interface IProductInternalClient
 public interface IShopInternalClient
 {
     Task EnsureShopExists(Guid account, Guid shop, CancellationToken ct);
+    Task<ShopSummary[]> ListShops(Guid account, string? search, int limit, CancellationToken ct);
     Task<Voucher[]> LiveVouchers(Guid account, Guid shop, Guid live, CancellationToken ct);
     Task<Voucher[]> Wallet(Guid account, CancellationToken ct);
     Task Claim(Guid account, Guid voucher, CancellationToken ct);

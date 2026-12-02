@@ -1,8 +1,8 @@
 {
   "meta": {
     "contract": "LiveDeal Agent API",
-    "version": "1.2.0",
-    "frozen": "2026-11-26",
+    "version": "1.3.0",
+    "frozen": "2026-12-02",
     "changes": [
       "1.1.0: GET /lives/{liveId}/snapshot (live + giỏ + voucher + cursor, cùng khoá với poller); GET /cart bỏ cursor.",
       "1.1.0: cursor là chuỗi \"{epoch}:{seq}\"; eventId = \"{liveId}:{epoch}:{seq}\"; mỗi event có trường cursor.",
@@ -11,7 +11,8 @@
       "1.1.0: version của món live tăng khi đổi bất kỳ trường nào (giá, tồn, ghim, thuộc tính).",
       "1.1.0: khoá giỏ có số lần thêm; response giỏ có quantity; mỗi endpoint có scope; thêm schemas; sửa UUID và dòng thời gian.",
       "1.2.0: voucher riêng (targetAccountId) và trạng thái ví không vào log chung của live; LIVE_VOUCHER_* của mã riêng chỉ gửi cho grant của người nhận; voucher trong event có inWallet = null.",
-      "1.2.0: token nghe hết hạn 10 phút; /cart trả object CartItem thật; Idempotency chỉ lưu kết quả cuối (không lưu 429, 5xx, IN_PROGRESS); grant_orders giữ chỗ theo operationId trước khi gọi checkout."
+      "1.2.0: token nghe hết hạn 10 phút; /cart trả object CartItem thật; Idempotency chỉ lưu kết quả cuối (không lưu 429, 5xx, IN_PROGRESS); grant_orders giữ chỗ theo operationId trước khi gọi checkout.",
+      "1.3.0: mở rộng Live thêm hostId, hostName, scheduledStartTime, thumbnailUrl, tags; thêm schema Creator và 2 endpoint discovery GET /lives, GET /creators dưới scope live.read để đề xuất lịch live, sản phẩm live và cá nhân hoá KOL/KOC."
     ],
     "spec": "docs/superpowers/specs/2026-11-26-livedeal-agent-architecture-design.md (mục 6)",
     "baseUrl": "https://<platform>/agent-api/v1",
@@ -75,19 +76,55 @@
         "liveId",
         "shopId",
         "shopName",
+        "hostId",
+        "hostName",
         "title",
         "status",
+        "scheduledStartTime",
         "startedAt",
-        "endedAt"
+        "endedAt",
+        "thumbnailUrl",
+        "tags"
       ],
       "fields": {
         "liveId": "uuid",
         "shopId": "uuid",
         "shopName": "string",
+        "hostId": "uuid | null",
+        "hostName": "string | null",
         "title": "string",
         "status": "scheduled | live | ended",
+        "scheduledStartTime": "datetime | null",
         "startedAt": "datetime | null",
-        "endedAt": "datetime | null"
+        "endedAt": "datetime | null",
+        "thumbnailUrl": "string | null",
+        "tags": "string[]"
+      }
+    },
+    "Creator": {
+      "required": [
+        "creatorId",
+        "kind",
+        "name",
+        "shopId",
+        "shopName",
+        "avatarUrl",
+        "rating",
+        "activeLiveCount",
+        "upcomingLiveCount",
+        "tags"
+      ],
+      "fields": {
+        "creatorId": "uuid",
+        "kind": "host | shop",
+        "name": "string",
+        "shopId": "uuid",
+        "shopName": "string",
+        "avatarUrl": "string | null",
+        "rating": "number | null",
+        "activeLiveCount": "int",
+        "upcomingLiveCount": "int",
+        "tags": "string[]"
       }
     },
     "CartItem": {
@@ -500,6 +537,92 @@
         "error": null
       }
     },
+    "GET /lives": {
+      "scope": "live.read",
+      "request": {
+        "query": {
+          "status": "live,scheduled",
+          "shopId": null,
+          "hostId": null,
+          "q": null,
+          "limit": 20
+        }
+      },
+      "response": {
+        "success": true,
+        "data": {
+          "lives": [
+            {
+              "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
+              "shopId": "9b1c7d2e-4f3a-4b5c-8d6e-7f8a9b0c1d2e",
+              "shopName": "Bếp Nhà Lan",
+              "hostId": "4c2e1f7a-9b3d-4e6f-8a1c-2d3e4f5a6b7c",
+              "hostName": "Lan Bếp KOC",
+              "title": "Sale đồ bếp cuối tuần",
+              "status": "live",
+              "scheduledStartTime": "2026-11-27T09:00:00Z",
+              "startedAt": "2026-11-27T09:00:00Z",
+              "endedAt": null,
+              "thumbnailUrl": "https://cdn.example/live-bep.jpg",
+              "tags": [
+                "gia-dung",
+                "noi-chien"
+              ]
+            },
+            {
+              "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6c",
+              "shopId": "9b1c7d2e-4f3a-4b5c-8d6e-7f8a9b0c1d2e",
+              "shopName": "Bếp Nhà Lan",
+              "hostId": "4c2e1f7a-9b3d-4e6f-8a1c-2d3e4f5a6b7c",
+              "hostName": "Lan Bếp KOC",
+              "title": "Flash sale tối thứ 6",
+              "status": "scheduled",
+              "scheduledStartTime": "2026-11-27T13:00:00Z",
+              "startedAt": null,
+              "endedAt": null,
+              "thumbnailUrl": "https://cdn.example/live-flash.jpg",
+              "tags": [
+                "flash-sale",
+                "gia-dung"
+              ]
+            }
+          ]
+        },
+        "error": null
+      }
+    },
+    "GET /creators": {
+      "scope": "live.read",
+      "request": {
+        "query": {
+          "q": null,
+          "limit": 20
+        }
+      },
+      "response": {
+        "success": true,
+        "data": {
+          "creators": [
+            {
+              "creatorId": "4c2e1f7a-9b3d-4e6f-8a1c-2d3e4f5a6b7c",
+              "kind": "host",
+              "name": "Lan Bếp KOC",
+              "shopId": "9b1c7d2e-4f3a-4b5c-8d6e-7f8a9b0c1d2e",
+              "shopName": "Bếp Nhà Lan",
+              "avatarUrl": "https://cdn.example/shop-lan.jpg",
+              "rating": 4.8,
+              "activeLiveCount": 1,
+              "upcomingLiveCount": 1,
+              "tags": [
+                "gia-dung",
+                "noi-chien"
+              ]
+            }
+          ]
+        },
+        "error": null
+      }
+    },
     "GET /lives/{liveId}": {
       "scope": "live.read",
       "response": {
@@ -508,10 +631,18 @@
           "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
           "shopId": "9b1c7d2e-4f3a-4b5c-8d6e-7f8a9b0c1d2e",
           "shopName": "Bếp Nhà Lan",
+          "hostId": "4c2e1f7a-9b3d-4e6f-8a1c-2d3e4f5a6b7c",
+          "hostName": "Lan Bếp KOC",
           "title": "Sale đồ bếp cuối tuần",
           "status": "live",
+          "scheduledStartTime": "2026-11-27T09:00:00Z",
           "startedAt": "2026-11-27T09:00:00Z",
-          "endedAt": null
+          "endedAt": null,
+          "thumbnailUrl": "https://cdn.example/live-bep.jpg",
+          "tags": [
+            "gia-dung",
+            "noi-chien"
+          ]
         },
         "error": null
       }
@@ -527,10 +658,18 @@
             "liveId": "3f2a9c4e-7b1d-4e8a-9f60-1c2d3e4f5a6b",
             "shopId": "9b1c7d2e-4f3a-4b5c-8d6e-7f8a9b0c1d2e",
             "shopName": "Bếp Nhà Lan",
+            "hostId": "4c2e1f7a-9b3d-4e6f-8a1c-2d3e4f5a6b7c",
+            "hostName": "Lan Bếp KOC",
             "title": "Sale đồ bếp cuối tuần",
             "status": "live",
+            "scheduledStartTime": "2026-11-27T09:00:00Z",
             "startedAt": "2026-11-27T09:00:00Z",
-            "endedAt": null
+            "endedAt": null,
+            "thumbnailUrl": "https://cdn.example/live-bep.jpg",
+            "tags": [
+              "gia-dung",
+              "noi-chien"
+            ]
           },
           "items": [
             {

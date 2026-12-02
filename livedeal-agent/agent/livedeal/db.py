@@ -46,6 +46,43 @@ class Trace(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class BuyerPreference(Base):
+    """Per-account KOL/KOC favorites and default shopping preferences stored in agent-db."""
+    __tablename__ = "buyer_preferences"
+    account_id: Mapped[str] = mapped_column(String, primary_key=True)
+    favorite_creators: Mapped[list] = mapped_column(JSON, default=list)
+    preferred_categories: Mapped[list] = mapped_column(JSON, default=list)
+    default_max_total_vnd: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    default_close_mode: Mapped[str] = mapped_column(String, default="confirm_first")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ChatSession(Base):
+    """Conversational chatbot session tying buyer context, multi-turn draft, and active hunting task."""
+    __tablename__ = "chat_sessions"
+    session_id: Mapped[str] = mapped_column(String, primary_key=True)
+    account_id: Mapped[str] = mapped_column(String, index=True)
+    grant_id: Mapped[str] = mapped_column(String, index=True)
+    active_task_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    context: Mapped[dict] = mapped_column(JSON, default=dict)
+    draft: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ChatMessage(Base):
+    """Rich chatbot message carrying natural text, structured recommendation/status cards, and action chips."""
+    __tablename__ = "chat_messages"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[str] = mapped_column(String, index=True)
+    role: Mapped[str] = mapped_column(String)  # "user" | "assistant" | "event"
+    text: Mapped[str] = mapped_column(String)
+    cards: Mapped[list] = mapped_column(JSON, default=list)
+    actions: Mapped[list] = mapped_column(JSON, default=list)
+    task_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class Database:
     def __init__(self, url: str, **engine_options):
         self.engine = create_async_engine(url, pool_pre_ping=True, **engine_options)

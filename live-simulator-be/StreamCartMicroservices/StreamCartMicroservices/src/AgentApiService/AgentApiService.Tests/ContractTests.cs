@@ -14,7 +14,7 @@ public class ContractTests
         using var api = new TestPlatform();
         using var contract = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "agent-api-examples.json")));
         var root = contract.RootElement;
-        Assert.Equal("1.2.0", root.GetProperty("meta").GetProperty("version").GetString());
+        Assert.Equal("1.3.0", root.GetProperty("meta").GetProperty("version").GetString());
         var connect = root.GetProperty("connect");
         var endpoints = root.GetProperty("endpoints");
         var events = root.GetProperty("events");
@@ -33,6 +33,8 @@ public class ContractTests
         await Check(endpoints, "GET /me", agent.GetAsync("me"));
         await Check(endpoints, "POST /links/resolve", agent.PostAsJsonAsync("links/resolve", new { url = $"/live/{TestPlatform.LiveId}" }));
         await Check(endpoints, "POST /links/resolve", agent.PostAsJsonAsync("links/resolve", new { url = $"/store/{TestPlatform.ShopId}" }), "shopLinkResponse");
+        await Check(endpoints, "GET /lives", agent.GetAsync("lives?status=live,scheduled"));
+        await Check(endpoints, "GET /creators", agent.GetAsync("creators"));
         await Check(endpoints, "GET /lives/{liveId}", agent.GetAsync(live));
         var publicVoucher = EventTests.Voucher(null) with { InWallet = false };
         api.Downstream.Vouchers = [publicVoucher];
@@ -141,7 +143,11 @@ public class ContractTests
             {
                 ["variantId"] = JsonValueKind.String, ["livestreamId"] = JsonValueKind.String,
                 ["targetAccountId"] = JsonValueKind.String, ["voucherApplied"] = JsonValueKind.String,
-                ["maxValue"] = JsonValueKind.Number
+                ["maxValue"] = JsonValueKind.Number, ["hostId"] = JsonValueKind.String,
+                ["hostName"] = JsonValueKind.String, ["scheduledStartTime"] = JsonValueKind.String,
+                ["startedAt"] = JsonValueKind.String, ["endedAt"] = JsonValueKind.String,
+                ["thumbnailUrl"] = JsonValueKind.String, ["avatarUrl"] = JsonValueKind.String,
+                ["rating"] = JsonValueKind.Number
             };
             var field = path.Split('.').Last();
             Assert.True(nullable.TryGetValue(field, out var valueType) &&

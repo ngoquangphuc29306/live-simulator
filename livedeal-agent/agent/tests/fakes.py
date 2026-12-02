@@ -12,6 +12,7 @@ import httpx
 
 from livedeal.models import (
     CartItem,
+    Creator,
     Event,
     Live,
     MediaToken,
@@ -92,6 +93,9 @@ class FakePlatform:
         self.seq: int = int(seq_str)
         self.live: Live = snap.live
         self.items: dict[str, CartItem] = {i.live_product_id: i for i in snap.items}
+        self.extra_lives: list[Live] = []
+        self.extra_carts: dict[str, list[CartItem]] = {}
+        self.creators: list[Creator] = []
         self.vouchers: dict[str, Voucher] = {v.code: v for v in snap.vouchers}
         self.wallet_vouchers: dict[str, Voucher] = {}
         self.shipping_fee: int = shipping_fee
@@ -257,28 +261,110 @@ class FakePlatform:
         self._check_auth()
         return copy.deepcopy(ENDPOINTS["GET /me"]["response"]["data"])
 
+    async def aclose(self) -> None:
+        pass
+
     async def resolve_link(self, url: str) -> ResolvedLink:
         self._check_auth()
         if "/store/" in url:
             return ResolvedLink(type="shop", live_id=None, shop_id=self.live.shop_id, status=None)
         return ResolvedLink(type="live", live_id=self.live.live_id, shop_id=self.live.shop_id, status=self.live.status)
 
+    async def list_lives(
+        self,
+        *,
+        status: str = "live,scheduled",
+        shop_id: str | None = None,
+        host_id: str | None = None,
+        q: str | None = None,
+        limit: int = 20,
+    ) -> list[Live]:
+        self._check_auth()
+        statuses = {s.strip().lower() for s in status.split(",") if s.strip()}
+        all_lives = [self.live, *self.extra_lives]
+        out: list[Live] = []
+        term = (q or "").strip().lower()
+        for lv in all_lives:
+            if statuses and lv.status not in statuses:
+                continue
+            if shop_id and lv.shop_id != shop_id:
+                continue
+            if host_id and lv.host_id != host_id:
+                continue
+            if term:
+                hay = " ".join([lv.title, lv.shop_name, lv.host_name or "", *lv.tags]).lower()
+                if term not in hay:
+                    continue
+            out.append(lv.model_copy(deep=True))
+        return out[:limit]
+
+    async def list_creators(self, *, q: str | None = None, limit: int = 20) -> list[Creator]:
+        self._check_auth()
+        creators = list(self.creators)
+        if not creators:
+            all_lives = [self.live, *self.extra_lives]
+            by_key: dict[tuple[str, str], Creator] = {}
+            for lv in all_lives:
+                cid = lv.host_id or lv.shop_id
+                kind = "host" if lv.host_id else "shop"
+                name = lv.host_name or lv.shop_name
+                key = (kind, cid)
+                existing = by_key.get(key)
+                if existing is None:
+                    by_key[key] = Creator(
+                        creator_id=cid,
+                        kind=kind,
+                        name=name,
+                        shop_id=lv.shop_id,
+                        shop_name=lv.shop_name,
+                        avatar_url=lv.thumbnail_url,
+                        rating=4.8,
+                        active_live_count=1 if lv.status == "live" else 0,
+                        upcoming_live_count=1 if lv.status == "scheduled" else 0,
+                        tags=list(lv.tags),
+                    )
+                else:
+                    by_key[key] = existing.model_copy(
+                        update={
+                            "active_live_count": existing.active_live_count + (1 if lv.status == "live" else 0),
+                            "upcoming_live_count": existing.upcoming_live_count + (1 if lv.status == "scheduled" else 0),
+                            "tags": list(dict.fromkeys([*existing.tags, *lv.tags])),
+                        }
+                    )
+            creators = list(by_key.values())
+        term = (q or "").strip().lower()
+        if term:
+            creators = [
+                c for c in creators
+                if term in " ".join([c.name, c.shop_name, *c.tags]).lower()
+            ]
+        return [c.model_copy(deep=True) for c in creators[:limit]]
+
     async def get_live(self, live_id: str) -> Live:
         self._check_auth()
-        return self.live.model_copy(deep=True)
+        if live_id == self.live.live_id:
+            return self.live.model_copy(deep=True)
+        for lv in self.extra_lives:
+            if lv.live_id == live_id:
+                return lv.model_copy(deep=True)
+        raise PlatformError("NOT_FOUND", 404)
 
     async def get_snapshot(self, live_id: str) -> Snapshot:
         self._check_auth()
         self.snapshot_calls += 1
+        lv = await self.get_live(live_id)
+        items = self.extra_carts.get(live_id) if live_id != self.live.live_id else list(self.items.values())
         return Snapshot(
             cursor=self.cursor,
-            live=self.live.model_copy(deep=True),
-            items=[i.model_copy(deep=True) for i in self.items.values()],
+            live=lv,
+            items=[i.model_copy(deep=True) for i in (items or [])],
             vouchers=[v.model_copy(deep=True) for v in self.vouchers.values()],
         )
 
     async def get_cart(self, live_id: str) -> list[CartItem]:
         self._check_auth()
+        if live_id != self.live.live_id and live_id in self.extra_carts:
+            return [i.model_copy(deep=True) for i in self.extra_carts[live_id]]
         return [i.model_copy(deep=True) for i in self.items.values()]
 
     async def get_product(self, live_id: str, live_product_id: str) -> dict[str, Any]:

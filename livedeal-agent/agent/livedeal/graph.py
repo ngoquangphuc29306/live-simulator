@@ -37,7 +37,7 @@ from livedeal.perception import (
     may_change_a_spec,
     apply_event,
     apply_snapshot,
-    extract_seller_facts,
+    extract_seller_observations,
     match_answer,
     merge_fact,
     resolve_product,
@@ -53,11 +53,15 @@ RECONCILE_STOPPED_MAX_S = 120
 ALLOWED_MSGPACK_MODULES = [
     ("livedeal.models", name)
     for name in (
+        "ApproxObservation",
+        "BuyerPreferences",
         "CartItem",
         "ConfirmCard",
+        "Creator",
         "Decision",
         "Event",
         "Fact",
+        "FavoriteCreator",
         "HardConstraints",
         "InboxItem",
         "Limits",
@@ -116,6 +120,10 @@ class AgentState(TypedDict, total=False):
     notified_out_of_questions: bool
     declined_permissions: list[str]
     reask_with_name: list[str]
+    pending_approx: list[dict[str, Any]]
+    allowed_unpinned_ids: list[str]
+    asked_pick_signature: str | None
+    asked_over_budget: dict[str, int]
     evaluations: dict[str, dict[str, Any]]
     offers: dict[str, Offer]
     touched_ids: list[str]
@@ -167,6 +175,10 @@ def initial_state(task: ShoppingTask) -> AgentState:
         "notified_out_of_questions": False,
         "declined_permissions": [],
         "reask_with_name": [],
+        "pending_approx": [],
+        "allowed_unpinned_ids": [],
+        "asked_pick_signature": None,
+        "asked_over_budget": {},
         "evaluations": {},
         "offers": {},
         "touched_ids": [],
@@ -213,7 +225,7 @@ def _collect_evidence(item: CartItem, facts: list[Fact]) -> list[str]:
     for k, v in item.attributes.items():
         evidence.append(f"catalog:{k}={v}")
     for f in facts:
-        if f.live_product_id == item.live_product_id and f.status == "verified" and f.source == "seller_speech":
+        if f.live_product_id == item.live_product_id and f.status == "verified" and f.source in ("seller_speech", "user_confirmed_speech"):
             quote = f.evidence_text or str(f.value)
             evidence.append(f"seller_speech:{f.attribute}={f.value} ({quote})")
     return evidence
@@ -258,6 +270,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
         reasons: list[str] = []
         reason_code = f"PERCEIVE_{item.kind.upper()}"
         evidence: list[str] = []
+        trace_data: dict[str, Any] = {"kind": item.kind}
 
         if item.kind == "snapshot":
             snap = item.payload if isinstance(item.payload, Snapshot) else Snapshot.model_validate(item.payload)
@@ -265,7 +278,16 @@ def build_graph(deps: GraphDeps, checkpointer=None):
             patch["world"] = world
             patch["sse_cursor"] = snap.cursor
             patch["touched_ids"] = list(world.cart.keys())
-            if snap.live.status == "ended":
+            pinned_ci = world.cart.get(world.pinned) if world.pinned else None
+            trace_data.update({
+                "live_title": snap.live.title,
+                "live_status": snap.live.status,
+                "cart_count": len(world.cart),
+                "pinned_name": pinned_ci.name if pinned_ci else None,
+            })
+            if snap.live.status == "scheduled":
+                patch["status"] = TaskState.SCHEDULED
+            elif snap.live.status == "ended":
                 patch["stopped"] = True
                 if state.get("status") == TaskState.ORDERING and not state.get("reconcile_started_at"):
                     patch["reconcile_started_at"] = now.isoformat()
@@ -311,8 +333,17 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 patch["stopped"] = True
                 if state.get("status") == TaskState.ORDERING and not state.get("reconcile_started_at"):
                     patch["reconcile_started_at"] = now.isoformat()
+            elif ev.type == "LIVE_STARTED" and state.get("status") == TaskState.SCHEDULED:
+                patch["status"] = TaskState.WATCHING
 
             touched = apply_event(world, ev, item.received_at)
+            if ev.type == "LIVE_STARTED":
+                touched = list(world.cart.keys())
+            if ev.type in ("LIVE_PRODUCT_ADDED", "LIVE_PRODUCT_CHANGED", "LIVE_PRODUCT_REMOVED"):
+                pinned_ci = world.cart.get(world.pinned) if world.pinned else None
+                trace_data["pinned_name"] = pinned_ci.name if pinned_ci else None
+                if touched and touched[0] in world.cart:
+                    trace_data["item_name"] = world.cart[touched[0]].name
             patch["world"] = world
             patch["touched_ids"] = touched
             reason_code = ev.type
@@ -323,6 +354,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
             recent = [*list(state.get("recent_speech") or []), speech.text][-5:]
             patch["recent_speech"] = recent
             evidence.append(f"{speech.speech_id}:{speech.text}")
+            trace_data["speech_text"] = speech.text
 
             lp_id = resolve_product(world, speech, questions)
             if lp_id is None:
@@ -346,7 +378,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 matched_q = match_answer(questions, lp_id, speech, reply_timeout_s=task.limits.reply_timeout_s)
                 llm_calls = int(state.get("llm_calls") or 0)
                 if deps.llm is not None and llm_calls < task.limits.max_llm_calls:
-                    extracted = await extract_seller_facts(
+                    extracted, approx_obs = await extract_seller_observations(
                         deps.llm,
                         speech,
                         world.cart[lp_id],
@@ -356,13 +388,40 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     for nf in extracted:
                         facts = merge_fact(facts, nf, speech_needs_confirm=deps.speech_needs_confirm)
                     patch["facts"] = facts
-                    if matched_q is not None and any(f.attribute == matched_q.attribute for f in extracted):
-                        questions = [
-                            q.model_copy(update={"status": "answered"}) if q.question_id == matched_q.question_id else q
-                            for q in questions
-                        ]
-                        patch["questions"] = questions
-                    reason_code = "SPEECH_FACTS_EXTRACTED" if extracted else "SPEECH_NO_FACTS"
+                    extracted_attrs = {f.attribute for f in extracted}
+                    if approx_obs:
+                        existing_approx = list(state.get("pending_approx") or [])
+                        existing_keys = {
+                            (o.get("live_product_id"), o.get("attribute"), str(o.get("value")))
+                            for o in existing_approx
+                        }
+                        for obs in approx_obs:
+                            if obs.attribute in extracted_attrs:
+                                continue
+                            k = (obs.live_product_id, obs.attribute, str(obs.value))
+                            if k not in existing_keys:
+                                existing_approx.append(obs.model_dump(mode="json"))
+                                existing_keys.add(k)
+                        patch["pending_approx"] = existing_approx
+                    if matched_q is not None and extracted_attrs:
+                        q_attrs = set(matched_q.attributes) if matched_q.attributes else {matched_q.attribute}
+                        if q_attrs & extracted_attrs:
+                            questions = [
+                                q.model_copy(update={"status": "answered"}) if q.question_id == matched_q.question_id else q
+                                for q in questions
+                            ]
+                            patch["questions"] = questions
+                            trace_data["answered_question"] = matched_q.text
+                    if extracted:
+                        trace_data["extracted"] = [f"{f.attribute}={f.value}" for f in extracted]
+                        trace_data["item_name"] = world.cart[lp_id].name
+                        reason_code = "SPEECH_FACTS_EXTRACTED"
+                    elif approx_obs:
+                        trace_data["item_name"] = world.cart[lp_id].name
+                        reason_code = "SPEECH_APPROX_OBSERVED"
+                    else:
+                        trace_data["item_name"] = world.cart[lp_id].name
+                        reason_code = "SPEECH_NO_FACTS"
                 else:
                     reason_code = "SPEECH_LLM_SKIPPED"
                     # Unread words may be a correction: what was heard before has to be confirmed again.
@@ -447,9 +506,12 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 reason_code = "STALE_ANSWER"
 
             elif u_type == "USER_ANSWERED":
+                uq = state.get("user_question") or {}
+                uq_reason = uq.get("reason_code")
+                uq_data = uq.get("data") or {}
                 patch["user_question"] = None
                 grant_perm = payload.get("grant_permission")
-                asked_perm = ((state.get("user_question") or {}).get("data") or {}).get("permission")
+                asked_perm = uq_data.get("permission")
                 declined = asked_perm is not None and not grant_perm
                 if grant_perm and hasattr(task.permissions, grant_perm):
                     required_scope = PERMISSION_TO_SCOPE.get(grant_perm)
@@ -468,10 +530,121 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     # Otherwise the very next turn asks the same thing again.
                     patch["declined_permissions"] = sorted({*(state.get("declined_permissions") or []), asked_perm})
                     reason_code = "PERMISSION_DECLINED"
-                if state.get("status") == TaskState.ASKING_USER:
+
+                # Handle rich interactive user prompt resolutions
+                choice = payload.get("choice") or payload.get("answer")
+                if uq_reason == "PICK_TARGET_PRODUCT":
+                    chosen_lp = payload.get("live_product_id") or (choice if choice in world.cart else None)
+                    if chosen_lp and chosen_lp in world.cart:
+                        new_prod = task.product.model_copy(update={"target_live_product_id": chosen_lp})
+                        patch["task"] = (patch.get("task") or task).model_copy(update={"product": new_prod})
+                        patch["allowed_unpinned_ids"] = sorted({*(state.get("allowed_unpinned_ids") or []), chosen_lp})
+                        patch["touched_ids"] = list(world.cart.keys())
+                        reason_code = "TARGET_PRODUCT_SELECTED"
+                elif uq_reason == "CONFIRM_APPROX_FACT":
+                    obs = uq_data.get("observation") or {}
+                    obs_id = obs.get("observation_id") or obs.get("observationId")
+                    remaining_approx = [
+                        o for o in (state.get("pending_approx") or [])
+                        if (o.get("observation_id") or o.get("observationId")) != obs_id
+                    ]
+                    patch["pending_approx"] = remaining_approx
+                    obs_lp = obs.get("live_product_id") or obs.get("liveProductId")
+                    obs_attr = obs.get("attribute")
+                    if choice in ("accept", "yes") and obs_lp and obs_attr:
+                        confirmed_fact = Fact(
+                            live_product_id=obs_lp,
+                            attribute=obs_attr,
+                            value=obs.get("value"),
+                            source="user_confirmed_speech",
+                            evidence_event_id=obs.get("speech_id") or obs.get("speechId") or "approx",
+                            evidence_text=obs.get("quote"),
+                            observed_at=now,
+                            status="verified",
+                        )
+                        patch["facts"] = [*facts, confirmed_fact]
+                        # Close any waiting question for this attribute so agent proceeds immediately
+                        patch["questions"] = [
+                            q.model_copy(update={"status": "answered"})
+                            if q.status == "waiting" and q.live_product_id == obs_lp
+                            and obs_attr in (q.attributes or [q.attribute])
+                            else q
+                            for q in questions
+                        ]
+                        patch["touched_ids"] = [obs_lp]
+                        reason_code = "APPROX_FACT_ACCEPTED"
+                    elif choice in ("reask", "no") and obs_lp and obs_attr:
+                        # Expire waiting question immediately so agent can re-ask without waiting 60s
+                        patch["questions"] = [
+                            q.model_copy(update={"status": "timeout"})
+                            if q.status == "waiting" and q.live_product_id == obs_lp
+                            and obs_attr in (q.attributes or [q.attribute])
+                            else q
+                            for q in questions
+                        ]
+                        patch["touched_ids"] = [obs_lp]
+                        reason_code = "APPROX_FACT_REASK"
+                elif uq_reason == "OVER_BUDGET_OPTIONS":
+                    new_budget = payload.get("max_total_vnd")
+                    if isinstance(new_budget, int) and new_budget > 0:
+                        new_hard = task.hard.model_copy(update={"max_total_vnd": new_budget})
+                        patch["task"] = (patch.get("task") or task).model_copy(update={"hard": new_hard})
+                        patch["quote_cache"] = {}
+                        patch["touched_ids"] = list(world.cart.keys())
+                        reason_code = "BUDGET_UPDATED"
+                    elif choice == "stop":
+                        patch["stopped"] = True
+                        reason_code = "USER_STOPPED"
+                elif uq_reason == "OUT_OF_QUESTIONS_OPTIONS":
+                    if choice == "stop":
+                        patch["stopped"] = True
+                        reason_code = "USER_STOPPED"
+
+                if state.get("status") == TaskState.ASKING_USER and not patch.get("stopped"):
                     patch["status"] = TaskState.EVALUATING
-                if world.pinned:
-                    patch["touched_ids"] = [world.pinned]
+                if not patch.get("touched_ids"):
+                    if task.product.target_live_product_id and task.product.target_live_product_id in world.cart:
+                        patch["touched_ids"] = [task.product.target_live_product_id]
+                    elif world.pinned:
+                        patch["touched_ids"] = [world.pinned]
+
+            elif u_type == "USER_UPDATE_TASK":
+                updated_task = task
+                if isinstance(payload.get("max_total_vnd"), int) and payload["max_total_vnd"] > 0:
+                    updated_task = updated_task.model_copy(
+                        update={"hard": updated_task.hard.model_copy(update={"max_total_vnd": payload["max_total_vnd"]})}
+                    )
+                if "target_live_product_id" in payload:
+                    tlp = payload.get("target_live_product_id")
+                    updated_task = updated_task.model_copy(
+                        update={"product": updated_task.product.model_copy(update={"target_live_product_id": tlp})}
+                    )
+                    if tlp:
+                        patch["allowed_unpinned_ids"] = sorted({*(state.get("allowed_unpinned_ids") or []), tlp})
+                if isinstance(payload.get("quantity"), int) and payload["quantity"] >= 1:
+                    updated_task = updated_task.model_copy(update={"quantity": payload["quantity"]})
+                if payload.get("close_mode") in ("auto_order", "confirm_first"):
+                    updated_task = updated_task.model_copy(update={"close_mode": payload["close_mode"]})
+                patch["task"] = updated_task
+                patch["quote_cache"] = {}
+                patch["dismissed_offers"] = {}
+                patch["asked_over_budget"] = {}
+                patch["user_question"] = None
+                patch["card"] = None
+                patch["touched_ids"] = list(world.cart.keys())
+                if state.get("status") in (TaskState.ASKING_USER, TaskState.AWAITING_CONFIRMATION, TaskState.WATCHING):
+                    patch["status"] = TaskState.EVALUATING
+                reason_code = "TASK_UPDATED"
+
+            elif u_type == "USER_ALLOW_UNPINNED_ASK":
+                lp_allow = payload.get("live_product_id")
+                if lp_allow and lp_allow in world.cart:
+                    patch["allowed_unpinned_ids"] = sorted({*(state.get("allowed_unpinned_ids") or []), lp_allow})
+                    patch["user_question"] = None
+                    patch["touched_ids"] = [lp_allow]
+                    if state.get("status") == TaskState.ASKING_USER:
+                        patch["status"] = TaskState.EVALUATING
+                    reason_code = "UNPINNED_ASK_ALLOWED"
 
             elif u_type == "USER_CANCEL_ORDER":
                 oid = payload.get("order_id") or ((state.get("order") or {}).get("orderId"))
@@ -546,7 +719,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
 
         if reasons:
             patch["reasons"] = reasons
-        await _log_trace(deps, task.task_id, "perceive", reason_code, evidence, {"kind": item.kind}, t0)
+        await _log_trace(deps, task.task_id, "perceive", reason_code, evidence, trace_data, t0)
         return patch
 
     async def evaluate_node(state: AgentState) -> dict[str, Any]:
@@ -904,10 +1077,11 @@ def build_graph(deps: GraphDeps, checkpointer=None):
         if decision is None:
             return patch
 
-        if decision.action == "ASK_SELLER" and decision.live_product_id and decision.attribute:
+        if decision.action == "ASK_SELLER" and decision.live_product_id and (decision.attributes or decision.attribute):
             ci = world.cart.get(decision.live_product_id)
             if ci is not None:
-                res, apatch = await gateway.ask_seller(working_state, ci, decision.attribute)
+                attrs = decision.attributes if decision.attributes else [decision.attribute]
+                res, apatch = await gateway.ask_seller(working_state, ci, attrs if len(attrs) > 1 else attrs[0])
                 patch.update(apatch)
                 await _log_trace(
                     deps,
@@ -915,7 +1089,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     "act",
                     f"ASK_SELLER_{res.status}",
                     [],
-                    {"live_product_id": ci.live_product_id, "attribute": decision.attribute, "code": res.code},
+                    {"live_product_id": ci.live_product_id, "attribute": decision.attribute, "attributes": attrs, "code": res.code},
                     t0,
                 )
                 return patch
@@ -958,6 +1132,14 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 "data": decision.data,
                 "asked_at": now.isoformat(),
             }
+            if decision.reason_code == "PICK_TARGET_PRODUCT" and decision.data.get("signature"):
+                patch["asked_pick_signature"] = decision.data["signature"]
+            elif decision.reason_code == "OVER_BUDGET_OPTIONS" and decision.live_product_id and decision.data.get("total"):
+                asked_ob = dict(state.get("asked_over_budget") or {})
+                asked_ob[decision.live_product_id] = int(decision.data["total"])
+                patch["asked_over_budget"] = asked_ob
+            elif decision.reason_code == "OUT_OF_QUESTIONS_OPTIONS":
+                patch["notified_out_of_questions"] = True
             patch["status"] = TaskState.ASKING_USER
             await _log_trace(deps, task.task_id, "act", "ASK_USER", [], {"reason": decision.reason_code}, t0)
             return patch
@@ -986,7 +1168,9 @@ def build_graph(deps: GraphDeps, checkpointer=None):
             return patch
 
         else:  # WAIT
-            if state.get("card") is not None:
+            if decision.reason_code == "WAITING_LIVE_START":
+                patch["status"] = TaskState.SCHEDULED
+            elif state.get("card") is not None:
                 patch["status"] = TaskState.AWAITING_CONFIRMATION
             elif state.get("user_question") is not None:
                 patch["status"] = TaskState.ASKING_USER

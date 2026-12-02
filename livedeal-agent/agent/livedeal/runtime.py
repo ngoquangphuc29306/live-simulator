@@ -11,7 +11,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from livedeal.gateway import ToolGateway
 from livedeal.graph import GraphDeps, build_graph, initial_state, make_serde
 from livedeal.listener import Listener
-from livedeal.models import InboxItem, SellerSpeech, ShoppingTask, TaskState
+from livedeal.models import InboxItem, SellerSpeech, ShoppingTask, TaskState, WorldModel
 from livedeal.platform_client import PlatformError
 
 log = logging.getLogger(__name__)
@@ -101,6 +101,21 @@ class TaskWorker:
         self._listener_stop = asyncio.Event()
         self._stopping = False
         self._started = asyncio.Event()
+        self.sse_connected: bool = False
+        self.audio_status: str = "disabled" if stt is None else "waiting_live"
+        self.last_sse_at: datetime | None = None
+        self.last_speech_at: datetime | None = None
+        self.last_speech_text: str | None = None
+
+    def get_telemetry(self) -> dict[str, Any]:
+        return {
+            "watching": not self._stopping,
+            "sse_connected": self.sse_connected,
+            "audio_status": self.audio_status,
+            "last_sse_at": self.last_sse_at.isoformat() if self.last_sse_at else None,
+            "last_speech_at": self.last_speech_at.isoformat() if self.last_speech_at else None,
+            "last_speech_text": self.last_speech_text,
+        }
 
     @property
     def config(self) -> dict[str, Any]:
@@ -130,6 +145,8 @@ class TaskWorker:
         self._acks.clear()
 
     async def submit_speech(self, speech: SellerSpeech) -> None:
+        self.last_speech_at = self._now()
+        self.last_speech_text = speech.text
         await self.inbox.put(InboxItem(kind="speech", payload=speech, received_at=self._now()))
 
     def _schedule_timer(self, key: str, delay_s: float, payload: dict[str, Any]) -> None:
@@ -200,18 +217,23 @@ class TaskWorker:
         cursor = initial_cursor
         while not self._stopping:
             try:
+                self.sse_connected = True
                 async for ev in self.client.stream_events(
                     self.task.live_id,
                     cursor,
                     get_cursor=self.get_committed_cursor,
                 ):
+                    self.last_sse_at = self._now()
                     await self.inbox.put(InboxItem(kind="event", payload=ev, received_at=self._now()))
                     if ev.cursor is not None:
                         cursor = ev.cursor
                     if ev.type in ("LIVE_ENDED", "GRANT_REVOKED"):
+                        self.sse_connected = False
                         return
+                self.sse_connected = False
                 return
             except PlatformError as exc:
+                self.sse_connected = False
                 if exc.code == "CURSOR_EXPIRED":
                     snap = await self.client.get_snapshot(self.task.live_id)
                     cursor = snap.cursor
@@ -225,10 +247,15 @@ class TaskWorker:
                 log.warning("SSE producer error for task %s: %s", self.task.task_id, exc)
                 await asyncio.sleep(0.5)
             except asyncio.CancelledError:
+                self.sse_connected = False
                 return
             except Exception as exc:
+                self.sse_connected = False
                 log.warning("Unexpected SSE error for task %s: %s", self.task.task_id, exc)
                 await asyncio.sleep(0.5)
+
+    def _on_audio_status(self, status: str) -> None:
+        self.audio_status = status
 
     async def _listener_producer(self, listen_started_at: datetime | None) -> None:
         listener = Listener(
@@ -239,6 +266,7 @@ class TaskWorker:
             room_factory=self._room_factory,
             trace=self._trace,
             task_id=self.task.task_id,
+            on_status=self._on_audio_status,
             now=self._now,
         )
         await listener.run(
@@ -309,24 +337,29 @@ class TaskWorker:
 
         # Enqueue SNAPSHOT before starting producers when starting fresh
         initial_cursor = self._committed_cursor
+        initial_live_status = (current_state.get("world") or WorldModel()).live_status if has_checkpoint else "live"
         if initial_cursor is None:
             snap = await self.client.get_snapshot(self.task.live_id)
             initial_cursor = snap.cursor
+            initial_live_status = snap.live.status
             await self.inbox.put(InboxItem(kind="snapshot", payload=snap, received_at=self._now()))
 
         # Restore / schedule timers from state (including immediate ORDER_RETRY on restart while ORDERING)
         self._sync_timers(current_state, on_restart=has_checkpoint)
 
-        # Start SSE producer (unless already stopped and only reconciling an in-flight order)
+        # Start SSE producer (unless already stopped and only reconciling an in-flight order).
+        # For scheduled lives, wait for LIVE_STARTED before starting LiveKit audio listening.
+        listener_started = False
         if not current_state.get("stopped"):
             sse_task = asyncio.create_task(self._sse_producer(initial_cursor))
             self._bg_tasks.append(sse_task)
 
-            if self.stt is not None:
+            if self.stt is not None and initial_live_status == "live":
                 listen_task = asyncio.create_task(
                     self._listener_producer(current_state.get("listen_started_at"))
                 )
                 self._bg_tasks.append(listen_task)
+                listener_started = True
 
         self._started.set()
 
@@ -381,6 +414,16 @@ class TaskWorker:
 
                     if current_state.get("stopped"):
                         self._listener_stop.set()
+                    elif (
+                        not listener_started
+                        and self.stt is not None
+                        and (current_state.get("world") or WorldModel()).live_status == "live"
+                    ):
+                        listen_task = asyncio.create_task(
+                            self._listener_producer(current_state.get("listen_started_at") or self._now())
+                        )
+                        self._bg_tasks.append(listen_task)
+                        listener_started = True
 
                     self._sync_timers(current_state)
 
@@ -500,6 +543,10 @@ class Supervisor:
         if worker is None:
             raise KeyError(f"Task {task_id} is not running")
         await worker.submit_speech(speech)
+
+    def get_telemetry(self, task_id: str) -> dict[str, Any] | None:
+        worker = self._workers.get(task_id)
+        return worker.get_telemetry() if worker is not None else None
 
     async def get_state(self, task_id: str) -> dict[str, Any] | None:
         graph = self._workers[task_id].graph if task_id in self._workers else self._reader_graph

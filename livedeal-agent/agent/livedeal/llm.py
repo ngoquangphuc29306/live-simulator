@@ -256,3 +256,85 @@ async def parse_request(llm: LlmProtocol, text: str, max_total_vnd: int) -> Requ
         soft=valid_soft,
         clarifications=clarifications,
     )
+
+
+PARSE_FLEXIBLE_PROMPT_ID = "parse_flexible_request_v1"
+
+PARSE_FLEXIBLE_SYSTEM = f"""Bạn phân tích yêu cầu mua hàng livestream tự nhiên sang JSON có cấu trúc.
+Không giới hạn 4 danh mục cũ — chấp nhận mọi loại sản phẩm người dùng muốn mua.
+
+Quy tắc:
+- product_query: tên hoặc cụm từ mô tả sản phẩm chính (ngắn gọn, giữ nguyên mã model nếu có, vd "nồi chiên AF-500", "son môi", "áo khoác gió").
+- category: nếu thuộc một trong ({", ".join(CATEGORIES)}) thì dùng đúng slug đó; nếu là loại sản phẩm khác thì đặt null hoặc slug không dấu ngắn gọn (vd "my_pham", "thoi_trang"), KHÔNG từ chối.
+- specs: điều kiện bắt buộc chuẩn hoá theo các key {", ".join(sorted(KNOWN_SPEC_KEYS))} với op thuộc ">=", "<=", ">", "<", "==", "in".
+- soft: điều kiện ưu tiên ("ưu tiên", "nếu có", "thích").
+- custom_notes: các yêu cầu phụ nằm ngoài danh sách key chuẩn (vd "chống dính", "chính hãng").
+- quantity: số lượng nếu người dùng nêu rõ (mặc định None).
+- max_total_vnd: ngân sách tối đa theo số nguyên VND nếu người dùng nhắc giá (vd "dưới 1,5 triệu" -> 1500000), nếu không nhắc đặt None."""
+
+
+class FlexibleRequestDraft(Wire):
+    product_query: str = ""
+    category: str | None = None
+    specs: list[SpecConstraint] = Field(default_factory=list)
+    soft: list[SpecConstraint] = Field(default_factory=list)
+    custom_notes: list[str] = Field(default_factory=list)
+    max_total_vnd: int | None = None
+    quantity: int | None = None
+
+
+class _RawFlexibleDraft(BaseModel):
+    product_query: str = ""
+    category: str | None = None
+    specs: list[SpecConstraint] = Field(default_factory=list)
+    soft: list[SpecConstraint] = Field(default_factory=list)
+    custom_notes: list[str] = Field(default_factory=list)
+    max_total_vnd: int | None = None
+    quantity: int | None = None
+
+
+async def parse_request_flexible(
+    llm: LlmProtocol | None,
+    text: str,
+    max_total_vnd: int | None = None,
+) -> FlexibleRequestDraft:
+    """Open-category request parser for the conversational chatbot (never blocks on fixed 4 categories)."""
+    extracted_money = extract_money_amounts_vnd(text)
+    fallback_budget = max_total_vnd if max_total_vnd is not None else (extracted_money[0] if extracted_money else None)
+
+    if llm is None:
+        return FlexibleRequestDraft(product_query=text.strip(), max_total_vnd=fallback_budget)
+
+    parsed = await llm.json(
+        PARSE_FLEXIBLE_PROMPT_ID,
+        PARSE_FLEXIBLE_SYSTEM,
+        text,
+        _RawFlexibleDraft,
+    )
+    if parsed is None:
+        return FlexibleRequestDraft(product_query=text.strip(), max_total_vnd=fallback_budget)
+
+    valid_specs: list[SpecConstraint] = []
+    custom_notes = list(parsed.custom_notes)
+    for spec in parsed.specs:
+        if spec.key in KNOWN_SPEC_KEYS:
+            valid_specs.append(spec)
+        else:
+            custom_notes.append(f"{spec.key} {spec.op} {spec.value}")
+
+    valid_soft = [s for s in parsed.soft if s.key in KNOWN_SPEC_KEYS]
+    category = (parsed.category or "").strip() or None
+    budget = max_total_vnd if max_total_vnd is not None else (
+        extracted_money[0] if extracted_money else (parsed.max_total_vnd if (parsed.max_total_vnd or 0) > 0 else None)
+    )
+    qty = parsed.quantity if parsed.quantity and parsed.quantity >= 1 else None
+
+    return FlexibleRequestDraft(
+        product_query=parsed.product_query.strip() or text.strip(),
+        category=category,
+        specs=valid_specs,
+        soft=valid_soft,
+        custom_notes=custom_notes,
+        max_total_vnd=budget,
+        quantity=qty,
+    )

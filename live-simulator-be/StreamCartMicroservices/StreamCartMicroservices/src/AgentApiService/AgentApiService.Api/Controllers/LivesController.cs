@@ -6,8 +6,126 @@ using Microsoft.AspNetCore.Mvc;
 namespace AgentApiService.Api.Controllers;
 
 public sealed class LivesController(ILivestreamInternalClient livestream, LiveReader reader,
-    IAccountInternalClient accounts, CommentLimiter limiter) : AgentController
+    IAccountInternalClient accounts, IShopInternalClient shops, CommentLimiter limiter) : AgentController
 {
+    private static readonly HashSet<string> ValidStatuses = new(StringComparer.OrdinalIgnoreCase) { "live", "scheduled", "ended" };
+
+    [RequireScope("live.read")]
+    [HttpGet("lives")]
+    public async Task<IActionResult> ListLives(
+        [FromQuery] string? status = "live,scheduled",
+        [FromQuery] Guid? shopId = null,
+        [FromQuery] Guid? hostId = null,
+        [FromQuery] string? q = null,
+        [FromQuery] int limit = 20,
+        CancellationToken ct = default)
+    {
+        var requested = string.IsNullOrWhiteSpace(status)
+            ? new HashSet<string>(new[] { "live", "scheduled" }, StringComparer.OrdinalIgnoreCase)
+            : status.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(s => s.ToLowerInvariant()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (requested.Count == 0 || requested.Any(s => !ValidStatuses.Contains(s)))
+            throw ApiException.InvalidRequest();
+
+        List<Live> all = [];
+        if (shopId is { } sid)
+        {
+            all.AddRange(await livestream.GetShopLives(Grant.AccountId, sid, ct));
+        }
+        else
+        {
+            var tasks = new List<Task<Live[]>>();
+            if (requested.Contains("live"))
+                tasks.Add(livestream.GetActiveLives(Grant.AccountId, ct));
+            if (requested.Contains("scheduled"))
+                tasks.Add(livestream.GetUpcomingLives(Grant.AccountId, ct));
+            if (tasks.Count > 0)
+            {
+                var batches = await Task.WhenAll(tasks);
+                foreach (var batch in batches)
+                    all.AddRange(batch);
+            }
+        }
+
+        var term = q?.Trim();
+        var filtered = all
+            .DistinctBy(l => l.LiveId)
+            .Where(l => requested.Contains(l.Status))
+            .Where(l => hostId is null || l.HostId == hostId)
+            .Where(l => string.IsNullOrEmpty(term) || Matches(l, term))
+            .OrderBy(l => l.Status switch { "live" => 0, "scheduled" => 1, _ => 2 })
+            .ThenByDescending(l => l.Status == "live" ? l.StartedAt ?? DateTime.MinValue : DateTime.MinValue)
+            .ThenBy(l => l.Status == "scheduled" ? l.ScheduledStartTime ?? DateTime.MaxValue : DateTime.MaxValue)
+            .Take(Math.Clamp(limit, 1, 50))
+            .ToArray();
+
+        return Result(new { lives = filtered });
+    }
+
+    [RequireScope("live.read")]
+    [HttpGet("creators")]
+    public async Task<IActionResult> ListCreators(
+        [FromQuery] string? q = null,
+        [FromQuery] int limit = 20,
+        CancellationToken ct = default)
+    {
+        var activeTask = livestream.GetActiveLives(Grant.AccountId, ct);
+        var upcomingTask = livestream.GetUpcomingLives(Grant.AccountId, ct);
+        var shopsTask = shops.ListShops(Grant.AccountId, null, 50, ct);
+        await Task.WhenAll(activeTask, upcomingTask, shopsTask);
+
+        var lives = (await activeTask).Concat(await upcomingTask).DistinctBy(l => l.LiveId).ToArray();
+        var shopMap = (await shopsTask).ToDictionary(s => s.ShopId);
+        var creators = new List<Creator>();
+
+        foreach (var group in lives.Where(l => l.HostId is not null).GroupBy(l => (HostId: l.HostId!.Value, l.ShopId)))
+        {
+            var first = group.First();
+            shopMap.TryGetValue(group.Key.ShopId, out var shop);
+            var tags = group.SelectMany(l => l.Tags).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            creators.Add(new(
+                group.Key.HostId, "host", first.HostName ?? first.ShopName,
+                group.Key.ShopId, first.ShopName, shop?.LogoUrl, shop?.RatingAverage,
+                group.Count(l => l.Status == "live"), group.Count(l => l.Status == "scheduled"), tags));
+        }
+
+        var shopsWithHost = creators.Select(c => c.ShopId).ToHashSet();
+        foreach (var shop in shopMap.Values)
+        {
+            if (shopsWithHost.Contains(shop.ShopId))
+                continue;
+            var shopLives = lives.Where(l => l.ShopId == shop.ShopId).ToArray();
+            var tags = shopLives.SelectMany(l => l.Tags).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            creators.Add(new(
+                shop.ShopId, "shop", shop.ShopName,
+                shop.ShopId, shop.ShopName, shop.LogoUrl, shop.RatingAverage,
+                shopLives.Count(l => l.Status == "live"), shopLives.Count(l => l.Status == "scheduled"), tags));
+        }
+
+        var term = q?.Trim();
+        var filtered = creators
+            .Where(c => string.IsNullOrEmpty(term) || Matches(c, term))
+            .OrderByDescending(c => c.ActiveLiveCount)
+            .ThenByDescending(c => c.UpcomingLiveCount)
+            .ThenByDescending(c => c.Rating ?? 0m)
+            .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(Math.Clamp(limit, 1, 50))
+            .ToArray();
+
+        return Result(new { creators = filtered });
+    }
+
+    private static bool Matches(Live l, string term) =>
+        l.Title.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+        l.ShopName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+        (l.HostName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false) ||
+        l.Tags.Any(t => t.Contains(term, StringComparison.OrdinalIgnoreCase));
+
+    private static bool Matches(Creator c, string term) =>
+        c.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+        c.ShopName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+        c.Tags.Any(t => t.Contains(term, StringComparison.OrdinalIgnoreCase));
+
     [RequireScope("live.read")]
     [HttpGet("lives/{liveId:guid}")]
     public async Task<IActionResult> Live(Guid liveId, CancellationToken ct) =>

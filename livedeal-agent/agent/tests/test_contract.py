@@ -11,6 +11,7 @@ import pytest
 
 from livedeal.models import (
     CartItem,
+    Creator,
     Event,
     GrantInfo,
     Live,
@@ -64,6 +65,12 @@ def test_snapshot_and_cart_items_match_schemas():
         for v in ENDPOINTS[name]["response"]["data"]["vouchers"]:
             has_required(v, "Voucher")
             Voucher.model_validate(v)
+    for live in ENDPOINTS["GET /lives"]["response"]["data"]["lives"]:
+        has_required(live, "Live")
+        Live.model_validate(live)
+    for creator in ENDPOINTS["GET /creators"]["response"]["data"]["creators"]:
+        has_required(creator, "Creator")
+        Creator.model_validate(creator)
 
 
 def test_money_adds_up_and_order_matches_its_quote():

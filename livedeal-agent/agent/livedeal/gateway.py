@@ -35,10 +35,10 @@ ATTRIBUTE_KEYWORDS: dict[str, tuple[str, ...]] = {
     "weight_kg": ("nang", "khoi luong", "can nang", "kg", "ky"),
 }
 
-ASK_SELLER_SYSTEM = """Bạn viết MỘT câu bình luận ngắn gọn, lịch sự bằng tiếng Việt để hỏi người bán livestream về một thông số bị thiếu của sản phẩm.
+ASK_SELLER_SYSTEM = """Bạn viết MỘT câu bình luận ngắn gọn, lịch sự bằng tiếng Việt để hỏi người bán livestream về thông số bị thiếu của sản phẩm.
 Quy tắc bắt buộc:
 - Phải nêu rõ tên (hoặc mã) sản phẩm được cung cấp.
-- Chỉ hỏi đúng thông số được yêu cầu.
+- Chỉ hỏi đúng các thông số được yêu cầu.
 - Độ dài 10 đến 150 ký tự.
 - KHÔNG nhắc bất kỳ số tiền, giá cả, số điện thoại, đường link nào.
 - KHÔNG chứa từ khóa giao dịch như "mua", "đặt", "chốt", "chuyển khoản"."""
@@ -80,9 +80,17 @@ class _ComposedQuestion(BaseModel):
     question: str
 
 
-def fallback_question(item: CartItem, attribute: str) -> str:
-    label = ATTRIBUTE_LABEL.get(attribute, attribute)
-    return f"Shop ơi, {item.name} {label} ạ?"
+def _normalize_attrs(attribute: str | list[str]) -> list[str]:
+    if isinstance(attribute, str):
+        return [attribute]
+    return [a for a in attribute if a][:2]
+
+
+def fallback_question(item: CartItem, attribute: str | list[str]) -> str:
+    attrs = _normalize_attrs(attribute)
+    labels = [ATTRIBUTE_LABEL.get(a, a) for a in attrs]
+    joined = " và ".join(labels) if len(labels) > 1 else labels[0]
+    return f"Shop ơi, {item.name} {joined} ạ?"
 
 
 def _contains_product_name(plain_text: str, item: CartItem) -> bool:
@@ -101,7 +109,7 @@ def _contains_product_name(plain_text: str, item: CartItem) -> bool:
     return bool(name_words) and f" {name_words[0]} " in padded
 
 
-def question_allowed(text: str, item: CartItem, attribute: str) -> bool:
+def question_allowed(text: str, item: CartItem, attribute: str | list[str]) -> bool:
     """Deterministic safety and relevance filter for AI-composed seller questions (spec 8.7)."""
     cleaned = text.strip()
     if not (10 <= len(cleaned) <= 150):
@@ -119,34 +127,37 @@ def question_allowed(text: str, item: CartItem, attribute: str) -> bool:
     if not _contains_product_name(plain, item):
         return False
 
-    keywords = ATTRIBUTE_KEYWORDS.get(attribute)
-    if keywords:
-        if not any(re.search(rf"\b{re.escape(kw)}\b", plain) for kw in keywords):
-            return False
+    for attr in _normalize_attrs(attribute):
+        keywords = ATTRIBUTE_KEYWORDS.get(attr)
+        if keywords:
+            if not any(re.search(rf"\b{re.escape(kw)}\b", plain) for kw in keywords):
+                return False
     return True
 
 
 async def compose_question(
     llm: LlmProtocol | None,
     item: CartItem,
-    attribute: str,
+    attribute: str | list[str],
     recent_speech: list[str],
     *,
     llm_calls: int = 0,
     max_llm_calls: int | None = None,
 ) -> tuple[str, str]:
-    """Composes a seller question using ONLY item.name, attribute label, and up to 2 recent seller utterances.
+    """Composes a seller question using ONLY item.name, attribute label(s), and up to 2 recent seller utterances.
 
     Returns (question_text, source) where source is 'model' or 'fallback'.
     """
+    attrs = _normalize_attrs(attribute)
     if llm is None or (max_llm_calls is not None and llm_calls >= max_llm_calls):
-        return fallback_question(item, attribute), "fallback"
+        return fallback_question(item, attrs), "fallback"
 
-    label = ATTRIBUTE_LABEL.get(attribute, attribute)
+    labels = [ATTRIBUTE_LABEL.get(a, a) for a in attrs]
+    label_text = " và ".join(labels) if len(labels) > 1 else labels[0]
     context_lines = [s.strip() for s in recent_speech[-2:] if s and s.strip()]
     user_lines = [
         f"Sản phẩm: {item.name}",
-        f"Thông số cần hỏi: {label}",
+        f"Thông số cần hỏi: {label_text}",
     ]
     if context_lines:
         user_lines.append("Lời người bán gần nhất:")
@@ -159,9 +170,9 @@ async def compose_question(
         "\n".join(user_lines),
         _ComposedQuestion,
     )
-    if res is not None and res.question and question_allowed(res.question, item, attribute):
+    if res is not None and res.question and question_allowed(res.question, item, attrs):
         return res.question.strip(), "model"
-    return fallback_question(item, attribute), "fallback"
+    return fallback_question(item, attrs), "fallback"
 
 
 class ToolGateway:
@@ -191,7 +202,7 @@ class ToolGateway:
         self,
         state: dict[str, Any],
         item: CartItem,
-        attribute: str,
+        attribute: str | list[str],
     ) -> tuple[ActionResult, dict[str, Any]]:
         task: ShoppingTask = state["task"]
         if state.get("stopped"):
@@ -200,23 +211,41 @@ class ToolGateway:
             return ActionResult(status="REJECTED", code="PERMISSION_DENIED"), {}
 
         world: WorldModel = state.get("world") or WorldModel()
-        if world.pinned != item.live_product_id:
+        allowed_unpinned = set(state.get("allowed_unpinned_ids") or [])
+        is_targeted = (
+            task.product.target_live_product_id == item.live_product_id
+            or item.live_product_id in allowed_unpinned
+        )
+        if world.pinned != item.live_product_id and not is_targeted:
             return ActionResult(status="REJECTED", code="ITEM_NOT_PINNED"), {}
+
+        attrs = _normalize_attrs(attribute)
+        if not attrs:
+            return ActionResult(status="REJECTED", code="NO_ATTRIBUTE"), {}
 
         questions: list[Question] = list(state.get("questions") or [])
         if len(questions) >= task.limits.max_questions:
             return ActionResult(status="REJECTED", code="MAX_QUESTIONS_REACHED"), {}
 
-        same_attr_count = sum(
-            1 for q in questions if q.live_product_id == item.live_product_id and q.attribute == attribute
-        )
-        if same_attr_count >= 2:
+        def _q_attrs(q: Question) -> set[str]:
+            return set(q.attributes) if q.attributes else {q.attribute}
+
+        counts = {
+            a: sum(1 for q in questions if q.live_product_id == item.live_product_id and a in _q_attrs(q))
+            for a in attrs
+        }
+        if any(c >= 2 for c in counts.values()):
             return ActionResult(status="REJECTED", code="MAX_ATTRIBUTE_QUESTIONS"), {}
 
         now = self._now()
         if questions:
-            last_asked = max(q.asked_at for q in questions)
-            if (now - last_asked).total_seconds() < task.limits.question_cooldown_s:
+            last_q = max(questions, key=lambda q: q.asked_at)
+            cooldown = (
+                task.limits.question_cooldown_after_answer_s
+                if last_q.status == "answered"
+                else task.limits.question_cooldown_s
+            )
+            if (now - last_q.asked_at).total_seconds() < cooldown:
                 return ActionResult(status="REJECTED", code="COOLDOWN_ACTIVE"), {}
 
         llm_calls = int(state.get("llm_calls") or 0)
@@ -225,7 +254,7 @@ class ToolGateway:
         text, source = await compose_question(
             self.llm if can_use_llm else None,
             item,
-            attribute,
+            attrs,
             recent_speech,
             llm_calls=llm_calls,
             max_llm_calls=task.limits.max_llm_calls,
@@ -236,19 +265,22 @@ class ToolGateway:
         if state.get("stopped"):
             return ActionResult(status="REJECTED", code="TASK_STOPPED"), {}
 
-        n = same_attr_count + 1
-        idem_key = f"ask:{task.task_id}:{item.live_product_id}:{attribute}:{n}"
+        primary_attr = attrs[0]
+        attr_key = "+".join(attrs)
+        n = max(counts.values()) + 1
+        idem_key = f"ask:{task.task_id}:{item.live_product_id}:{attr_key}:{n}"
         try:
             resp = await self.client.post_comment(task.live_id, text, idem_key)
         except PlatformError as exc:
             status = "TRANSIENT_ERROR" if exc.code in ("RATE_LIMITED", "NETWORK_ERROR") or exc.status >= 500 else "REJECTED"
-            await self._log(task.task_id, f"ASK_SELLER_{status}", {"code": exc.code, "source": source, "attribute": attribute})
+            await self._log(task.task_id, f"ASK_SELLER_{status}", {"code": exc.code, "source": source, "attribute": primary_attr, "attributes": attrs})
             return ActionResult(status=status, code=exc.code, data=exc.data), {"llm_calls": new_llm_calls}
 
         question = Question(
             question_id=f"q_{uuid.uuid4().hex[:8]}",
             live_product_id=item.live_product_id,
-            attribute=attribute,
+            attribute=primary_attr,
+            attributes=attrs,
             text=text,
             comment_id=resp.get("commentId"),
             asked_at=now,
@@ -259,7 +291,8 @@ class ToolGateway:
             "ASK_SELLER_SENT",
             {
                 "live_product_id": item.live_product_id,
-                "attribute": attribute,
+                "attribute": primary_attr,
+                "attributes": attrs,
                 "source": source,
                 "text": text,
                 "idem_key": idem_key,

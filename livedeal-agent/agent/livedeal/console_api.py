@@ -13,7 +13,8 @@ from urllib.parse import urlencode
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Depends, FastAPI, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import select, update
@@ -103,6 +104,7 @@ SENTENCES = {
     ("act", "USER_REJECTED_STOP"): "Bạn đã từ chối và dừng task",
     ("send_order", "ORDER_UNSUPPORTED"): "Nền tảng chưa hỗ trợ đặt đơn này",
     ("listener", "STT_ERROR"): "Không chuyển được giọng nói thành chữ",
+    ("listener", "LISTENER_CONNECTED"): "Đã kết nối âm thanh live, đang nghe người bán nói",
     ("listener", "LISTENER_DISCONNECTED"): "Mất kết nối âm thanh, đang nối lại",
     ("listener", "MEDIA_TOKEN_ERROR"): "Chưa vào được kênh âm thanh của live",
     ("listener", "LISTEN_CAP_REACHED"): "Đã nghe đủ thời gian tối đa",
@@ -170,6 +172,8 @@ def describe(node: str, reason_code: str, evidence: list[str], data: dict) -> st
         return "Chưa thêm được vào giỏ, vẫn đặt đơn được"
     if (node, reason_code) == ("perceive", "SPEECH_FACTS_EXTRACTED") and evidence:
         return f"Người bán: “{evidence[0].split(':', 1)[-1]}”"
+    if (node, reason_code) == ("perceive", "SPEECH_APPROX_OBSERVED") and evidence:
+        return f"Người bán nói ước lượng: “{evidence[0].split(':', 1)[-1]}”"
     if (node, reason_code) == ("act", "PROPOSE_CARD") and data.get("total") is not None:
         voucher = f", đã áp mã {data['voucher']}" if data.get("voucher") else ""
         return f"Đạt điều kiện: tổng {money(data['total'])}{voucher}. Chờ bạn xác nhận"
@@ -310,6 +314,17 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
 
     app = FastAPI(title="LiveHunt Console", lifespan=lifespan, docs_url=None, redoc_url=None)
 
+    origins = [o.strip().rstrip("/") for o in settings.allowed_embed_origins.split(",") if o.strip()]
+    if web_url.startswith(("http://", "https://")) and web_url not in origins:
+        origins.append(web_url)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+
     @app.exception_handler(ApiError)
     async def api_error(_, error: ApiError):
         return JSONResponse({"code": error.code, "message": error.message}, status_code=error.status)
@@ -322,10 +337,12 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
 
     @app.middleware("http")
     async def json_only(request: Request, call_next):
-        # A cross-site page can post a form with our cookie, but not application/json without CORS.
-        if request.method in ("POST", "PUT", "PATCH", "DELETE") and \
-                not request.headers.get("content-type", "").startswith("application/json"):
-            return JSONResponse({"code": "JSON_REQUIRED", "message": "Chỉ nhận JSON"}, status_code=415)
+        # A cross-site page can post a form with our cookie, but not application/json or Authorization: Bearer.
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            has_bearer = request.headers.get("authorization", "").lower().startswith("bearer ")
+            is_json = request.headers.get("content-type", "").startswith("application/json")
+            if not is_json and not (has_bearer and request.method == "DELETE"):
+                return JSONResponse({"code": "JSON_REQUIRED", "message": "Chỉ nhận JSON"}, status_code=415)
         return await call_next(request)
 
     # ---- session -------------------------------------------------------
@@ -348,11 +365,15 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         response.set_cookie(name, value, max_age=max_age, httponly=True, secure=True, samesite="lax")
 
     @app.get("/api/connect/start")
-    async def connect_start():
+    async def connect_start(mode: str = ""):
         state = secrets.token_urlsafe(24)
         query = urlencode({"app": settings.agent_client_id, "state": state})
         response = RedirectResponse(f"{web_url}/connect-agent?{query}", status_code=303)
         cookie(response, "connect_state", state, 600)
+        if mode == "popup":
+            cookie(response, "connect_mode", "popup", 600)
+        else:
+            response.delete_cookie("connect_mode")
         return response
 
     @app.get("/api/connect/callback")
@@ -360,6 +381,7 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         expected = request.cookies.get("connect_state", "")
         if not expected or not secrets.compare_digest(expected.encode(), state.encode()):
             raise ApiError(400, "BAD_STATE", "Yêu cầu kết nối không hợp lệ, hãy thử lại")
+        is_popup = request.cookies.get("connect_mode") == "popup"
         # This is a page the user lands on: send a refusal or a bad code back to the Console, not as raw JSON.
         failed = RedirectResponse("/?error=connect", status_code=303)
         if not code:
@@ -377,9 +399,23 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             # A new connection of the same account takes over its tasks, or a running one could never be stopped.
             older = select(Grant.id).where(Grant.account_id == info.account_id, Grant.id != grant.id)
             await s.execute(update(Task).where(Task.grant_id.in_(older)).values(grant_id=grant.id))
-        response = RedirectResponse("/", status_code=303)
-        cookie(response, "session", cipher.encrypt(grant.id.encode()).decode(), SESSION_SECONDS)
+        session_token = cipher.encrypt(grant.id.encode()).decode()
+        if is_popup:
+            # Same-origin postMessage back to the LiveHunt iframe opener; host platform never sees sessionToken.
+            payload_json = json.dumps({"type": "livehunt:connected", "sessionToken": session_token})
+            html = (
+                "<!doctype html><html lang='vi'><head><meta charset='utf-8'><title>Đã kết nối LiveHunt</title></head>"
+                "<body style='font-family:system-ui;padding:24px;text-align:center'>"
+                "<p>✅ Đã kết nối tài khoản với LiveHunt Agent! Cửa sổ này sẽ tự đóng...</p>"
+                f"<script>try{{if(window.opener){{window.opener.postMessage({payload_json}, window.location.origin);}}}}catch(e){{}}setTimeout(function(){{window.close();}},300);</script>"
+                "</body></html>"
+            )
+            response = HTMLResponse(html)
+        else:
+            response = RedirectResponse("/", status_code=303)
+        cookie(response, "session", session_token, SESSION_SECONDS)
         response.delete_cookie("connect_state")
+        response.delete_cookie("connect_mode")
         return response
 
     @app.get("/api/me")
@@ -634,11 +670,33 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
 
         return StreamingResponse(rows(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
-    # ---- pages ---------------------------------------------------------
+    # ---- LiveHunt Public Client API (/api/v1/*) ------------------------
+
+    from livedeal.chat_api import register_chat_routes
+
+    register_chat_routes(app, db=db, runtime=runtime, cipher=cipher, client_for=client_for)
+
+    # ---- pages & SDK ---------------------------------------------------
 
     @app.get("/")
     async def index():
+        return FileResponse(STATIC / "widget.html")
+
+    @app.get("/widget")
+    async def widget():
+        return FileResponse(STATIC / "widget.html")
+
+    @app.get("/console")
+    async def console_legacy():
         return FileResponse(STATIC / "index.html")
+
+    @app.get("/sdk/livehunt.js")
+    async def sdk_script():
+        return FileResponse(
+            STATIC / "sdk" / "livehunt.js",
+            media_type="application/javascript; charset=utf-8",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app

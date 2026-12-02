@@ -248,6 +248,7 @@ class Listener:
         on_cap_reached: Callable[[], Awaitable[Any]] | None = None,
         trace: Any = None,
         task_id: str | None = None,
+        on_status: Callable[[str], None] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     ):
@@ -262,9 +263,17 @@ class Listener:
         self._on_cap_reached = on_cap_reached
         self._trace = trace
         self._task_id = task_id
+        self._on_status = on_status
         self._now = now
         self._sleep = sleep
         self.stop_reason: str | None = None
+
+    def _set_status(self, status: str) -> None:
+        if self._on_status is not None:
+            try:
+                self._on_status(status)
+            except Exception:
+                pass
 
     async def _log_trace(self, reason_code: str, data: dict[str, Any] | None = None) -> None:
         if self._trace is not None and self._task_id is not None:
@@ -299,77 +308,89 @@ class Listener:
         started = listen_started_at or self._now()
         retries = 0
         room_failures = 0
-        while stop_event is None or not stop_event.is_set():
-            if self._cap_exceeded(started):
-                self.stop_reason = "LISTEN_CAP_REACHED"
-                await self._log_trace("LISTEN_CAP_REACHED", {"max_listen_minutes": self.max_listen_minutes})
-                if self._on_cap_reached is not None:
-                    await self._on_cap_reached()
-                return
-
-            try:
-                token_info = await self.client.get_media_token(live_id)
-            except PlatformError as exc:
-                if exc.status == 401 or exc.code in ("GRANT_REVOKED", "GRANT_EXPIRED"):
-                    self.stop_reason = exc.code
-                    await self._log_trace("LISTENER_STOPPED_AUTH", {"code": exc.code})
+        try:
+            while stop_event is None or not stop_event.is_set():
+                if self._cap_exceeded(started):
+                    self.stop_reason = "LISTEN_CAP_REACHED"
+                    await self._log_trace("LISTEN_CAP_REACHED", {"max_listen_minutes": self.max_listen_minutes})
+                    if self._on_cap_reached is not None:
+                        await self._on_cap_reached()
                     return
-                await self._log_trace("MEDIA_TOKEN_ERROR", {"code": exc.code})
-                retries += 1
-                await self._sleep(min(2.0, 0.5 * retries))
-                continue
-            except asyncio.CancelledError:
-                return
-            except Exception as exc:
-                await self._log_trace("MEDIA_TOKEN_ERROR", {"error": str(exc)})
-                retries += 1
-                await self._sleep(min(2.0, 0.5 * retries))
-                continue
 
-            retries = 0
-            room = self._room_factory()
-            vad = VadSegmenter(
-                rms_threshold=self.rms_threshold,
-                silence_ms=self.silence_ms,
-                max_utterance_s=self.max_utterance_s,
-            )
-            heard = False
-            try:
-                async for chunk in room.connect_and_stream(token_info):
-                    heard = True
-                    room_failures = 0
-                    if stop_event is not None and stop_event.is_set():
-                        break
-                    if chunk.participant_identity is not None and chunk.participant_identity != token_info.host_identity:
-                        continue
-                    if self._cap_exceeded(started):
-                        self.stop_reason = "LISTEN_CAP_REACHED"
-                        await self._log_trace("LISTEN_CAP_REACHED", {"max_listen_minutes": self.max_listen_minutes})
-                        if self._on_cap_reached is not None:
-                            await self._on_cap_reached()
+                self._set_status("connecting")
+                try:
+                    token_info = await self.client.get_media_token(live_id)
+                except PlatformError as exc:
+                    if exc.status == 401 or exc.code in ("GRANT_REVOKED", "GRANT_EXPIRED"):
+                        self.stop_reason = exc.code
+                        self._set_status("stopped")
+                        await self._log_trace("LISTENER_STOPPED_AUTH", {"code": exc.code})
                         return
-                    seg = vad.push(chunk)
-                    if seg is not None:
-                        await self._handle_segment(seg)
-                if not heard:
-                    # Connected and closed with no audio at all: as bad as a failed connect.
-                    room_failures += 1
-                tail = vad.flush()
-                if tail is not None and (stop_event is None or not stop_event.is_set()) and not self._cap_exceeded(started):
-                    await self._handle_segment(tail)
-            except asyncio.CancelledError:
-                return
-            except Exception as exc:
-                log.warning("Listener room error on live %s: %s", live_id, exc)
-                await self._log_trace("LISTENER_DISCONNECTED", {"error": str(exc)})
-                room_failures += 1
-            finally:
-                close_fn = getattr(room, "close", None)
-                if close_fn is not None:
-                    res = close_fn()
-                    if asyncio.iscoroutine(res):
-                        await res
+                    self._set_status("disconnected")
+                    await self._log_trace("MEDIA_TOKEN_ERROR", {"code": exc.code})
+                    retries += 1
+                    await self._sleep(min(2.0, 0.5 * retries))
+                    continue
+                except asyncio.CancelledError:
+                    return
+                except Exception as exc:
+                    self._set_status("disconnected")
+                    await self._log_trace("MEDIA_TOKEN_ERROR", {"error": str(exc)})
+                    retries += 1
+                    await self._sleep(min(2.0, 0.5 * retries))
+                    continue
 
-            if stop_event is not None and stop_event.is_set():
-                return
-            await self._sleep(min(5.0, 0.5 * 2 ** room_failures) if room_failures else 0.5)
+                retries = 0
+                room = self._room_factory()
+                vad = VadSegmenter(
+                    rms_threshold=self.rms_threshold,
+                    silence_ms=self.silence_ms,
+                    max_utterance_s=self.max_utterance_s,
+                )
+                heard = False
+                try:
+                    async for chunk in room.connect_and_stream(token_info):
+                        if not heard:
+                            heard = True
+                            room_failures = 0
+                            self._set_status("listening")
+                            await self._log_trace("LISTENER_CONNECTED", {"live_id": live_id, "host_identity": token_info.host_identity})
+                        if stop_event is not None and stop_event.is_set():
+                            break
+                        if chunk.participant_identity is not None and chunk.participant_identity != token_info.host_identity:
+                            continue
+                        if self._cap_exceeded(started):
+                            self.stop_reason = "LISTEN_CAP_REACHED"
+                            await self._log_trace("LISTEN_CAP_REACHED", {"max_listen_minutes": self.max_listen_minutes})
+                            if self._on_cap_reached is not None:
+                                await self._on_cap_reached()
+                            return
+                        seg = vad.push(chunk)
+                        if seg is not None:
+                            await self._handle_segment(seg)
+                    if not heard:
+                        # Connected and closed with no audio at all: as bad as a failed connect.
+                        self._set_status("disconnected")
+                        room_failures += 1
+                    tail = vad.flush()
+                    if tail is not None and (stop_event is None or not stop_event.is_set()) and not self._cap_exceeded(started):
+                        await self._handle_segment(tail)
+                except asyncio.CancelledError:
+                    return
+                except Exception as exc:
+                    log.warning("Listener room error on live %s: %s", live_id, exc)
+                    self._set_status("disconnected")
+                    await self._log_trace("LISTENER_DISCONNECTED", {"error": str(exc)})
+                    room_failures += 1
+                finally:
+                    close_fn = getattr(room, "close", None)
+                    if close_fn is not None:
+                        res = close_fn()
+                        if asyncio.iscoroutine(res):
+                            await res
+
+                if stop_event is not None and stop_event.is_set():
+                    return
+                await self._sleep(min(5.0, 0.5 * 2 ** room_failures) if room_failures else 0.5)
+        finally:
+            self._set_status("stopped")

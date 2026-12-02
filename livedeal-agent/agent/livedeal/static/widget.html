@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LiveHunt — Trợ lý săn deal livestream</title>
+  <link rel="stylesheet" href="/static/widget.css">
+</head>
+<body>
+  <div id="shell" class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">🤖</span>
+        <div>
+          <div class="brand-title">LiveHunt AI Agent</div>
+          <div id="subtitle" class="brand-sub">Săn deal · Đề xuất lịch live · KOL/KOC</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <a id="legacy-link" class="icon-btn" href="/console" title="Mở Console form cũ" hidden>⚙</a>
+        <button id="close-embed" type="button" class="icon-btn" title="Đóng" hidden>✕</button>
+      </div>
+    </header>
+
+    <div id="tabs" class="tabs" hidden>
+      <button type="button" class="tab active" data-tab="chat">💬 Trò chuyện</button>
+      <button type="button" class="tab" data-tab="creators">⭐ KOL/KOC <span id="fav-badge" class="badge">0</span></button>
+    </div>
+
+    <div id="task-bar" class="task-bar" hidden>
+      <div class="task-bar-top">
+        <div class="task-bar-info">
+          <span id="task-dot" class="pulse"></span>
+          <span id="task-bar-text">Đang theo dõi live...</span>
+        </div>
+        <div class="task-bar-right">
+          <span id="task-audio-pill" class="pill audio-off" hidden>🎧 Đang nối tiếng</span>
+          <button id="task-bar-stop" type="button" class="chip danger small">⏹ Ngưng task</button>
+        </div>
+      </div>
+      <div id="task-bar-detail" class="task-bar-detail" hidden>
+        <div id="task-meta-line" class="task-meta-line" hidden></div>
+        <div id="task-question-line" class="task-question-line" hidden></div>
+        <div id="task-speech-line" class="task-speech-line" hidden></div>
+      </div>
+    </div>
+
+    <section id="connect-view" class="connect-view" hidden>
+      <div class="connect-card">
+        <div class="connect-hero">🛍️</div>
+        <h2>Kết nối tài khoản với LiveHunt</h2>
+        <p>Cho phép LiveHunt xem lịch live, tìm sản phẩm, hỏi shop bằng nhãn 🤖 và đặt đơn COD trong đúng hạn mức bạn chọn.</p>
+        <p id="connect-err" class="alert" hidden>Kết nối chưa thành công, vui lòng thử lại.</p>
+        <button id="connect-btn" type="button" class="btn primary full">Kết nối tài khoản nền tảng</button>
+        <p class="hint">Bạn có thể thu hồi quyền bất cứ lúc nào trên nền tảng.</p>
+      </div>
+    </section>
+
+    <main id="chat-view" class="chat-view" hidden>
+      <div id="address-warn" class="banner" hidden>
+        Chưa có địa chỉ giao hàng mặc định trên nền tảng. Thêm địa chỉ để Agent đặt được đơn COD.
+      </div>
+      <div id="messages" class="messages" aria-live="polite"></div>
+      <div id="quick-bar" class="quick-bar">
+        <button id="quick-stop-pill" type="button" class="quick-pill danger" hidden>⏹ Ngưng task</button>
+        <button type="button" class="quick-pill" data-action="discover_lives">🔴 Live &amp; Lịch phát</button>
+        <button type="button" class="quick-pill" data-action="discover_creators">⭐ KOL/KOC</button>
+        <button type="button" class="quick-pill" data-action="discover_products">🔍 Gợi ý deal</button>
+      </div>
+      <form id="composer" class="composer">
+        <input id="input" type="text" maxlength="800" autocomplete="off" placeholder="Nhắn món muốn săn, ngân sách hoặc hỏi lịch live...">
+        <button id="send-btn" type="submit" class="btn primary">Gửi</button>
+      </form>
+    </main>
+
+    <section id="creators-view" class="creators-view" hidden>
+      <div class="creators-search">
+        <input id="creator-q" type="search" placeholder="Tìm KOL/KOC hoặc shop yêu thích...">
+        <button id="creator-search-btn" type="button" class="btn ghost">Tìm</button>
+      </div>
+      <div id="creators-list" class="creators-list"></div>
+    </section>
+  </div>
+  <script src="/static/widget.js"></script>
+</body>
+</html>

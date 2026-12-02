@@ -5,17 +5,49 @@ namespace AgentApiService.Infrastructure.Clients;
 
 public sealed class LivestreamInternalClient(HttpClient http, InternalJwt jwt) : PlatformHttp(http, jwt), ILivestreamInternalClient
 {
-    public async Task<Live> GetLive(Guid account, Guid live, CancellationToken ct)
+    public async Task<Live> GetLive(Guid account, Guid live, CancellationToken ct) =>
+        ReadLive(await Get(account, $"/api/livestreams/{live}", ct), live);
+
+    public async Task<Live[]> GetActiveLives(Guid account, CancellationToken ct) =>
+        (await Get(account, "/api/livestreams/active", ct)).List("lives", x => ReadLive(x, null));
+
+    public async Task<Live[]> GetUpcomingLives(Guid account, CancellationToken ct) =>
+        (await Get(account, "/api/livestreams/upcoming", ct)).List("lives", x => ReadLive(x, null));
+
+    public async Task<Live[]> GetShopLives(Guid account, Guid shop, CancellationToken ct) =>
+        (await Get(account, $"/api/livestreams/shop/{shop}", ct)).List("lives", x => ReadLive(x, null));
+
+    private static Live ReadLive(JsonElement data, Guid? fallbackId)
     {
-        var data = await Get(account, $"/api/livestreams/{live}", ct);
+        var liveId = data.Either("liveId", "id").OptionalGuid() ?? fallbackId ?? throw ApiException.Unavailable();
         var start = data.Either("startedAt", "actualStartTime").OptionalDate();
         var end = data.Either("endedAt", "actualEndTime").OptionalDate();
+        var scheduled = data.Field("scheduledStartTime").OptionalDate();
         var status = data.Field("status").Text() ?? (data.Field("status").As<bool>() ? "live" :
             end is null ? "scheduled" : "ended");
         if (status is not ("live" or "scheduled" or "ended"))
             throw ApiException.Unavailable();
-        return new(live, data.Field("shopId").As<Guid>(), data.Field("shopName").Text() ?? "",
-            data.Field("title").As<string>(), status, start, end);
+        var hostId = data.Either("hostId", "livestreamHostId").OptionalGuid();
+        var hostName = data.Either("hostName", "livestreamHostName").Text();
+        if (string.IsNullOrWhiteSpace(hostName))
+            hostName = null;
+        var thumb = data.Field("thumbnailUrl").Text();
+        if (string.IsNullOrWhiteSpace(thumb))
+            thumb = null;
+        return new(liveId, data.Field("shopId").As<Guid>(), data.Field("shopName").Text() ?? "",
+            hostId, hostName, data.Field("title").As<string>(), status, scheduled, start, end,
+            thumb, ParseTags(data.Field("tags")));
+    }
+
+    private static string[] ParseTags(JsonElement field)
+    {
+        if (field.ValueKind == JsonValueKind.Array)
+            return field.EnumerateArray().Select(x => x.Text()?.Trim()).Where(s => !string.IsNullOrEmpty(s)).Select(s => s!).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var raw = field.Text();
+        if (string.IsNullOrWhiteSpace(raw))
+            return [];
+        return raw.Split([',', ';', '#'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(s => s.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     public async Task<LiveProduct[]> GetProducts(Guid account, Guid live, CancellationToken ct) =>

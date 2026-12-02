@@ -4,6 +4,7 @@ import Navigation from "./components/Navigation";
 import NotificationsProvider from "@/lib/NotificationContext";
 import { Suspense } from "react";
 import LoadingScreen from "@/components/common/LoadingScreen";
+import LiveHuntEmbed from "@/components/common/LiveHuntEmbed";
 
 export default async function LayoutCustomer({
   children,
@@ -37,6 +38,7 @@ export default async function LayoutCustomer({
         <Footer />
       </div>
       <NotificationsProvider />
+      <LiveHuntEmbed />
     </CartProvider>
   );
 }

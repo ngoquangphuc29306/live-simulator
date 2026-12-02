@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from livedeal.models import (
     CartItem,
+    Creator,
     Event,
     GrantInfo,
     Live,
@@ -86,6 +87,32 @@ class AgentApiClient:
 
     async def resolve_link(self, url: str) -> ResolvedLink:
         return ResolvedLink.model_validate(await self._request("POST", "/links/resolve", json={"url": url}))
+
+    async def list_lives(
+        self,
+        *,
+        status: str = "live,scheduled",
+        shop_id: str | None = None,
+        host_id: str | None = None,
+        q: str | None = None,
+        limit: int = 20,
+    ) -> list[Live]:
+        params: dict[str, str | int] = {"status": status, "limit": limit}
+        if shop_id:
+            params["shopId"] = shop_id
+        if host_id:
+            params["hostId"] = host_id
+        if q:
+            params["q"] = q
+        data = await self._request("GET", "/lives", params=params)
+        return [Live.model_validate(item) for item in data["lives"]]
+
+    async def list_creators(self, *, q: str | None = None, limit: int = 20) -> list[Creator]:
+        params: dict[str, str | int] = {"limit": limit}
+        if q:
+            params["q"] = q
+        data = await self._request("GET", "/creators", params=params)
+        return [Creator.model_validate(item) for item in data["creators"]]
 
     async def get_live(self, live_id: str) -> Live:
         return Live.model_validate(await self._request("GET", f"/lives/{live_id}"))

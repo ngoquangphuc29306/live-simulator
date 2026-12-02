@@ -6,7 +6,7 @@ import logging
 import uuid
 from collections.abc import Callable
 from contextlib import AsyncExitStack
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from cryptography.fernet import Fernet
@@ -107,11 +107,35 @@ def adapt_state_for_console(raw: dict[str, Any] | None) -> dict[str, Any] | None
 
     if user_question is not None:
         perm = (user_question.get("data") or {}).get("permission")
-        text = _PERMISSION_PROMPT.get(perm or "", user_question.get("reason_code", "Cần bạn xác nhận"))
+        reason = user_question.get("reason_code", "")
+        data = user_question.get("data") or {}
+        if perm:
+            text = _PERMISSION_PROMPT.get(perm, reason or "Cần bạn xác nhận")
+        elif reason == "PICK_TARGET_PRODUCT":
+            text = "Shop chưa ghim sản phẩm phù hợp. Bạn muốn săn đích danh mẫu nào trong giỏ live?"
+        elif reason == "CONFIRM_APPROX_FACT":
+            obs = data.get("observation") or {}
+            quote = obs.get("quote", "")
+            item_name = data.get("item_name", "sản phẩm")
+            text = f"Người bán nói về {item_name}: “{quote}” (ước lượng, chưa chốt chắc). Bạn muốn chấp nhận hay để mình hỏi lại shop?"
+        elif reason == "OVER_BUDGET_OPTIONS":
+            item_name = data.get("name", "sản phẩm")
+            total = int(data.get("total") or 0)
+            delta = int(data.get("delta") or 0)
+            text = f"{item_name} đạt đủ thông số nhưng tổng {total:,}đ (vượt ngân sách {delta:,}đ). Bạn muốn chờ mã giảm giá hay nâng ngân sách?".replace(",", ".")
+        elif reason == "OUT_OF_QUESTIONS_OPTIONS":
+            item_name = data.get("name", "sản phẩm")
+            text = f"Đã hỏi hết lượt cho {item_name} nhưng shop chưa trả lời đủ. Bạn muốn tiếp tục nghe hay dừng task?"
+        else:
+            text = reason or "Cần bạn xác nhận"
         view["question_for_user"] = {
             "question_id": user_question.get("question_id", ""),
+            "reason_code": reason,
             "text": text,
             "permission": perm,
+            "live_product_id": user_question.get("live_product_id"),
+            "attribute": user_question.get("attribute"),
+            "data": data,
         }
 
     if order is not None:
@@ -122,6 +146,52 @@ def adapt_state_for_console(raw: dict[str, Any] | None) -> dict[str, Any] | None
             "total": order.get("total", 0),
             "status": order.get("status", "Pending"),
         }
+
+    # Live watching & shop interaction activity summary (consumed by Chatbot Widget / SDK)
+    questions = list(raw.get("questions") or [])
+    recent_speech = [s for s in (raw.get("recent_speech") or []) if isinstance(s, str) and s.strip()]
+    reply_timeout_s = task.limits.reply_timeout_s if task is not None else 45
+    waiting_q = next((q for q in reversed(questions) if getattr(q, "status", None) == "waiting"), None)
+    last_q = questions[-1] if questions else None
+    pinned_item = world.cart.get(world.pinned) if world.pinned else None
+    target_lp_id = task.product.target_live_product_id if task is not None else None
+    target_item = world.cart.get(target_lp_id) if target_lp_id else None
+
+    pending_q_view = None
+    if waiting_q is not None:
+        q_item = world.cart.get(waiting_q.live_product_id)
+        asked_at = waiting_q.asked_at if waiting_q.asked_at.tzinfo else waiting_q.asked_at.replace(tzinfo=UTC)
+        pending_q_view = {
+            "question_id": waiting_q.question_id,
+            "text": waiting_q.text,
+            "item_name": q_item.name if q_item else candidate_name,
+            "attributes": list(waiting_q.attributes) if waiting_q.attributes else [waiting_q.attribute],
+            "asked_at": asked_at.isoformat(),
+            "timeout_at": (asked_at + timedelta(seconds=reply_timeout_s)).isoformat(),
+        }
+
+    last_q_view = None
+    if last_q is not None:
+        asked_at = last_q.asked_at if last_q.asked_at.tzinfo else last_q.asked_at.replace(tzinfo=UTC)
+        last_q_view = {
+            "question_id": last_q.question_id,
+            "text": last_q.text,
+            "status": last_q.status,
+            "asked_at": asked_at.isoformat(),
+        }
+
+    view["live_activity"] = {
+        "live_id": task.live_id if task is not None else None,
+        "live_status": world.live_status,
+        "pinned_name": pinned_item.name if pinned_item else None,
+        "target_name": target_item.name if target_item else (task.product.query if task is not None else None),
+        "questions_asked": len(questions),
+        "max_questions": task.limits.max_questions if task is not None else 3,
+        "pending_question": pending_q_view,
+        "last_question": last_q_view,
+        "last_seller_speech": recent_speech[-1] if recent_speech else None,
+        "recent_speech": recent_speech[-3:],
+    }
 
     return view
 
@@ -347,10 +417,30 @@ class LiveConsoleRuntime:
         sup = self._ensure_supervisor()
         raw = await sup.get_state(task_id)
         running = task_id in sup._workers
+        telemetry_fn = getattr(sup, "get_telemetry", None)
+        telemetry = telemetry_fn(task_id) if callable(telemetry_fn) else None
         # Right after Start the worker has no checkpoint yet; None would make the Console call the task lost.
         if raw is None:
-            return {"status": str(TaskState.WATCHING), "reasons": []} if running else None
+            if not running:
+                return None
+            base: dict[str, Any] = {"status": str(TaskState.WATCHING), "reasons": []}
+            if telemetry:
+                base["live_activity"] = {
+                    "watching": telemetry.get("watching", True),
+                    "sse_connected": telemetry.get("sse_connected", False),
+                    "audio_status": telemetry.get("audio_status", "connecting"),
+                    "last_seller_speech": telemetry.get("last_speech_text"),
+                }
+            return base
         view = adapt_state_for_console(raw)
+        if telemetry and isinstance(view.get("live_activity"), dict):
+            view["live_activity"].update({
+                "watching": telemetry.get("watching", running),
+                "sse_connected": telemetry.get("sse_connected", False),
+                "audio_status": telemetry.get("audio_status", "disabled"),
+            })
+            if not view["live_activity"].get("last_seller_speech") and telemetry.get("last_speech_text"):
+                view["live_activity"]["last_seller_speech"] = telemetry["last_speech_text"]
         # A crashed worker leaves a running-looking checkpoint. An order in flight stays visible as it is.
         if not running and view["status"] not in TERMINAL_STATES and raw.get("pending_order") is None:
             view["status"] = str(TaskState.ENDED)
