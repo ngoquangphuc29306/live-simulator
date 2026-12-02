@@ -1,6 +1,7 @@
 """The only door from the Agent to the platform: /agent-api/v1 (spec 6.4, 6.5, contract v1.2.0)."""
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator, Callable
 
 import httpx
@@ -9,6 +10,7 @@ from pydantic import ValidationError
 
 from livedeal.models import (
     CartItem,
+    CategorySummary,
     Creator,
     Event,
     GrantInfo,
@@ -26,12 +28,15 @@ log = logging.getLogger(__name__)
 RETRY_DELAYS = (0.5, 1.0, 2.0)
 FINAL_EVENTS = {"LIVE_ENDED", "GRANT_REVOKED"}
 STREAM_TIMEOUT = httpx.Timeout(10.0, read=45.0)  # the server pings every 15 s
+CATEGORY_CACHE_TTL_S = 300.0
+_CATEGORY_CACHE: dict[str, tuple[float, int, list[CategorySummary]]] = {}
 
 
 class PlatformError(Exception):
     def __init__(self, code: str, status: int, data: dict | None = None):
         super().__init__(f"{code} ({status})")
-        self.code, self.status, self.data = code, status, data or {}
+        self.code, self.status = code, status
+        self.data = data if isinstance(data, dict) else ({"detail": data} if data is not None else {})
 
 
 def _unwrap(response: httpx.Response):
@@ -114,6 +119,41 @@ class AgentApiClient:
         data = await self._request("GET", "/creators", params=params)
         return [Creator.model_validate(item) for item in data["creators"]]
 
+    async def list_categories(
+        self,
+        *,
+        q: str | None = None,
+        limit: int = 100,
+        use_cache: bool = True,
+    ) -> list[CategorySummary]:
+        """Fetches real product categories from platform DB via GET /agent-api/v1/categories with TTL cache."""
+        cache_key = str(self._http.base_url)
+        now = time.monotonic()
+        cached: list[CategorySummary] | None = None
+        if use_cache and not q:
+            entry = _CATEGORY_CACHE.get(cache_key)
+            if entry is not None and (now - entry[0]) < CATEGORY_CACHE_TTL_S and entry[1] >= limit:
+                cached = entry[2]
+
+        if cached is None:
+            fetch_limit = max(limit, 100) if (use_cache and not q) else limit
+            params: dict[str, str | int] = {"limit": fetch_limit}
+            if q:
+                params["q"] = q
+            try:
+                data = await self._request("GET", "/categories", params=params)
+                raw_list = data.get("categories", []) if isinstance(data, dict) else []
+                parsed = [CategorySummary.model_validate(item) for item in raw_list]
+            except PlatformError as exc:
+                if exc.status in (404, 405, 502, 503):
+                    log.debug("Platform /categories unavailable (%s); falling back to live cart taxonomy", exc.code)
+                    return []
+                raise
+            if not q:
+                _CATEGORY_CACHE[cache_key] = (now, fetch_limit, parsed)
+            cached = parsed
+        return [c.model_copy(deep=True) for c in cached[:limit]]
+
     async def get_live(self, live_id: str) -> Live:
         return Live.model_validate(await self._request("GET", f"/lives/{live_id}"))
 
@@ -187,20 +227,24 @@ class AgentApiClient:
         voucher_code: str | None,
         payment_method: str,
         expected_total: int,
+        payment_transaction_id: str | None = None,
     ) -> Order:
+        body: dict = {
+            "operationId": operation_id,
+            "items": items,
+            "voucherCode": voucher_code,
+            "paymentMethod": payment_method,
+            "expectedTotal": expected_total,
+        }
+        if payment_transaction_id is not None:
+            body["paymentTransactionId"] = payment_transaction_id
         data = await self._request(
             "POST",
             f"/lives/{live_id}/orders",
             idem_key=operation_id,
             # Never resend an order blindly: after an unclear answer the graph looks it up first.
             retry=False,
-            json={
-                "operationId": operation_id,
-                "items": items,
-                "voucherCode": voucher_code,
-                "paymentMethod": payment_method,
-                "expectedTotal": expected_total,
-            },
+            json=body,
         )
         return Order.model_validate(data)
 

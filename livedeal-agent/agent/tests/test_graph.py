@@ -520,3 +520,297 @@ async def test_catalog_change_before_ordering_stops_the_order(close_mode: str):
     assert st["order"] is None and st["pending_order"] is None and st["card"] is None
     assert "CONSTRAINT_NO_LONGER_MET" in st["reasons"]
     assert st["world"].cart[AF500_ID].attributes["capacity_liter"] == 4
+
+
+async def test_no_order_while_a_correction_waits_in_the_inbox():
+    clock = MutableClock(T0)
+    fp = FakePlatform(now=clock)
+    fp.vouchers.clear()
+    fp.items[AF500_ID] = fp.items[AF500_ID].model_copy(
+        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000}
+    )
+    fp.pin(AF500_ID)
+    task = make_task("t_gate_wait")
+    watermark = [T0 + timedelta(seconds=5)]
+    graph = build_graph(
+        GraphDeps(client=fp, now=clock, audio_mode="on", audio_watermark=lambda _s: watermark[0]),
+        checkpointer=MemorySaver(serde=make_serde()),
+    )
+    cfg = {"configurable": {"thread_id": task.task_id}}
+    snap = await fp.get_snapshot(LIVE_ID)
+    st0 = await graph.ainvoke({**initial_state(task), "item": InboxItem(kind="snapshot", payload=snap, received_at=clock())}, cfg)
+    assert st0["card"] is not None
+    card_id = st0["card"].card_id
+
+    # Speech seq 5 started at T0+8s is emitted but not yet applied -> watermark lags at T0+8s when user confirms at T0+10s
+    clock.advance(10)
+    watermark[0] = T0 + timedelta(seconds=8)
+    st1 = await graph.ainvoke(
+        {"item": InboxItem(kind="user", payload={"type": "USER_CONFIRMED", "card_id": card_id}, received_at=clock())},
+        cfg,
+    )
+    assert fp.order_requests == []
+    assert st1["decision"].reason_code == "SPEECH_NOT_CAUGHT_UP"
+    assert st1["card"] is not None
+    assert st1["gate_since"] is not None
+
+
+async def test_correction_applied_then_recheck_refuses_with_constraint_no_longer_met():
+    clock = MutableClock(T0)
+    fp = FakePlatform(now=clock)
+    fp.vouchers.clear()
+    fp.items[AF500_ID] = fp.items[AF500_ID].model_copy(update={"price": 1_300_000})
+    fp.pin(AF500_ID)
+    llm = FakeLlm({
+        EXTRACT_FACTS_PROMPT_ID: [
+            {"facts": [{"attribute": "capacity_liter", "value": 5.5, "unit": "lít", "quote": "5,5 lít", "certainty": "exact"}]},
+            {"facts": [{"attribute": "capacity_liter", "value": 4.0, "unit": "lít", "quote": "à nhầm 4 lít", "certainty": "exact"}]},
+        ]
+    })
+    watermark = [T0 + timedelta(seconds=20)]
+    graph = build_graph(
+        GraphDeps(client=fp, llm=llm, now=clock, speech_needs_confirm=False, audio_mode="on", audio_watermark=lambda _s: watermark[0]),
+        checkpointer=MemorySaver(serde=make_serde()),
+    )
+    task = make_task("t_gate_corr")
+    cfg = {"configurable": {"thread_id": task.task_id}}
+    snap = await fp.get_snapshot(LIVE_ID)
+    await graph.ainvoke({**initial_state(task), "item": InboxItem(kind="snapshot", payload=snap, received_at=clock())}, cfg)
+
+    clock.advance(10)
+    s1 = await graph.ainvoke(
+        {"item": InboxItem(kind="speech", payload=SellerSpeech(speech_id="s1", text="con này 5,5 lít", started_at=clock(), ended_at=clock() + timedelta(seconds=1), epoch="ep1", seq=1), received_at=clock())},
+        cfg,
+    )
+    assert s1["card"] is not None
+    card_id = s1["card"].card_id
+
+    # User confirms at T0+20s while correction seq 2 (started at T0+19s) is still unapplied -> gate holds
+    clock.advance(10)
+    watermark[0] = T0 + timedelta(seconds=19)
+    s2 = await graph.ainvoke(
+        {"item": InboxItem(kind="user", payload={"type": "USER_CONFIRMED", "card_id": card_id}, received_at=clock())},
+        cfg,
+    )
+    assert fp.order_requests == [] and s2["decision"].reason_code == "SPEECH_NOT_CAUGHT_UP"
+
+    # Correction arrives and is applied, watermark advances past T0+20s
+    clock.advance(1)
+    watermark[0] = T0 + timedelta(seconds=21)
+    await graph.ainvoke(
+        {"item": InboxItem(kind="speech", payload=SellerSpeech(speech_id="s2", text="à nhầm 4 lít", started_at=T0 + timedelta(seconds=19), ended_at=T0 + timedelta(seconds=20), epoch="ep1", seq=2), received_at=clock())},
+        cfg,
+    )
+
+    # Backlog recheck runs -> refuses with CONSTRAINT_NO_LONGER_MET
+    clock.advance(1)
+    s3 = await graph.ainvoke(
+        {"item": InboxItem(kind="timer", payload={"type": "BACKLOG_RECHECK"}, received_at=clock())},
+        cfg,
+    )
+    assert fp.order_requests == []
+    assert "CONSTRAINT_NO_LONGER_MET" in s3["reasons"]
+
+
+async def test_recheck_orders_once_watermark_passes_t0():
+    clock = MutableClock(T0)
+    fp = FakePlatform(now=clock)
+    fp.vouchers.clear()
+    fp.items[AF500_ID] = fp.items[AF500_ID].model_copy(
+        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000}
+    )
+    fp.pin(AF500_ID)
+    watermark = [T0 + timedelta(seconds=5)]
+    graph = build_graph(
+        GraphDeps(client=fp, now=clock, audio_mode="on", audio_watermark=lambda _s: watermark[0]),
+        checkpointer=MemorySaver(serde=make_serde()),
+    )
+    task = make_task("t_gate_pass")
+    cfg = {"configurable": {"thread_id": task.task_id}}
+    snap = await fp.get_snapshot(LIVE_ID)
+    s0 = await graph.ainvoke({**initial_state(task), "item": InboxItem(kind="snapshot", payload=snap, received_at=clock())}, cfg)
+    card_id = s0["card"].card_id
+
+    clock.advance(10)
+    watermark[0] = T0 + timedelta(seconds=8)
+    s1 = await graph.ainvoke(
+        {"item": InboxItem(kind="user", payload={"type": "USER_CONFIRMED", "card_id": card_id}, received_at=clock())},
+        cfg,
+    )
+    assert fp.order_requests == [] and s1["decision"].reason_code == "SPEECH_NOT_CAUGHT_UP"
+
+    clock.advance(2)
+    watermark[0] = T0 + timedelta(seconds=11)
+    s2 = await graph.ainvoke(
+        {"item": InboxItem(kind="timer", payload={"type": "BACKLOG_RECHECK"}, received_at=clock())},
+        cfg,
+    )
+    assert len(fp.orders_by_op) == 1
+    assert s2["status"] == TaskState.ORDERED
+
+
+async def test_seller_talking_nonstop_still_resolves_within_catchup_limit():
+    clock = MutableClock(T0)
+    fp = FakePlatform(now=clock)
+    fp.vouchers.clear()
+    fp.items[AF500_ID] = fp.items[AF500_ID].model_copy(
+        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000}
+    )
+    fp.pin(AF500_ID)
+    # Initially watermark caught up at T0 -> card proposed
+    watermark = [T0]
+    graph = build_graph(
+        GraphDeps(client=fp, now=clock, audio_mode="on", audio_watermark=lambda _s: watermark[0]),
+        checkpointer=MemorySaver(serde=make_serde()),
+    )
+    task = make_task("t_nonstop")
+    cfg = {"configurable": {"thread_id": task.task_id}}
+    snap = await fp.get_snapshot(LIVE_ID)
+    s0 = await graph.ainvoke({**initial_state(task), "item": InboxItem(kind="snapshot", payload=snap, received_at=clock())}, cfg)
+    card_id = s0["card"].card_id
+
+    # Seller started speaking at T0+8s and talks nonstop; user confirms at confirm_t = T0+10s
+    confirm_t = clock.advance(10)
+    vad_open_since = T0 + timedelta(seconds=8)
+    watermark[0] = vad_open_since
+    s1 = await graph.ainvoke(
+        {"item": InboxItem(kind="user", payload={"type": "USER_CONFIRMED", "card_id": card_id}, received_at=clock())},
+        cfg,
+    )
+    assert s1["decision"].reason_code == "SPEECH_NOT_CAUGHT_UP"
+
+    # At T0+23s (15s max_utterance_s), VAD cuts the segment covering T0+10s and immediately opens a new one at T0+23s!
+    # At T0+25s, the cut segment finishes STT and is applied, so W jumps to new vad_open_since (T0+23s > confirm_t)!
+    clock.advance(15)
+    watermark[0] = T0 + timedelta(seconds=23)
+    s2 = await graph.ainvoke(
+        {"item": InboxItem(kind="timer", payload={"type": "BACKLOG_RECHECK"}, received_at=clock())},
+        cfg,
+    )
+    elapsed = clock() - confirm_t
+    assert len(fp.orders_by_op) == 1
+    assert elapsed <= timedelta(seconds=45)
+    assert s2["status"] == TaskState.ORDERED
+
+
+async def test_catchup_timeout_refuses_and_keeps_card():
+    clock = MutableClock(T0)
+    fp = FakePlatform(now=clock)
+    fp.vouchers.clear()
+    fp.items[AF500_ID] = fp.items[AF500_ID].model_copy(
+        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000}
+    )
+    fp.pin(AF500_ID)
+    watermark = [T0]
+    graph = build_graph(
+        GraphDeps(client=fp, now=clock, audio_mode="on", audio_watermark=lambda _s: watermark[0]),
+        checkpointer=MemorySaver(serde=make_serde()),
+    )
+    task = make_task("t_gate_timeout")
+    cfg = {"configurable": {"thread_id": task.task_id}}
+    snap = await fp.get_snapshot(LIVE_ID)
+    s0 = await graph.ainvoke({**initial_state(task), "item": InboxItem(kind="snapshot", payload=snap, received_at=clock())}, cfg)
+    card_id = s0["card"].card_id
+
+    clock.advance(10)
+    watermark[0] = T0 + timedelta(seconds=5)
+    s1 = await graph.ainvoke(
+        {"item": InboxItem(kind="user", payload={"type": "USER_CONFIRMED", "card_id": card_id}, received_at=clock())},
+        cfg,
+    )
+    assert s1["decision"].reason_code == "SPEECH_NOT_CAUGHT_UP"
+
+    # Advance past AUDIO_CATCHUP_MAX_S (45s) while watermark is still stuck behind T0+10s
+    clock.advance(46)
+    s2 = await graph.ainvoke(
+        {"item": InboxItem(kind="timer", payload={"type": "BACKLOG_RECHECK"}, received_at=clock())},
+        cfg,
+    )
+    assert fp.order_requests == []
+    assert s2["decision"].reason_code == "AUDIO_NOT_CAUGHT_UP"
+    assert s2["card"] is not None
+    assert s2["gate_since"] is None
+
+
+async def test_audio_off_mode_skips_the_gate():
+    clock = MutableClock(T0)
+    fp = FakePlatform(now=clock)
+    fp.vouchers.clear()
+    fp.items[AF500_ID] = fp.items[AF500_ID].model_copy(
+        update={"attributes": {"capacity_liter": 5.5}, "price": 1_300_000}
+    )
+    fp.pin(AF500_ID)
+    # Watermark is way behind, but audio_mode="off" must skip the gate completely
+    graph = build_graph(
+        GraphDeps(client=fp, now=clock, audio_mode="off", audio_watermark=lambda _s: T0 - timedelta(minutes=5)),
+        checkpointer=MemorySaver(serde=make_serde()),
+    )
+    task = make_task("t_audio_off")
+    cfg = {"configurable": {"thread_id": task.task_id}}
+    snap = await fp.get_snapshot(LIVE_ID)
+    s0 = await graph.ainvoke({**initial_state(task), "item": InboxItem(kind="snapshot", payload=snap, received_at=clock())}, cfg)
+    card_id = s0["card"].card_id
+
+    clock.advance(10)
+    s1 = await graph.ainvoke(
+        {"item": InboxItem(kind="user", payload={"type": "USER_CONFIRMED", "card_id": card_id}, received_at=clock())},
+        cfg,
+    )
+    assert len(fp.orders_by_op) == 1
+    assert s1["status"] == TaskState.ORDERED
+
+
+async def test_speech_log_keeps_last_eight_with_epoch_seq_and_pin():
+    clock = MutableClock(T0)
+    fp = FakePlatform(now=clock)
+    fp.pin(AF500_ID)
+    task = make_task("t_speech_log")
+    graph = build_graph(GraphDeps(client=fp, now=clock), checkpointer=MemorySaver(serde=make_serde()))
+    cfg = {"configurable": {"thread_id": task.task_id}}
+    snap = await fp.get_snapshot(LIVE_ID)
+    await graph.ainvoke({**initial_state(task), "item": InboxItem(kind="snapshot", payload=snap, received_at=clock())}, cfg)
+
+    st = None
+    for i in range(1, 11):
+        clock.advance(2)
+        sp = SellerSpeech(
+            speech_id=f"s{i}",
+            text=f"câu số {i}",
+            started_at=clock(),
+            ended_at=clock() + timedelta(seconds=1),
+            epoch="ep1",
+            seq=i,
+        )
+        st = await graph.ainvoke({"item": InboxItem(kind="speech", payload=sp, received_at=clock())}, cfg)
+
+    assert st is not None
+    assert len(st["speech_log"]) == 8
+    assert [e["seq"] for e in st["speech_log"]] == [3, 4, 5, 6, 7, 8, 9, 10]
+    assert all(e["epoch"] == "ep1" and e["pinned_live_product_id"] == AF500_ID for e in st["speech_log"])
+
+
+async def test_recent_speech_still_lists_last_five_texts():
+    clock = MutableClock(T0)
+    fp = FakePlatform(now=clock)
+    fp.pin(AF500_ID)
+    task = make_task("t_recent_5")
+    graph = build_graph(GraphDeps(client=fp, now=clock), checkpointer=MemorySaver(serde=make_serde()))
+    cfg = {"configurable": {"thread_id": task.task_id}}
+    snap = await fp.get_snapshot(LIVE_ID)
+    await graph.ainvoke({**initial_state(task), "item": InboxItem(kind="snapshot", payload=snap, received_at=clock())}, cfg)
+
+    st = None
+    for i in range(1, 8):
+        clock.advance(2)
+        sp = SellerSpeech(
+            speech_id=f"s{i}",
+            text=f"lời {i}",
+            started_at=clock(),
+            ended_at=clock() + timedelta(seconds=1),
+            epoch="ep1",
+            seq=i,
+        )
+        st = await graph.ainvoke({"item": InboxItem(kind="speech", payload=sp, received_at=clock())}, cfg)
+
+    assert st is not None
+    assert st["recent_speech"] == ["lời 3", "lời 4", "lời 5", "lời 6", "lời 7"]

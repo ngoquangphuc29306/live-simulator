@@ -1,28 +1,24 @@
 """LLM Gateway (LangChain ChatOpenAI with structured output) and user request parsing (spec 8.1, 8.7)."""
 import asyncio
+from datetime import UTC, datetime
+import inspect
 import logging
 import re
 import time
 from collections.abc import Callable
-from typing import Any, Protocol, TypeVar
+from typing import Any, Literal, Protocol, TypeVar
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
+from livedeal.config import Settings
 from livedeal.models import SpecConstraint, Wire
 
 log = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
-
-CATEGORIES: tuple[str, ...] = (
-    "noi_chien_khong_dau",
-    "am_sieu_toc",
-    "tai_nghe",
-    "may_xay",
-)
 
 KNOWN_SPEC_KEYS: frozenset[str] = frozenset({
     "capacity_liter",
@@ -35,16 +31,9 @@ KNOWN_SPEC_KEYS: frozenset[str] = frozenset({
 })
 
 PARSE_REQUEST_PROMPT_ID = "parse_request_v1"
+PARSE_FLEXIBLE_PROMPT_ID = "parse_flexible_request_v1"
 
-PARSE_REQUEST_SYSTEM = f"""Bạn là bộ phân tích yêu cầu mua hàng livestream sang JSON có cấu trúc.
-Chỉ trích xuất loại sản phẩm, tên truy vấn, thông số cứng (hard specs) và ưu tiên mềm (soft).
-KHÔNG trích giá tối đa, số lượng hay link (người dùng đã nhập ở form riêng).
-
-Quy tắc:
-- category PHẢI thuộc danh sách cố định: {", ".join(CATEGORIES)}. Nếu yêu cầu không thuộc danh sách này, đặt category là chuỗi mô tả ngắn và thêm câu hỏi vào clarifications.
-- Các từ chỉ điều kiện bắt buộc ("ít nhất", "tối thiểu", "phải", "trên", "dưới", "không quá", "đúng") → đưa vào specs.
-- Các từ chỉ ưu tiên ("ưu tiên", "nếu được", "càng tốt", "thích") → đưa vào soft.
-- Chuẩn hoá key thông số vào danh sách: {", ".join(sorted(KNOWN_SPEC_KEYS))}:
+_SPEC_GUIDE = f"""- Chuẩn hoá key thông số kỹ thuật vào danh sách: {", ".join(sorted(KNOWN_SPEC_KEYS))}:
   * dung tích (lít) → capacity_liter
   * bảo hành (tháng) → warranty_months
   * công suất (W) → power_w
@@ -52,8 +41,73 @@ Quy tắc:
   * kích cỡ / size → size
   * bộ nhớ (GB) → storage_gb
   * khối lượng (kg) → weight_kg
-- Toán tử op hợp lệ: ">=", "<=", ">", "<", "==", "in".
-- Nếu yêu cầu mơ hồ hoặc có thông số lạ không chuẩn hoá được, thêm câu làm rõ tiếng Việt vào clarifications."""
+- Toán tử op hợp lệ: ">=", "<=", ">", "<", "==", "in"."""
+
+
+def _format_categories_hint(available_categories: list[Any] | None) -> str:
+    """Builds a dynamic category hint line from live platform DB categories (never hardcoded)."""
+    if not available_categories:
+        return (
+            "- category: đặt slug ngắn không dấu mô tả loại sản phẩm (vd từ tên sản phẩm người mua nêu), "
+            "hoặc null nếu chưa rõ. Chấp nhận mọi loại sản phẩm, KHÔNG từ chối yêu cầu vì danh mục."
+        )
+    entries: list[str] = []
+    seen: set[str] = set()
+    for item in available_categories[:40]:
+        if isinstance(item, str):
+            label = item.strip()
+            key = label.lower()
+            if label and key not in seen:
+                seen.add(key)
+                entries.append(label)
+        else:
+            slug = str(getattr(item, "slug", "") or "").strip()
+            name = str(getattr(item, "name", "") or "").strip()
+            token = f"{slug} ({name})" if slug and name and slug.lower() != name.lower() else (slug or name)
+            key = (slug or name).lower()
+            if token and key not in seen:
+                seen.add(key)
+                entries.append(token)
+    if not entries:
+        return (
+            "- category: đặt slug ngắn không dấu mô tả loại sản phẩm, hoặc null nếu chưa rõ. "
+            "Chấp nhận mọi loại sản phẩm."
+        )
+    return (
+        f"- Danh mục hiện có trên sàn (từ DB nền tảng): {', '.join(entries)}.\n"
+        "- category: nếu sản phẩm khớp một danh mục trên sàn thì dùng đúng slug/tên đó; "
+        "nếu người mua tìm món ngoài danh sách trên thì đặt slug ngắn gọn hoặc null — TUYỆT ĐỐI KHÔNG từ chối yêu cầu."
+    )
+
+
+def _build_parse_system(available_categories: list[Any] | None, *, include_budget_and_qty: bool) -> str:
+    cat_rule = _format_categories_hint(available_categories)
+    if include_budget_and_qty:
+        return (
+            "Bạn là bộ phân tích yêu cầu mua hàng livestream sang JSON có cấu trúc.\n"
+            "Chấp nhận mọi loại sản phẩm người dùng muốn mua.\n\n"
+            "Quy tắc:\n"
+            "- product_query: tên hoặc cụm từ mô tả sản phẩm chính (ngắn gọn, giữ nguyên mã model nếu có).\n"
+            f"{cat_rule}\n"
+            "- specs: điều kiện bắt buộc (\"ít nhất\", \"tối thiểu\", \"phải\", \"trên\", \"dưới\", \"không quá\", \"đúng\").\n"
+            "- soft: điều kiện ưu tiên (\"ưu tiên\", \"nếu được\", \"càng tốt\", \"thích\").\n"
+            f"{_SPEC_GUIDE}\n"
+            "- custom_notes: các yêu cầu phụ nằm ngoài danh sách key chuẩn (vd \"chống dính\", \"chính hãng\").\n"
+            "- quantity: số lượng nếu người dùng nêu rõ (mặc định null).\n"
+            "- max_total_vnd: ngân sách tối đa theo số nguyên VND nếu người dùng nhắc giá, nếu không nhắc đặt null."
+        )
+    return (
+        "Bạn là bộ phân tích yêu cầu mua hàng livestream sang JSON có cấu trúc.\n"
+        "Chỉ trích xuất loại sản phẩm, tên truy vấn, thông số cứng (specs) và ưu tiên mềm (soft).\n"
+        "KHÔNG trích giá tối đa, số lượng hay link (người dùng đã nhập ở form riêng).\n\n"
+        "Quy tắc:\n"
+        "- product_query: tên hoặc cụm từ mô tả sản phẩm chính (ngắn gọn, giữ nguyên mã model nếu có).\n"
+        f"{cat_rule}\n"
+        "- specs: các từ chỉ điều kiện bắt buộc (\"ít nhất\", \"tối thiểu\", \"phải\", \"trên\", \"dưới\", \"không quá\", \"đúng\").\n"
+        "- soft: các từ chỉ ưu tiên (\"ưu tiên\", \"nếu được\", \"càng tốt\", \"thích\").\n"
+        f"{_SPEC_GUIDE}\n"
+        "- Nếu yêu cầu mơ hồ hoặc có thông số lạ không chuẩn hoá được, thêm câu làm rõ tiếng Việt vào clarifications."
+    )
 
 
 class LlmProtocol(Protocol):
@@ -68,12 +122,25 @@ class RequestDraft(Wire):
     clarifications: list[str] = Field(default_factory=list)
 
 
-class _RawRequestDraft(BaseModel):
+class FlexibleRequestDraft(Wire):
     product_query: str = ""
-    category: str = ""
+    category: str | None = None
+    specs: list[SpecConstraint] = Field(default_factory=list)
+    soft: list[SpecConstraint] = Field(default_factory=list)
+    custom_notes: list[str] = Field(default_factory=list)
+    max_total_vnd: int | None = None
+    quantity: int | None = None
+
+
+class _RawParsedRequest(BaseModel):
+    product_query: str = ""
+    category: str | None = None
     specs: list[SpecConstraint] = Field(default_factory=list)
     soft: list[SpecConstraint] = Field(default_factory=list)
     clarifications: list[str] = Field(default_factory=list)
+    custom_notes: list[str] = Field(default_factory=list)
+    max_total_vnd: int | None = None
+    quantity: int | None = None
 
 
 def make_chat_model(api_key: str, model: str = "gpt-5.4-mini") -> BaseChatModel:
@@ -109,13 +176,24 @@ class LlmGateway:
         if self.trace_cb is not None:
             self.trace_cb(entry)
 
-    async def json(self, prompt_id: str, system: str, user: str, schema: type[T]) -> T | None:
+    async def json(
+        self,
+        prompt_id: str,
+        system: str,
+        user: str,
+        schema: type[T],
+        *,
+        before_request: Callable[[], bool] | None = None,
+    ) -> T | None:
         runnable, includes_raw = self._build_runnable(schema)
         messages = [SystemMessage(content=system), HumanMessage(content=user)]
         started = time.monotonic()
         tokens: dict[str, int] | None = None
 
         for attempt in range(2):
+            if before_request is not None and not before_request():
+                log.info("LLM call %s attempt %d skipped: budget/cap exhausted", prompt_id, attempt + 1)
+                break
             try:
                 result = await asyncio.wait_for(runnable.ainvoke(messages), timeout=self.timeout_s)
             except (TimeoutError, Exception) as exc:
@@ -207,13 +285,35 @@ def extract_money_amounts_vnd(text: str) -> list[int]:
     return amounts
 
 
-async def parse_request(llm: LlmProtocol, text: str, max_total_vnd: int) -> RequestDraft:
-    """Parses natural-language buyer request into a validated RequestDraft with clarifications."""
-    parsed = await llm.json(
-        PARSE_REQUEST_PROMPT_ID,
-        PARSE_REQUEST_SYSTEM,
+async def _parse_request_core(
+    llm: LlmProtocol | None,
+    text: str,
+    *,
+    prompt_id: str,
+    available_categories: list[Any] | None = None,
+    include_budget_and_qty: bool = False,
+) -> _RawParsedRequest | None:
+    """Single shared buyer-request parser backed by dynamic platform categories."""
+    if llm is None:
+        return None
+    system = _build_parse_system(available_categories, include_budget_and_qty=include_budget_and_qty)
+    return await llm.json(prompt_id, system, text, _RawParsedRequest)
+
+
+async def parse_request(
+    llm: LlmProtocol,
+    text: str,
+    max_total_vnd: int,
+    *,
+    available_categories: list[Any] | None = None,
+) -> RequestDraft:
+    """Parses natural-language buyer request into a validated RequestDraft without hardcoding product categories."""
+    parsed = await _parse_request_core(
+        llm,
         text,
-        _RawRequestDraft,
+        prompt_id=PARSE_REQUEST_PROMPT_ID,
+        available_categories=available_categories,
+        include_budget_and_qty=False,
     )
     if parsed is None:
         return RequestDraft(
@@ -221,12 +321,7 @@ async def parse_request(llm: LlmProtocol, text: str, max_total_vnd: int) -> Requ
         )
 
     clarifications = list(parsed.clarifications)
-    category = parsed.category.strip()
-    if category not in CATEGORIES:
-        clarifications.append(
-            f"Danh mục '{category or 'chưa rõ'}' không thuộc danh sách hỗ trợ ({', '.join(CATEGORIES)})."
-        )
-        category = ""
+    category = (parsed.category or "").strip()
 
     valid_specs: list[SpecConstraint] = []
     for spec in parsed.specs:
@@ -258,58 +353,23 @@ async def parse_request(llm: LlmProtocol, text: str, max_total_vnd: int) -> Requ
     )
 
 
-PARSE_FLEXIBLE_PROMPT_ID = "parse_flexible_request_v1"
-
-PARSE_FLEXIBLE_SYSTEM = f"""Bạn phân tích yêu cầu mua hàng livestream tự nhiên sang JSON có cấu trúc.
-Không giới hạn 4 danh mục cũ — chấp nhận mọi loại sản phẩm người dùng muốn mua.
-
-Quy tắc:
-- product_query: tên hoặc cụm từ mô tả sản phẩm chính (ngắn gọn, giữ nguyên mã model nếu có, vd "nồi chiên AF-500", "son môi", "áo khoác gió").
-- category: nếu thuộc một trong ({", ".join(CATEGORIES)}) thì dùng đúng slug đó; nếu là loại sản phẩm khác thì đặt null hoặc slug không dấu ngắn gọn (vd "my_pham", "thoi_trang"), KHÔNG từ chối.
-- specs: điều kiện bắt buộc chuẩn hoá theo các key {", ".join(sorted(KNOWN_SPEC_KEYS))} với op thuộc ">=", "<=", ">", "<", "==", "in".
-- soft: điều kiện ưu tiên ("ưu tiên", "nếu có", "thích").
-- custom_notes: các yêu cầu phụ nằm ngoài danh sách key chuẩn (vd "chống dính", "chính hãng").
-- quantity: số lượng nếu người dùng nêu rõ (mặc định None).
-- max_total_vnd: ngân sách tối đa theo số nguyên VND nếu người dùng nhắc giá (vd "dưới 1,5 triệu" -> 1500000), nếu không nhắc đặt None."""
-
-
-class FlexibleRequestDraft(Wire):
-    product_query: str = ""
-    category: str | None = None
-    specs: list[SpecConstraint] = Field(default_factory=list)
-    soft: list[SpecConstraint] = Field(default_factory=list)
-    custom_notes: list[str] = Field(default_factory=list)
-    max_total_vnd: int | None = None
-    quantity: int | None = None
-
-
-class _RawFlexibleDraft(BaseModel):
-    product_query: str = ""
-    category: str | None = None
-    specs: list[SpecConstraint] = Field(default_factory=list)
-    soft: list[SpecConstraint] = Field(default_factory=list)
-    custom_notes: list[str] = Field(default_factory=list)
-    max_total_vnd: int | None = None
-    quantity: int | None = None
-
-
 async def parse_request_flexible(
     llm: LlmProtocol | None,
     text: str,
     max_total_vnd: int | None = None,
+    *,
+    available_categories: list[Any] | None = None,
 ) -> FlexibleRequestDraft:
-    """Open-category request parser for the conversational chatbot (never blocks on fixed 4 categories)."""
+    """Flexible buyer-request view over the unified parser (accepts any product category, extracts budget & quantity)."""
     extracted_money = extract_money_amounts_vnd(text)
     fallback_budget = max_total_vnd if max_total_vnd is not None else (extracted_money[0] if extracted_money else None)
 
-    if llm is None:
-        return FlexibleRequestDraft(product_query=text.strip(), max_total_vnd=fallback_budget)
-
-    parsed = await llm.json(
-        PARSE_FLEXIBLE_PROMPT_ID,
-        PARSE_FLEXIBLE_SYSTEM,
+    parsed = await _parse_request_core(
+        llm,
         text,
-        _RawFlexibleDraft,
+        prompt_id=PARSE_FLEXIBLE_PROMPT_ID,
+        available_categories=available_categories,
+        include_budget_and_qty=True,
     )
     if parsed is None:
         return FlexibleRequestDraft(product_query=text.strip(), max_total_vnd=fallback_budget)
@@ -338,3 +398,156 @@ async def parse_request_flexible(
         max_total_vnd=budget,
         quantity=qty,
     )
+
+
+# ---- Token-bucket LLM budget with P0 reserve for corrections (Spec 4.10) ----
+
+BudgetClass = Literal["P0", "P1", "P2"]
+
+
+def new_budget(
+    settings: Settings | None = None,
+    *,
+    shadow: bool = False,
+    now: datetime | None = None,
+    capacity: int | None = None,
+    refill_per_min: float | None = None,
+    reserve_p0: int | None = None,
+) -> dict[str, Any]:
+    """Creates a plain-dict LLM token bucket safe for checkpoint serialization."""
+    cfg = settings or Settings()
+    ts = (now or datetime.now(UTC)).isoformat()
+    if shadow:
+        cap = int(cfg.shadow_budget_capacity if capacity is None else capacity)
+        rate = float(cfg.shadow_budget_refill_per_min if refill_per_min is None else refill_per_min)
+        return {
+            "tokens": float(cap),
+            "capacity": cap,
+            "refill_per_min": rate,
+            "reserve_p0": 0,
+            "updated_at": ts,
+            "spent": {"P2": 0},
+        }
+    cap = int(cfg.llm_budget_capacity if capacity is None else capacity)
+    rate = float(cfg.llm_budget_refill_per_min if refill_per_min is None else refill_per_min)
+    res = int(cfg.llm_budget_reserve_p0 if reserve_p0 is None else reserve_p0)
+    return {
+        "tokens": float(cap),
+        "capacity": cap,
+        "refill_per_min": rate,
+        "reserve_p0": res,
+        "updated_at": ts,
+        "spent": {"P0": 0, "P1": 0},
+    }
+
+
+def budget_refill(b: dict[str, Any], *, listening_s: float) -> dict[str, Any]:
+    """Refills tokens strictly proportionally to active listening duration (never idle wall clock)."""
+    if not b:
+        return {}
+    if listening_s <= 0:
+        return {**b, "spent": dict(b.get("spent") or {})}
+    capacity = float(b.get("capacity", 30))
+    refill_per_min = float(b.get("refill_per_min", 0.0))
+    tokens = min(capacity, float(b.get("tokens", 0.0)) + (listening_s / 60.0) * refill_per_min)
+    return {
+        **b,
+        "tokens": round(tokens, 6),
+        "spent": dict(b.get("spent") or {}),
+    }
+
+
+def budget_allows(b: dict[str, Any], cls: BudgetClass) -> bool:
+    """P0/P2 may spend down to 0; P1 stops once tokens reach reserve_p0."""
+    if not b:
+        return True
+    tokens = float(b.get("tokens", 0.0))
+    if cls == "P1":
+        reserve = float(b.get("reserve_p0", 0.0))
+        return tokens > reserve and tokens >= 1.0
+    return tokens >= 1.0
+
+
+def budget_spend(b: dict[str, Any], cls: BudgetClass) -> dict[str, Any]:
+    """Deducts one token and increments class spend counter without mutating the input dict."""
+    if not b:
+        return {}
+    tokens = max(0.0, float(b.get("tokens", 0.0)) - 1.0)
+    spent = dict(b.get("spent") or {})
+    spent[cls] = int(spent.get(cls, 0)) + 1
+    return {
+        **b,
+        "tokens": round(tokens, 6),
+        "spent": spent,
+    }
+
+
+class LlmCallMeter:
+    """Per-request cap and token-bucket gate checked and charged BEFORE every model invocation (including retries)."""
+
+    def __init__(
+        self,
+        *,
+        llm_calls: int,
+        max_llm_calls: int,
+        turn_llm_calls: int,
+        max_turn_calls: int,
+        budget: dict[str, Any] | None = None,
+        budget_cls: BudgetClass | None = None,
+    ):
+        self.llm_calls = int(llm_calls)
+        self.max_llm_calls = int(max_llm_calls)
+        self.turn_llm_calls = int(turn_llm_calls)
+        self.max_turn_calls = int(max_turn_calls)
+        self.budget: dict[str, Any] = dict(budget) if budget else {}
+        self.budget_cls = budget_cls
+        self.attempts = 0
+        self.blocked = False
+
+    def can_spend(self) -> bool:
+        if self.llm_calls >= self.max_llm_calls:
+            return False
+        if self.turn_llm_calls >= self.max_turn_calls:
+            return False
+        if self.budget and self.budget_cls is not None and not budget_allows(self.budget, self.budget_cls):
+            return False
+        return True
+
+    def try_spend(self) -> bool:
+        if not self.can_spend():
+            self.blocked = True
+            return False
+        self.llm_calls += 1
+        self.turn_llm_calls += 1
+        if self.budget and self.budget_cls is not None:
+            self.budget = budget_spend(self.budget, self.budget_cls)
+        self.attempts += 1
+        return True
+
+
+def _accepts_before_request(fn: Any) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    params = sig.parameters
+    return "before_request" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+async def call_llm_json(
+    llm: LlmProtocol,
+    prompt_id: str,
+    system: str,
+    user: str,
+    schema: type[T],
+    *,
+    before_request: Callable[[], bool] | None = None,
+) -> T | None:
+    """Invokes llm.json while gating every actual model request (including LlmGateway retries) via before_request."""
+    if before_request is None:
+        return await llm.json(prompt_id, system, user, schema)
+    if _accepts_before_request(llm.json):
+        return await llm.json(prompt_id, system, user, schema, before_request=before_request)  # type: ignore[call-arg]
+    if not before_request():
+        return None
+    return await llm.json(prompt_id, system, user, schema)

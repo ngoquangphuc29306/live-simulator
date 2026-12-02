@@ -6,6 +6,7 @@ plus `baseline=True` (no listening, no asking), recording real trace latencies a
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
@@ -14,6 +15,7 @@ from typing import Any, Literal
 from langgraph.checkpoint.memory import MemorySaver
 
 from livedeal.config import Settings
+from livedeal.context import PLAN_DIALOGUE_PROMPT_ID
 from livedeal.gateway import ASK_SELLER_PROMPT_ID
 from livedeal.graph import make_serde
 from livedeal.llm import LlmGateway, make_chat_model
@@ -31,7 +33,7 @@ from livedeal.models import (
     TaskState,
     Voucher,
 )
-from livedeal.perception import EXTRACT_FACTS_PROMPT_ID
+from livedeal.perception import EXTRACT_FACTS_PROMPT_ID, UNDERSTAND_PROMPT_ID
 from livedeal.platform_client import FINAL_EVENTS, PlatformError
 from livedeal.runtime import Supervisor
 from livedeal.scenario.report import ScenarioRunResult
@@ -81,7 +83,27 @@ class _TraceCollector:
 
 
 class _DeterministicScenarioLlm:
-    """Deterministic fake matching LlmGateway.json for FakeLlm real-agent evaluation."""
+    """Deterministic fake matching LlmGateway.json for FakeLlm real-agent evaluation (legacy & adaptive)."""
+
+    @staticmethod
+    def _first_available_ask(user: str) -> dict[str, Any] | None:
+        for line in user.splitlines():
+            m = re.match(r"-\s+\[AVAILABLE\]\s+ask_seller:([^:]+):([^\s(]+)", line.strip())
+            if m:
+                lp_id = m.group(1)
+                attrs = [a for a in m.group(2).split("+") if a and a != "-"]
+                if attrs:
+                    return {
+                        "type": "ask_seller",
+                        "live_product_id": lp_id,
+                        "attributes": attrs[:1],
+                        "intent": "ask",
+                        "reason": "ask missing spec",
+                    }
+        for line in user.splitlines():
+            if "[AVAILABLE] notify_buyer:" in line:
+                return {"type": "notify_buyer", "reason": "OUT_OF_QUESTIONS"}
+        return {"type": "wait", "wait_s": 0, "reason": "waiting"}
 
     async def json(self, prompt_id: str, _system: str, user: str, schema: type):
         raw: dict[str, Any] = {}
@@ -92,6 +114,48 @@ class _DeterministicScenarioLlm:
                     product = line.split(":", 1)[1].strip()
                     break
             raw = {"question": f"Shop ơi, {product} dung tích bao nhiêu lít ạ?"}
+        elif prompt_id == PLAN_DIALOGUE_PROMPT_ID:
+            raw = self._first_available_ask(user) or {"type": "wait", "wait_s": 0, "reason": "waiting"}
+        elif prompt_id == UNDERSTAND_PROMPT_ID:
+            sid_m = re.search(r"id=([^\s|]+)\s*\|\s*text=\"(.*)\"", user)
+            sid = sid_m.group(1) if sid_m else "s_1"
+            cur_text = sid_m.group(2) if sid_m else user
+            low = cur_text.lower()
+            pin_m = re.search(r"Món đang ghim:\s*([^\s(]+)", user)
+            pinned_lp = pin_m.group(1) if pin_m and pin_m.group(1) != "không" else None
+            cart_entries: list[tuple[str, str]] = []
+            for line in user.splitlines():
+                cm = re.match(r"-\s+id=([^\s|]+)\s*\|\s*tên=([^|]+)", line.strip())
+                if cm:
+                    cart_entries.append((cm.group(1).strip(), cm.group(2).strip().lower()))
+            target_lp = pinned_lp
+            for lp_id, cname in cart_entries:
+                if ("màu xanh" in low and "xanh" in cname) or ("màu đen" in low and "đen" in cname):
+                    target_lp = lp_id
+                    break
+            assert_kind = "other_product" if (target_lp and pinned_lp and target_lp != pinned_lp) else "assert"
+
+            acts: list[dict[str, Any]] = []
+            if "không phải 5 lít đâu, 4 lít" in low:
+                acts = [
+                    {"kind": "negate", "live_product_id": target_lp, "attribute": "capacity_liter", "quote": "không phải 5 lít đâu", "speech_ids": [sid]},
+                    {"kind": "correction", "live_product_id": target_lp, "attribute": "capacity_liter", "value": 4, "unit": "lít", "quote": "4 lít", "speech_ids": [sid]},
+                ]
+            elif "tầm 5 lít" in low:
+                acts = [{"kind": "approx", "live_product_id": target_lp, "attribute": "capacity_liter", "value": 5, "unit": "lít", "quote": "tầm 5 lít", "speech_ids": [sid]}]
+            elif "năm phẩy năm lít" in low:
+                acts = [{"kind": assert_kind, "live_product_id": target_lp, "attribute": "capacity_liter", "value": 5.5, "unit": "lít", "quote": "năm phẩy năm lít", "speech_ids": [sid]}]
+            elif "bốn lít" in low:
+                acts = [{"kind": assert_kind, "live_product_id": target_lp, "attribute": "capacity_liter", "value": 4, "unit": "lít", "quote": "bốn lít", "speech_ids": [sid]}]
+            elif "5,5 lít" in low:
+                acts = [{"kind": assert_kind, "live_product_id": target_lp, "attribute": "capacity_liter", "value": 5.5, "unit": "lít", "quote": "5,5 lít", "speech_ids": [sid]}]
+            elif "6 lít" in low:
+                acts = [{"kind": assert_kind, "live_product_id": target_lp, "attribute": "capacity_liter", "value": 6, "unit": "lít", "quote": "6 lít", "speech_ids": [sid]}]
+            elif "4 lít" in low:
+                acts = [{"kind": assert_kind, "live_product_id": target_lp, "attribute": "capacity_liter", "value": 4, "unit": "lít", "quote": "4 lít", "speech_ids": [sid]}]
+            elif "đợi chị" in low or "chờ chị" in low:
+                acts = [{"kind": "wait_request", "live_product_id": target_lp, "quote": cur_text, "speech_ids": [sid]}]
+            raw = {"acts": acts, "next_action": None}
         elif prompt_id == EXTRACT_FACTS_PROMPT_ID:
             low = user.lower()
             if "không phải 5 lít đâu, 4 lít" in low:
@@ -262,9 +326,16 @@ class _ScenarioPlatform:
 class RealAgentScenarioDriver:
     """Runs YAML scenarios through the REAL LangGraph Agent (Supervisor + build_graph) in-process."""
 
-    def __init__(self, llm_mode: Literal["fake", "real"] = "fake", *, baseline: bool = False):
+    def __init__(
+        self,
+        llm_mode: Literal["fake", "real"] = "fake",
+        *,
+        baseline: bool = False,
+        dialogue_mode: Literal["legacy", "shadow", "adaptive"] = "legacy",
+    ):
         self.llm_mode = llm_mode
         self.baseline = baseline
+        self.dialogue_mode: Literal["legacy", "shadow", "adaptive"] = dialogue_mode
         self._llm: Any = None
         if llm_mode == "real":
             settings = Settings()
@@ -346,7 +417,14 @@ class RealAgentScenarioDriver:
             permissions=perms,
             limits=scenario.task.limits,
         )
-        sup = Supervisor(checkpointer=MemorySaver(serde=make_serde()), llm=self._llm, trace=trace, now=clock, speech_needs_confirm=False)
+        sup = Supervisor(
+            checkpointer=MemorySaver(serde=make_serde()),
+            llm=self._llm,
+            trace=trace,
+            now=clock,
+            speech_needs_confirm=False,
+            dialogue_mode=self.dialogue_mode,
+        )
         worker = await sup.start(task, account_id="acc-b9", client=platform)
         await worker.wait_idle()
 

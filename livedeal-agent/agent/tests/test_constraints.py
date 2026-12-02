@@ -164,3 +164,47 @@ def test_uncategorized_falls_back_to_name_and_matches_quick_demo_products():
     )
     assert evaluate(specific_task, item(name="Nồi chiên AF-500", category="Uncategorized"), [], None).category == "PASS"
     assert evaluate(specific_task, item(name="Nồi chiên AF-700", category="Uncategorized"), [], None).category == "FAIL"
+
+
+def test_p1_2_dynamic_category_name_fallback_preserves_buyer_subtype_requirements():
+    """Exact P1.2 repro & dynamic category subtype preservation when catalog category is missing."""
+    washer_task = ShoppingTask.model_validate({
+        "taskId": "t_washer",
+        "liveId": "L1",
+        "product": {"query": "máy giặt cửa trước", "category": "may_giat_cua_truoc"},
+        "hard": {"maxTotalVnd": 12_000_000, "specs": []},
+        "soft": [],
+        "quantity": 1,
+        "closeMode": "confirm_first",
+        "permissions": {},
+    })
+
+    # Required P1.2 acceptance cases (missing both item.category and item.attributes["category"])
+    assert evaluate(washer_task, item(name="Máy giặt cửa trên", category=None, attributes={}), [], None).category == "FAIL"
+    assert evaluate(washer_task, item(name="Máy giặt cửa trước", category=None, attributes={}), [], None).category == "PASS"
+    assert evaluate(washer_task, item(name="Máy giặt", category=None, attributes={}), [], None).category == "FAIL"
+    assert evaluate(washer_task, item(name="Máy giặt LG FV1409", category=None, attributes={}), [], None).category == "FAIL"
+    assert evaluate(washer_task, item(name="Máy giặt cửa trước LG 9kg", category=None, attributes={}), [], None).category == "PASS"
+
+    # When catalog category IS provided, catalog category match still governs cleanly
+    assert evaluate(washer_task, item(name="LG FV1409", category="may_giat_cua_truoc"), [], None).category == "PASS"
+    assert evaluate(washer_task, item(name="Máy giặt cửa trước LG", category="may_giat_cua_tren"), [], None).category == "FAIL"
+
+    # Same protection works for arbitrary dynamic categories (no washing-machine special casing)
+    ac_task = washer_task.model_copy(
+        update={"product": washer_task.product.model_copy(update={"query": "điều hòa 2 chiều", "category": "dieu_hoa_2_chieu"})}
+    )
+    assert evaluate(ac_task, item(name="Điều hòa 1 chiều Panasonic"), [], None).category == "FAIL"
+    assert evaluate(ac_task, item(name="Điều hòa Panasonic"), [], None).category == "FAIL"
+    assert evaluate(ac_task, item(name="Điều hòa 2 chiều Panasonic"), [], None).category == "PASS"
+
+    # Open-category search (category="") must also keep all buyer subtype requirements
+    open_washer = washer_task.model_copy(
+        update={"product": washer_task.product.model_copy(update={"category": ""})}
+    )
+    assert evaluate(open_washer, item(name="Máy giặt cửa trên"), [], None).category == "FAIL"
+    assert evaluate(open_washer, item(name="Máy giặt"), [], None).category == "FAIL"
+    assert evaluate(open_washer, item(name="Máy giặt cửa trước LG 9kg"), [], None).category == "PASS"
+
+    # Shortened air-fryer alias must still reject contradictory trailing modifiers like "ngập dầu"
+    assert evaluate(task(), item(name="Nồi chiên ngập dầu AF-700", category="Uncategorized"), [], None).category == "FAIL"

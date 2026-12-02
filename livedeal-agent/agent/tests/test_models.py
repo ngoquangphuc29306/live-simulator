@@ -167,3 +167,120 @@ def test_contract_schema_models_parse():
         "status": "Pending", "total": 1410000, "createdAt": "2026-11-27T09:17:30Z",
     })
     assert order.order_code == "SC-1" and order.operation_id == "order:t1:1"
+
+
+def test_question_deadline_defaults_to_reply_timeout():
+    from datetime import timedelta
+    from livedeal.models import Question
+
+    t0 = datetime(2026, 12, 2, 10, 0, 0, tzinfo=UTC)
+    q = Question(question_id="q1", live_product_id="lp1", attribute="capacity_liter", text="?", asked_at=t0)
+    assert q.deadline(60) == t0 + timedelta(seconds=60)
+
+    ext = q.model_copy(update={"reply_deadline": t0 + timedelta(seconds=90), "extended": True})
+    assert ext.deadline(60) == t0 + timedelta(seconds=90)
+
+
+def test_new_state_contains_no_unregistered_classes(recwarn):
+    from datetime import timedelta
+    from livedeal.graph import initial_state, make_serde
+    from livedeal.models import Question
+
+    t0 = datetime(2026, 12, 2, 10, 0, 0, tzinfo=UTC)
+    task = ShoppingTask.model_validate(task_data())
+    st = initial_state(task)
+    st["questions"] = [
+        Question(
+            question_id="q1",
+            live_product_id="lp1",
+            attribute="capacity_liter",
+            text="Shop ơi mấy lít?",
+            asked_at=t0,
+            kind="clarify",
+            source_observation_id="obs_1",
+            reply_deadline=t0 + timedelta(seconds=90),
+            extended=True,
+        )
+    ]
+    st["speech_log"] = [{"speech_id": "s1", "epoch": "ep1", "seq": 1, "text": "5 lít", "gap": False}]
+    st["blocked_actions"] = {"ask_seller:lp1:capacity_liter": {"code": "COOLDOWN", "retry": "transient"}}
+    st["last_outcomes"] = [{"action_key": "ask_seller:lp1:capacity_liter", "status": "rejected"}]
+    st["llm_budget"] = {"tokens": 25.0, "capacity": 30, "refill_per_min": 4.0, "reserve_p0": 10}
+
+    serde = make_serde()
+    blob = serde.dumps_typed(st)
+    loaded = serde.loads_typed(blob)
+    assert loaded["speech_log"] == st["speech_log"]
+    assert loaded["blocked_actions"] == st["blocked_actions"]
+    assert loaded["questions"][0].kind == "clarify"
+    assert not any("msgpack" in str(w.message).lower() for w in recwarn.list)
+
+
+def test_new_state_is_readable_by_old_question_model(monkeypatch):
+    from datetime import timedelta
+    from typing import Literal
+    from pydantic import Field
+    import livedeal.models as models_mod
+    from livedeal.graph import make_serde
+    from livedeal.models import Question, Wire
+
+    t0 = datetime(2026, 12, 2, 10, 0, 0, tzinfo=UTC)
+    new_q = Question(
+        question_id="q1",
+        live_product_id="lp1",
+        attribute="capacity_liter",
+        attributes=["capacity_liter"],
+        text="Shop ơi mấy lít?",
+        asked_at=t0,
+        status="waiting",
+        kind="clarify",
+        source_observation_id="obs_1",
+        reply_deadline=t0 + timedelta(seconds=90),
+        extended=True,
+    )
+    serde = make_serde()
+    blob = serde.dumps_typed(new_q)
+
+    class OldQuestion(Wire):
+        question_id: str
+        live_product_id: str
+        attribute: str
+        attributes: list[str] = Field(default_factory=list)
+        text: str
+        comment_id: str | None = None
+        asked_at: datetime
+        status: Literal["waiting", "answered", "timeout"] = "waiting"
+
+    monkeypatch.setattr(models_mod, "Question", OldQuestion)
+    loaded = make_serde().loads_typed(blob)
+    assert isinstance(loaded, OldQuestion)
+    assert loaded.question_id == "q1"
+    assert loaded.attribute == "capacity_liter"
+    assert not hasattr(loaded, "kind")
+
+
+async def test_old_checkpoint_without_new_fields_resumes():
+    from langgraph.checkpoint.memory import MemorySaver
+    from livedeal.graph import GraphDeps, build_graph, initial_state, make_serde
+    from livedeal.models import InboxItem
+    from tests.fakes import FakePlatform
+
+    t0 = datetime(2026, 12, 2, 10, 0, 0, tzinfo=UTC)
+    fp = FakePlatform(now=lambda: t0)
+    task = ShoppingTask.model_validate(task_data(liveId=fp.live.live_id))
+    # Build an old-style state dict stripped of all new Phase 1/2 fields
+    old_state = initial_state(task)
+    for new_key in (
+        "speech_log", "speech_applied", "seen_speech", "blocked_actions", "last_outcomes",
+        "plan_signature", "replan_pending", "llm_budget", "shadow_budget", "gate_since",
+        "gated_confirm", "next_dialogue_at", "proposed_action", "replans_this_turn", "turn_llm_calls",
+    ):
+        old_state.pop(new_key, None)
+
+    serde = make_serde()
+    restored_state = serde.loads_typed(serde.dumps_typed(old_state))
+    graph = build_graph(GraphDeps(client=fp, now=lambda: t0), checkpointer=MemorySaver(serde=serde))
+    cfg = {"configurable": {"thread_id": task.task_id}}
+    snap = await fp.get_snapshot(fp.live.live_id)
+    out = await graph.ainvoke({**restored_state, "item": InboxItem(kind="snapshot", payload=snap, received_at=t0)}, cfg)
+    assert out["sse_cursor"] == snap.cursor
