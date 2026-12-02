@@ -90,11 +90,11 @@ _MISSING_CATEGORIES = frozenset({
     "thiet bi gia dinh",
     "khac",
 })
-_CATEGORY_CORE_PHRASES: dict[str, tuple[tuple[str, ...], ...]] = {
+# Explicit shortened shop-name aliases where trailing words are routinely omitted in demo/catalog titles
+# without changing the product subtype. Arbitrary dynamic categories are never truncated here.
+_SHORT_NAME_ALIASES: dict[str, tuple[tuple[str, ...], ...]] = {
     "noi_chien_khong_dau": (("noi", "chien"),),
     "am_sieu_toc": (("am", "sieu", "toc"), ("am", "dun")),
-    "tai_nghe": (("tai", "nghe"),),
-    "may_xay": (("may", "xay"),),
 }
 
 
@@ -132,26 +132,39 @@ def _category_matches(task: ShoppingTask, item: CartItem) -> bool:
     category = _real_category(item.category) or _real_category(item.attributes.get("category"))
     if category and task_cat:
         return _words(category) == _words(task_cat)
-    # model codes were checked above, however the shop writes them
-    query, name = _words(_MODEL_CODE_RE.sub(" ", task.product.query)), _words(item.name)
-    # The name must also open with the same noun: "Giấy lót nồi chiên ..." is an accessory, not a fryer.
-    if bool(query) and name[:1] == query[:1] and set(query) <= set(name):
-        return True
-    # Allow shortened product names (e.g. "Nồi chiên AF-700" for category "noi_chien_khong_dau")
-    # as long as the name opens with the category's core noun phrase and keeps any extra model keywords from query.
-    if task_cat:
-        cat_key = "_".join(_words(task_cat))
-        extra_query_words = set(query) - set(_words(task_cat))
-        for phrase in _CATEGORY_CORE_PHRASES.get(cat_key, ()):
-            if tuple(name[:len(phrase)]) == phrase and extra_query_words <= set(name):
-                return True
-    elif query:
-        # Open-category chatbot search: head noun matches and >= half of meaningful query words appear in name.
-        significant = [w for w in query if len(w) >= 2]
-        if significant and name[:1] == query[:1]:
-            hits = sum(1 for w in significant if w in name)
-            if hits >= max(1, (len(significant) + 1) // 2):
-                return True
+
+    # Model codes were checked above, however the shop writes them.
+    query = _words(_MODEL_CODE_RE.sub(" ", task.product.query))
+    name = _words(item.name)
+    name_set = set(name)
+    cat_words = _words(task_cat) if task_cat else []
+
+    # When inferring category from product name, preserve every specific requirement word from the
+    # buyer's query (and from the category slug when it shares the same head noun) and require the
+    # name to open with the same head noun ("Giấy lót nồi chiên ..." is an accessory, not a fryer).
+    if query:
+        required = set(query)
+        if cat_words and cat_words[:1] == query[:1]:
+            required |= set(cat_words)
+        if name[:1] == query[:1] and required <= name_set:
+            return True
+    elif cat_words:
+        if name[:1] == cat_words[:1] and set(cat_words) <= name_set:
+            return True
+
+    # Allow well-known shortened shop names (e.g. "Nồi chiên AF-700" for "noi_chien_khong_dau")
+    # without truncating arbitrary dynamic categories whose trailing words distinguish subtypes
+    # (e.g. "may_giat_cua_truoc", "dieu_hoa_2_chieu", "bep_tu_doi").
+    if cat_words:
+        cat_key = "_".join(cat_words)
+        extra_query_words = set(query) - set(cat_words)
+        for phrase in _SHORT_NAME_ALIASES.get(cat_key, ()):
+            if tuple(name[:len(phrase)]) == phrase and extra_query_words <= name_set:
+                omitted_tail = set(cat_words) - set(phrase)
+                # Reject names that partially match the omitted tail with a conflicting modifier
+                # (e.g. "Nồi chiên ngập dầu" contains "dau" without "khong").
+                if not (omitted_tail & name_set) or omitted_tail <= name_set:
+                    return True
     return False
 
 

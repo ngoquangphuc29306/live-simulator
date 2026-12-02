@@ -1,4 +1,5 @@
 """ToolGateway (permissions, limits, dedup, stopped-check) and AI Question Composer with code guardrails (spec 8.5, 8.7)."""
+import math
 import re
 import uuid
 from collections.abc import Callable
@@ -8,12 +9,14 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from livedeal.constraints import _words
-from livedeal.llm import LlmProtocol
+from livedeal.llm import LlmCallMeter, LlmProtocol, call_llm_json
 from livedeal.models import CartItem, Offer, Question, ShoppingTask, TaskState, WorldModel
-from livedeal.perception import _item_model_codes, _norm_plain
+from livedeal.perception import _item_model_codes, _norm_plain, extract_numbers_from_quote
 from livedeal.platform_client import PlatformError
 
 ASK_SELLER_PROMPT_ID = "ask_seller_v1"
+MAX_LLM_CALLS_PER_TURN = 4
+QuestionIntent = Literal["ask", "clarify", "reask_with_name"]
 
 ATTRIBUTE_LABEL: dict[str, str] = {
     "capacity_liter": "dung tích bao nhiêu lít",
@@ -41,7 +44,9 @@ Quy tắc bắt buộc:
 - Chỉ hỏi đúng các thông số được yêu cầu.
 - Độ dài 10 đến 150 ký tự.
 - KHÔNG nhắc bất kỳ số tiền, giá cả, số điện thoại, đường link nào.
-- KHÔNG chứa từ khóa giao dịch như "mua", "đặt", "chốt", "chuyển khoản"."""
+- KHÔNG chứa từ khóa giao dịch như "mua", "đặt", "chốt", "chuyển khoản".
+- Nếu kiểu hỏi là "clarify": yêu cầu người bán nói rõ con số chính xác, TUYỆT ĐỐI KHÔNG gợi ý hay nhắc lại con số nào.
+- Nếu kiểu hỏi là "reask_with_name": nhấn mạnh rõ tên/mã sản phẩm để tránh nhầm với món khác."""
 
 _MONEY_RE = re.compile(
     r"(?:\d+\s*(?:triệu|trieu|tr)\s*\d+|\d+(?:[.,]\d+)?\s*(?:k|nghìn|nghin|ngàn|ngan|triệu|trieu|tr|vnd|đồng|dong|đ)(?![a-zA-ZÀ-ỹ]))",
@@ -71,9 +76,10 @@ FINAL_REFUSALS = frozenset({
 
 
 class ActionResult(BaseModel):
-    status: Literal["SUCCESS", "REJECTED", "TRANSIENT_ERROR", "UNSUPPORTED"]
+    status: Literal["SUCCESS", "PENDING", "REJECTED", "TRANSIENT_ERROR", "UNSUPPORTED"]
     code: str | None = None
     data: dict[str, Any] = Field(default_factory=dict)
+    retry_after_s: int | None = None
 
 
 class _ComposedQuestion(BaseModel):
@@ -86,11 +92,34 @@ def _normalize_attrs(attribute: str | list[str]) -> list[str]:
     return [a for a in attribute if a][:2]
 
 
-def fallback_question(item: CartItem, attribute: str | list[str]) -> str:
+def fallback_question(
+    item: CartItem,
+    attribute: str | list[str],
+    *,
+    intent: QuestionIntent = "ask",
+) -> str:
     attrs = _normalize_attrs(attribute)
     labels = [ATTRIBUTE_LABEL.get(a, a) for a in attrs]
     joined = " và ".join(labels) if len(labels) > 1 else labels[0]
+    if intent == "clarify":
+        return f"Shop ơi, cho mình hỏi chính xác {item.name} {joined} ạ?"
+    if intent == "reask_with_name":
+        return f"Shop ơi, cho mình hỏi lại riêng mẫu {item.name} {joined} ạ?"
     return f"Shop ơi, {item.name} {joined} ạ?"
+
+
+def _strip_item_identity(text: str, item: CartItem) -> str:
+    """Removes the item's own name/model codes so clarify checks only detect value-suggesting numbers."""
+    stripped = text
+    if item.name:
+        stripped = re.sub(re.escape(item.name), " ", stripped, flags=re.IGNORECASE)
+    for code in _item_model_codes(item):
+        parts = code.split()
+        if len(parts) == 2:
+            stripped = re.sub(rf"\b{re.escape(parts[0])}[-\s]?{re.escape(parts[1])}\b", " ", stripped, flags=re.IGNORECASE)
+        elif code:
+            stripped = re.sub(rf"\b{re.escape(code)}\b", " ", stripped, flags=re.IGNORECASE)
+    return stripped
 
 
 def _contains_product_name(plain_text: str, item: CartItem) -> bool:
@@ -109,7 +138,13 @@ def _contains_product_name(plain_text: str, item: CartItem) -> bool:
     return bool(name_words) and f" {name_words[0]} " in padded
 
 
-def question_allowed(text: str, item: CartItem, attribute: str | list[str]) -> bool:
+def question_allowed(
+    text: str,
+    item: CartItem,
+    attribute: str | list[str],
+    *,
+    intent: QuestionIntent = "ask",
+) -> bool:
     """Deterministic safety and relevance filter for AI-composed seller questions (spec 8.7)."""
     cleaned = text.strip()
     if not (10 <= len(cleaned) <= 150):
@@ -127,6 +162,12 @@ def question_allowed(text: str, item: CartItem, attribute: str | list[str]) -> b
     if not _contains_product_name(plain, item):
         return False
 
+    if intent == "clarify":
+        # Clarify must ask the seller to state the exact number — never suggest or echo a value.
+        outside_name = _strip_item_identity(cleaned, item)
+        if extract_numbers_from_quote(outside_name):
+            return False
+
     for attr in _normalize_attrs(attribute):
         keywords = ATTRIBUTE_KEYWORDS.get(attr)
         if keywords:
@@ -141,16 +182,18 @@ async def compose_question(
     attribute: str | list[str],
     recent_speech: list[str],
     *,
+    intent: QuestionIntent = "ask",
     llm_calls: int = 0,
     max_llm_calls: int | None = None,
+    before_request: Callable[[], bool] | None = None,
 ) -> tuple[str, str]:
-    """Composes a seller question using ONLY item.name, attribute label(s), and up to 2 recent seller utterances.
+    """Composes a seller question using ONLY item.name, attribute label(s), up to 2 recent seller utterances, and intent.
 
     Returns (question_text, source) where source is 'model' or 'fallback'.
     """
     attrs = _normalize_attrs(attribute)
     if llm is None or (max_llm_calls is not None and llm_calls >= max_llm_calls):
-        return fallback_question(item, attrs), "fallback"
+        return fallback_question(item, attrs, intent=intent), "fallback"
 
     labels = [ATTRIBUTE_LABEL.get(a, a) for a in attrs]
     label_text = " và ".join(labels) if len(labels) > 1 else labels[0]
@@ -158,21 +201,24 @@ async def compose_question(
     user_lines = [
         f"Sản phẩm: {item.name}",
         f"Thông số cần hỏi: {label_text}",
+        f"Kiểu hỏi: {intent}",
     ]
     if context_lines:
         user_lines.append("Lời người bán gần nhất:")
         for line in context_lines:
             user_lines.append(f"- {line}")
 
-    res = await llm.json(
+    res = await call_llm_json(
+        llm,
         ASK_SELLER_PROMPT_ID,
         ASK_SELLER_SYSTEM,
         "\n".join(user_lines),
         _ComposedQuestion,
+        before_request=before_request,
     )
-    if res is not None and res.question and question_allowed(res.question, item, attrs):
+    if res is not None and res.question and question_allowed(res.question, item, attrs, intent=intent):
         return res.question.strip(), "model"
-    return fallback_question(item, attrs), "fallback"
+    return fallback_question(item, attrs, intent=intent), "fallback"
 
 
 class ToolGateway:
@@ -184,11 +230,15 @@ class ToolGateway:
         llm: LlmProtocol | None = None,
         *,
         trace: Any = None,
+        momo_provider: Any = None,
+        allowed_payment_methods: set[str] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ):
         self.client = client
         self.llm = llm
         self._trace = trace
+        self.momo_provider = momo_provider
+        self.allowed_payment_methods = set(allowed_payment_methods) if allowed_payment_methods is not None else None
         self._now = now
 
     async def _log(self, task_id: str, reason_code: str, data: dict[str, Any]) -> None:
@@ -203,6 +253,10 @@ class ToolGateway:
         state: dict[str, Any],
         item: CartItem,
         attribute: str | list[str],
+        *,
+        intent: QuestionIntent = "ask",
+        source_observation_id: str | None = None,
+        budget_cls: Literal["P0", "P1"] = "P1",
     ) -> tuple[ActionResult, dict[str, Any]]:
         task: ShoppingTask = state["task"]
         if state.get("stopped"):
@@ -245,21 +299,43 @@ class ToolGateway:
                 if last_q.status == "answered"
                 else task.limits.question_cooldown_s
             )
-            if (now - last_q.asked_at).total_seconds() < cooldown:
-                return ActionResult(status="REJECTED", code="COOLDOWN_ACTIVE"), {}
+            elapsed = (now - last_q.asked_at).total_seconds()
+            if elapsed < cooldown:
+                retry_s = max(1, math.ceil(cooldown - elapsed))
+                return ActionResult(status="REJECTED", code="COOLDOWN_ACTIVE", retry_after_s=retry_s), {}
 
         llm_calls = int(state.get("llm_calls") or 0)
-        can_use_llm = self.llm is not None and llm_calls < task.limits.max_llm_calls
-        recent_speech = list(state.get("recent_speech") or [])[-2:]
-        text, source = await compose_question(
-            self.llm if can_use_llm else None,
-            item,
-            attrs,
-            recent_speech,
+        turn_llm_calls = int(state.get("turn_llm_calls") or 0)
+        budget = state.get("llm_budget")
+        meter = LlmCallMeter(
             llm_calls=llm_calls,
             max_llm_calls=task.limits.max_llm_calls,
+            turn_llm_calls=turn_llm_calls,
+            max_turn_calls=MAX_LLM_CALLS_PER_TURN,
+            budget=budget if budget else None,
+            budget_cls=budget_cls,
         )
-        new_llm_calls = llm_calls + (1 if can_use_llm else 0)
+        can_use_llm = self.llm is not None and meter.can_spend()
+        recent_speech = list(state.get("recent_speech") or [])[-2:]
+        if can_use_llm:
+            text, source = await compose_question(
+                self.llm,
+                item,
+                attrs,
+                recent_speech,
+                intent=intent,
+                llm_calls=llm_calls,
+                max_llm_calls=task.limits.max_llm_calls,
+                before_request=meter.try_spend,
+            )
+        else:
+            text, source = fallback_question(item, attrs, intent=intent), "fallback"
+        llm_patch: dict[str, Any] = {
+            "llm_calls": meter.llm_calls,
+            "turn_llm_calls": meter.turn_llm_calls,
+        }
+        if budget and meter.attempts > 0:
+            llm_patch["llm_budget"] = meter.budget
 
         # Re-check stopped right before calling platform in case state changed
         if state.get("stopped"):
@@ -273,8 +349,8 @@ class ToolGateway:
             resp = await self.client.post_comment(task.live_id, text, idem_key)
         except PlatformError as exc:
             status = "TRANSIENT_ERROR" if exc.code in ("RATE_LIMITED", "NETWORK_ERROR") or exc.status >= 500 else "REJECTED"
-            await self._log(task.task_id, f"ASK_SELLER_{status}", {"code": exc.code, "source": source, "attribute": primary_attr, "attributes": attrs})
-            return ActionResult(status=status, code=exc.code, data=exc.data), {"llm_calls": new_llm_calls}
+            await self._log(task.task_id, f"ASK_SELLER_{status}", {"code": exc.code, "source": source, "attribute": primary_attr, "attributes": attrs, "intent": intent})
+            return ActionResult(status=status, code=exc.code, data=exc.data), llm_patch
 
         question = Question(
             question_id=f"q_{uuid.uuid4().hex[:8]}",
@@ -285,6 +361,8 @@ class ToolGateway:
             comment_id=resp.get("commentId"),
             asked_at=now,
             status="waiting",
+            kind=intent,
+            source_observation_id=source_observation_id,
         )
         await self._log(
             task.task_id,
@@ -293,6 +371,7 @@ class ToolGateway:
                 "live_product_id": item.live_product_id,
                 "attribute": primary_attr,
                 "attributes": attrs,
+                "intent": intent,
                 "source": source,
                 "text": text,
                 "idem_key": idem_key,
@@ -300,7 +379,7 @@ class ToolGateway:
         )
         return (
             ActionResult(status="SUCCESS", data={"question": question.model_dump(mode="json"), "source": source, "comment": resp}),
-            {"questions": [*questions, question], "llm_calls": new_llm_calls, "status": TaskState.WAITING_REPLY},
+            {"questions": [*questions, question], "status": TaskState.WAITING_REPLY, **llm_patch},
         )
 
     async def add_to_cart(self, state: dict[str, Any], item: CartItem) -> tuple[ActionResult, dict[str, Any]]:
@@ -359,13 +438,22 @@ class ToolGateway:
         state: dict[str, Any],
         offer: Offer,
         live_product_id: str | None = None,
+        *,
+        card_id: str | None = None,
+        payment_method: str = "COD",
     ) -> dict[str, Any]:
-        """Pure state transition recording pending_order BEFORE any network call (spec 8.2)."""
+        """Pure state transition recording pending_order BEFORE any payment or order network call (spec 8.2)."""
         task: ShoppingTask = state["task"]
         if state.get("stopped") or not task.permissions.place_order or state.get("order") is not None:
             return {}
         if state.get("pending_order") is not None:
             return {"status": TaskState.ORDERING}
+
+        method = payment_method or "COD"
+        if self.allowed_payment_methods is not None and method not in self.allowed_payment_methods:
+            return {}
+        if method == "MoMo" and self.momo_provider is None:
+            return {}
 
         lp_id = live_product_id or (offer.quote.lines[0].live_product_id if offer.quote.lines else "")
         attempt = int(state.get("order_attempt") or 1)
@@ -375,20 +463,43 @@ class ToolGateway:
             "operation_id": operation_id,
             "items": [{"liveProductId": lp_id, "quantity": task.quantity}],
             "voucher_code": offer.voucher_code,
-            "payment_method": "COD",
+            "payment_method": method,
             "expected_total": offer.quote.total,
+            "payment_transaction_id": None,
         }
+        payment_state = (
+            {
+                "method": "COD",
+                "status": "UNPAID",
+                "transaction_id": None,
+                "is_demo": False,
+                "message": "Thanh toán khi nhận hàng (chưa thu tiền)",
+            }
+            if method == "COD"
+            else {
+                "method": "MoMo",
+                "status": "INITIATING",
+                "transaction_id": None,
+                "is_demo": True,
+                "message": "Đang khởi tạo giao dịch Ví MoMo...",
+            }
+        )
         return {
             "pending_order": {
                 "operation_id": operation_id,
+                "card_id": card_id,
+                "payment_method": method,
+                "expected_total": offer.quote.total,
                 "request": request_body,
+                "payment": payment_state,
                 "created_at": self._now().isoformat(),
             },
+            "last_payment_outcome": None,
             "status": TaskState.ORDERING,
         }
 
     async def send_order(self, state: dict[str, Any]) -> tuple[ActionResult, dict[str, Any]]:
-        """Sends the exact previously checkpointed pending_order.request without rebuilding or requoting."""
+        """Sends the exact previously checkpointed pending_order.request without rebuilding or double-charging."""
         task: ShoppingTask = state["task"]
         if state.get("stopped"):
             return ActionResult(status="REJECTED", code="TASK_STOPPED"), {}
@@ -401,40 +512,170 @@ class ToolGateway:
         if not pending or "request" not in pending:
             return ActionResult(status="REJECTED", code="NO_PENDING_ORDER"), {}
 
-        req = pending["request"]
+        req = dict(pending["request"])
+        method = req.get("payment_method") or pending.get("payment_method") or "COD"
+        payment = dict(pending.get("payment") or {"method": method, "status": "UNPAID", "transaction_id": None, "is_demo": False})
+        pending_changed = False
+        updated_pending = pending
+
+        def _card_still_valid() -> bool:
+            c = state.get("card")
+            if c is None:
+                return False
+            exp = c.expires_at if c.expires_at.tzinfo is not None else c.expires_at.replace(tzinfo=UTC)
+            now_dt = self._now()
+            now_utc = now_dt if now_dt.tzinfo is not None else now_dt.replace(tzinfo=UTC)
+            return now_utc < exp
+
+        # Step 1 (MoMo only): ensure demo payment succeeded at most once per operation_id before creating order
+        if method == "MoMo":
+            pay_status = payment.get("status")
+            if pay_status == "PAID":
+                # Already paid on an earlier attempt (e.g. order create timed out): NEVER charge a second time!
+                if payment.get("transaction_id") and req.get("payment_transaction_id") != payment["transaction_id"]:
+                    req["payment_transaction_id"] = payment["transaction_id"]
+                    updated_pending = {**pending, "request": req, "payment": payment}
+                    pending_changed = True
+            elif pay_status in ("FAILED", "EXPIRED", "CANCELLED"):
+                next_attempt = int(state.get("order_attempt") or 1) + 1
+                keep_card = _card_still_valid()
+                patch: dict[str, Any] = {
+                    "order_attempt": next_attempt,
+                    "pending_order": None,
+                    "last_payment_outcome": payment,
+                    "status": TaskState.AWAITING_CONFIRMATION if keep_card else TaskState.EVALUATING,
+                }
+                if not keep_card:
+                    patch["card"] = None
+                await self._log(task.task_id, f"MOMO_PAYMENT_{pay_status}", {"operation_id": req["operation_id"]})
+                return ActionResult(status="REJECTED", code=f"MOMO_{pay_status}", data={"payment": payment}), patch
+            else:
+                if self.momo_provider is None:
+                    next_attempt = int(state.get("order_attempt") or 1) + 1
+                    keep_card = _card_still_valid()
+                    patch = {
+                        "order_attempt": next_attempt,
+                        "pending_order": None,
+                        "status": TaskState.AWAITING_CONFIRMATION if keep_card else TaskState.EVALUATING,
+                    }
+                    if not keep_card:
+                        patch["card"] = None
+                    return ActionResult(status="REJECTED", code="PAYMENT_NOT_ALLOWED"), patch
+
+                if pay_status == "PENDING":
+                    pay_res = await self.momo_provider.get_status(req["operation_id"])
+                    if pay_res is None:
+                        pay_res = await self.momo_provider.initiate(
+                            operation_id=req["operation_id"],
+                            amount=req["expected_total"],
+                            card_id=pending.get("card_id"),
+                        )
+                else:
+                    pay_res = await self.momo_provider.initiate(
+                        operation_id=req["operation_id"],
+                        amount=req["expected_total"],
+                        card_id=pending.get("card_id"),
+                    )
+
+                payment = dict(pay_res)
+                if payment.get("transaction_id"):
+                    req["payment_transaction_id"] = payment["transaction_id"]
+                updated_pending = {**pending, "request": req, "payment": payment}
+                pending_changed = True
+
+                if payment.get("status") == "PENDING":
+                    await self._log(task.task_id, "MOMO_PAYMENT_PENDING", {"operation_id": req["operation_id"]})
+                    return (
+                        ActionResult(status="PENDING", code="MOMO_PENDING", data={"payment": payment}),
+                        {"pending_order": updated_pending, "status": TaskState.ORDERING},
+                    )
+                if payment.get("status") in ("FAILED", "EXPIRED", "CANCELLED"):
+                    st_name = str(payment["status"])
+                    next_attempt = int(state.get("order_attempt") or 1) + 1
+                    keep_card = _card_still_valid()
+                    patch = {
+                        "order_attempt": next_attempt,
+                        "pending_order": None,
+                        "last_payment_outcome": payment,
+                        "status": TaskState.AWAITING_CONFIRMATION if keep_card else TaskState.EVALUATING,
+                    }
+                    if not keep_card:
+                        patch["card"] = None
+                    await self._log(task.task_id, f"MOMO_PAYMENT_{st_name}", {"operation_id": req["operation_id"]})
+                    return ActionResult(status="REJECTED", code=f"MOMO_{st_name}", data={"payment": payment}), patch
+                await self._log(
+                    task.task_id,
+                    "MOMO_PAYMENT_PAID",
+                    {"operation_id": req["operation_id"], "transaction_id": payment.get("transaction_id")},
+                )
+
+        # Step 2: send order to platform (COD directly, or MoMo after PAID)
         try:
-            order = await self.client.place_order(
-                req["live_id"],
-                operation_id=req["operation_id"],
-                items=req["items"],
-                voucher_code=req["voucher_code"],
-                payment_method=req["payment_method"],
-                expected_total=req["expected_total"],
-            )
+            call_kwargs: dict[str, Any] = {
+                "operation_id": req["operation_id"],
+                "items": req["items"],
+                "voucher_code": req["voucher_code"],
+                "payment_method": method,
+                "expected_total": req["expected_total"],
+            }
+            if req.get("payment_transaction_id") is not None:
+                call_kwargs["payment_transaction_id"] = req["payment_transaction_id"]
+            order = await self.client.place_order(req["live_id"], **call_kwargs)
         except PlatformError as exc:
             terminal = exc.code in FINAL_REFUSALS
             if terminal or exc.code in RETRYABLE_REFUSALS:
                 next_attempt = int(state.get("order_attempt") or 1) + 1
-                patch: dict[str, Any] = {
+                patch = {
                     "order_attempt": next_attempt,
                     "pending_order": None,
                     "card": None,
                     "status": TaskState.ENDED if terminal else TaskState.EVALUATING,
                 }
+                if method == "MoMo" and payment.get("status") == "PAID":
+                    patch["last_payment_outcome"] = {**payment, "order_error": exc.code}
                 if terminal:
                     patch["stopped"] = True
                 await self._log(task.task_id, "PLACE_ORDER_REJECTED", {"code": exc.code, "operation_id": req["operation_id"]})
                 return ActionResult(status="REJECTED", code=exc.code, data=exc.data), patch
 
-            # Unknown outcome: keep pending_order & attempt unchanged!
-            await self._log(task.task_id, "PLACE_ORDER_TRANSIENT", {"code": exc.code, "operation_id": req["operation_id"]})
-            return ActionResult(status="TRANSIENT_ERROR", code=exc.code, data=exc.data), {}
+            # Unknown outcome (timeout/5xx/IN_PROGRESS): keep pending_order (including PAID payment!) & attempt unchanged!
+            await self._log(
+                task.task_id,
+                "PLACE_ORDER_TRANSIENT",
+                {"code": exc.code, "operation_id": req["operation_id"], "payment_status": payment.get("status")},
+            )
+            exc_data = exc.data if isinstance(exc.data, dict) else {}
+            return (
+                ActionResult(status="TRANSIENT_ERROR", code=exc.code, data={**exc_data, "payment": payment}),
+                {"pending_order": updated_pending} if pending_changed else {},
+            )
 
         order_dict = order.model_dump(by_alias=True, mode="json")
-        await self._log(task.task_id, "PLACE_ORDER_SUCCESS", {"order_id": order.order_id, "operation_id": order.operation_id})
+        if not order_dict.get("paymentMethod"):
+            order_dict["paymentMethod"] = method
+        if method == "COD" and not order_dict.get("paymentStatus"):
+            order_dict["paymentStatus"] = "Pending"
+        if order_dict.get("paymentTransactionId") is None and req.get("payment_transaction_id") is not None:
+            order_dict["paymentTransactionId"] = req["payment_transaction_id"]
+        await self._log(
+            task.task_id,
+            "PLACE_ORDER_SUCCESS",
+            {
+                "order_id": order.order_id,
+                "operation_id": order.operation_id,
+                "payment_method": order_dict.get("paymentMethod"),
+                "payment_status": order_dict.get("paymentStatus"),
+            },
+        )
         return (
             ActionResult(status="SUCCESS", data=order_dict),
-            {"order": order_dict, "pending_order": None, "card": None, "status": TaskState.ORDERED},
+            {
+                "order": order_dict,
+                "pending_order": None,
+                "card": None,
+                "last_payment_outcome": None,
+                "status": TaskState.ORDERED,
+            },
         )
 
     async def place_order(
@@ -442,13 +683,24 @@ class ToolGateway:
         state: dict[str, Any],
         offer: Offer,
         live_product_id: str | None = None,
+        *,
+        card_id: str | None = None,
+        payment_method: str = "COD",
     ) -> tuple[ActionResult, dict[str, Any]]:
         if state.get("stopped"):
             return ActionResult(status="REJECTED", code="TASK_STOPPED"), {}
         task: ShoppingTask = state["task"]
         if not task.permissions.place_order:
             return ActionResult(status="REJECTED", code="PERMISSION_DENIED"), {}
-        prep_patch = self.prepare_order(state, offer, live_product_id)
+        prep_patch = self.prepare_order(
+            state,
+            offer,
+            live_product_id,
+            card_id=card_id,
+            payment_method=payment_method,
+        )
+        if not prep_patch:
+            return ActionResult(status="REJECTED", code="PAYMENT_NOT_ALLOWED"), {}
         merged = {**state, **prep_patch}
         res, send_patch = await self.send_order(merged)
         return res, {**prep_patch, **send_patch}

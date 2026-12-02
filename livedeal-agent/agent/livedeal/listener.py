@@ -1,20 +1,23 @@
-"""LiveKit host-audio listener with VAD segmentation, reconnect token refresh, and listen cap (spec 8.10)."""
+"""LiveKit host-audio listener with VAD segmentation, bounded STT worker, ordered gaps, and listen cap."""
 import array
 import asyncio
+from collections import deque
 import logging
-import re
 import math
+import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from livedeal.models import MediaToken, SellerSpeech
 from livedeal.platform_client import PlatformError
 from livedeal.stt import SpeechToText
 
 log = logging.getLogger(__name__)
+
+GapReason = Literal["OVERFLOW", "STT_FAILED", "STT_TIMEOUT", "DISCONNECTED", "RESTART"]
 
 
 @dataclass
@@ -31,6 +34,26 @@ class UtteranceSegment:
     sample_rate: int
     started_at: datetime
     ended_at: datetime
+
+
+@dataclass
+class AudioProgress:
+    epoch: str
+    listening: bool
+    heard_until: datetime | None
+    vad_open_since: datetime | None
+    pending: dict[int, datetime]
+    emitted: dict[int, datetime]
+    gaps: int
+
+
+@dataclass
+class _QueuedItem:
+    seq: int
+    started_at: datetime
+    ended_at: datetime
+    segment: UtteranceSegment | None = None
+    gap_reason: GapReason | None = None
 
 
 def pcm16_rms(pcm: bytes) -> float:
@@ -232,7 +255,7 @@ class _LiveKitHostRoom:
 
 
 class Listener:
-    """Listens to the LiveKit host audio track, segments speech with VAD, calls STT, and emits SellerSpeech."""
+    """Listens to the LiveKit host audio track, segments speech with VAD, transcribes on a bounded FIFO worker, and emits ordered SellerSpeech/gaps."""
 
     def __init__(
         self,
@@ -244,6 +267,10 @@ class Listener:
         silence_ms: int = 600,
         max_utterance_s: float = 15.0,
         rms_threshold: float = 300.0,
+        segment_queue_max: int = 8,
+        stt_timeout_s: float = 10.0,
+        prompt_provider: Callable[[], str | None] | None = None,
+        epoch: str | None = None,
         room_factory: Callable[[], Any] | None = None,
         on_cap_reached: Callable[[], Awaitable[Any]] | None = None,
         trace: Any = None,
@@ -259,6 +286,10 @@ class Listener:
         self.silence_ms = silence_ms
         self.max_utterance_s = max_utterance_s
         self.rms_threshold = rms_threshold
+        self.segment_queue_max = max(1, int(segment_queue_max))
+        self.stt_timeout_s = float(stt_timeout_s)
+        self._prompt_provider = prompt_provider
+        self.epoch: str = epoch or f"ep_{uuid.uuid4().hex[:8]}"
         self._room_factory = room_factory or (lambda: _LiveKitHostRoom(now))
         self._on_cap_reached = on_cap_reached
         self._trace = trace
@@ -267,6 +298,35 @@ class Listener:
         self._now = now
         self._sleep = sleep
         self.stop_reason: str | None = None
+
+        self._seq: int = 0
+        self._listening: bool = False
+        self._heard_until: datetime | None = None
+        self._active_vad: VadSegmenter | None = None
+        self._pending: dict[int, datetime] = {}
+        self._emitted: dict[int, datetime] = {}
+        self._gaps: int = 0
+        self._deque: deque[_QueuedItem] = deque()
+        self._cond: asyncio.Condition | None = None
+        self._worker_eof: bool = False
+
+    def progress(self) -> AudioProgress:
+        vad_open = self._active_vad._started_at if self._active_vad is not None else None
+        return AudioProgress(
+            epoch=self.epoch,
+            listening=self._listening,
+            heard_until=self._heard_until,
+            vad_open_since=vad_open,
+            pending=dict(self._pending),
+            emitted=dict(self._emitted),
+            gaps=self._gaps,
+        )
+
+    def mark_applied(self, epoch: str, seq: int) -> None:
+        if epoch != self.epoch:
+            return
+        for k in [k for k in self._emitted if k <= seq]:
+            self._emitted.pop(k, None)
 
     def _set_status(self, status: str) -> None:
         if self._on_status is not None:
@@ -285,29 +345,202 @@ class Listener:
     def _cap_exceeded(self, started: datetime) -> bool:
         return (self._now() - started).total_seconds() >= self.max_listen_minutes * 60
 
-    async def _handle_segment(self, seg: UtteranceSegment) -> None:
+    def _merge_adjacent_overflow_gaps(self) -> None:
+        if len(self._deque) < 2:
+            return
+        merged: deque[_QueuedItem] = deque()
+        for item in self._deque:
+            if (
+                merged
+                and merged[-1].segment is None
+                and merged[-1].gap_reason == "OVERFLOW"
+                and item.segment is None
+                and item.gap_reason == "OVERFLOW"
+            ):
+                prev = merged[-1]
+                prev.started_at = min(prev.started_at, item.started_at)
+                prev.ended_at = max(prev.ended_at, item.ended_at)
+                self._pending.pop(item.seq, None)
+            else:
+                merged.append(item)
+        self._deque = merged
+
+    async def _enqueue_segment(self, seg: UtteranceSegment) -> int:
+        cond = self._cond
+        assert cond is not None
+        async with cond:
+            self._seq += 1
+            seq = self._seq
+            self._pending[seq] = seg.started_at
+
+            # Keep at most segment_queue_max buffered audio segments; overflow replaces the oldest in place with a gap.
+            while sum(1 for it in self._deque if it.segment is not None) >= self.segment_queue_max:
+                for idx, it in enumerate(self._deque):
+                    if it.segment is not None:
+                        self._deque[idx] = _QueuedItem(
+                            seq=it.seq,
+                            started_at=it.started_at,
+                            ended_at=it.ended_at,
+                            segment=None,
+                            gap_reason="OVERFLOW",
+                        )
+                        self._merge_adjacent_overflow_gaps()
+                        break
+
+            self._deque.append(
+                _QueuedItem(
+                    seq=seq,
+                    started_at=seg.started_at,
+                    ended_at=seg.ended_at,
+                    segment=seg,
+                )
+            )
+            cond.notify_all()
+            return seq
+
+    async def _enqueue_gap(self, started_at: datetime, ended_at: datetime, reason: GapReason) -> int:
+        cond = self._cond
+        assert cond is not None
+        async with cond:
+            self._seq += 1
+            seq = self._seq
+            self._pending[seq] = started_at
+            self._deque.append(
+                _QueuedItem(
+                    seq=seq,
+                    started_at=started_at,
+                    ended_at=ended_at,
+                    segment=None,
+                    gap_reason=reason,
+                )
+            )
+            cond.notify_all()
+            return seq
+
+    def _call_stt(self, pcm: bytes, sample_rate: int, prompt: str | None) -> Awaitable[str]:
+        if prompt is not None:
+            try:
+                return self.stt.transcribe(pcm, sample_rate, prompt=prompt)
+            except TypeError:
+                pass
+        return self.stt.transcribe(pcm, sample_rate)
+
+    async def _handle_segment(self, item: _QueuedItem) -> None:
+        if item.segment is None:
+            speech = SellerSpeech(
+                speech_id=f"g_{uuid.uuid4().hex[:8]}",
+                text="",
+                started_at=item.started_at,
+                ended_at=item.ended_at,
+                epoch=self.epoch,
+                seq=item.seq,
+                gap=True,
+                gap_reason=item.gap_reason,
+            )
+            self._gaps += 1
+            self._emitted[item.seq] = item.started_at
+            self._pending.pop(item.seq, None)
+            await self._log_trace(
+                "SPEECH_GAP_EMITTED",
+                {"epoch": self.epoch, "seq": item.seq, "reason": item.gap_reason},
+            )
+            await self.on_speech(speech)
+            return
+
+        seg = item.segment
+        prompt: str | None = None
+        if self._prompt_provider is not None:
+            try:
+                prompt = self._prompt_provider()
+            except Exception:
+                prompt = None
+
+        gap_reason: GapReason | None = None
+        text = ""
         try:
-            text = await self.stt.transcribe(seg.pcm, seg.sample_rate)
+            text = await asyncio.wait_for(
+                self._call_stt(seg.pcm, seg.sample_rate, prompt),
+                timeout=self.stt_timeout_s,
+            )
+        except TimeoutError:
+            log.warning("STT timed out after %.1fs (seq=%d)", self.stt_timeout_s, item.seq)
+            await self._log_trace("STT_TIMEOUT", {"epoch": self.epoch, "seq": item.seq, "timeout_s": self.stt_timeout_s})
+            gap_reason = "STT_TIMEOUT"
+        except asyncio.CancelledError:
+            self._pending.pop(item.seq, None)
+            raise
         except Exception as exc:
             log.warning("STT failed: %s", exc)
-            await self._log_trace("STT_ERROR", {"error": str(exc)})
+            await self._log_trace("STT_ERROR", {"epoch": self.epoch, "seq": item.seq, "error": str(exc)})
+            gap_reason = "STT_FAILED"
+
+        if gap_reason is not None:
+            speech = SellerSpeech(
+                speech_id=f"g_{uuid.uuid4().hex[:8]}",
+                text="",
+                started_at=seg.started_at,
+                ended_at=seg.ended_at,
+                epoch=self.epoch,
+                seq=item.seq,
+                gap=True,
+                gap_reason=gap_reason,
+            )
+            self._gaps += 1
+            self._emitted[item.seq] = seg.started_at
+            self._pending.pop(item.seq, None)
+            await self.on_speech(speech)
             return
+
         cleaned = (text or "").strip()
         if not cleaned:
-            await self._log_trace("STT_EMPTY", {})
+            await self._log_trace("STT_EMPTY", {"epoch": self.epoch, "seq": item.seq})
+            self._pending.pop(item.seq, None)
             return
+
         speech = SellerSpeech(
             speech_id=f"s_{uuid.uuid4().hex[:8]}",
             text=cleaned,
             started_at=seg.started_at,
             ended_at=seg.ended_at,
+            epoch=self.epoch,
+            seq=item.seq,
+            gap=False,
+            gap_reason=None,
         )
+        self._emitted[item.seq] = seg.started_at
+        self._pending.pop(item.seq, None)
         await self.on_speech(speech)
 
-    async def run(self, live_id: str, *, stop_event: asyncio.Event | None = None, listen_started_at: datetime | None = None) -> None:
+    async def _stt_worker(self, stop_event: asyncio.Event | None) -> None:
+        cond = self._cond
+        assert cond is not None
+        while True:
+            async with cond:
+                while not self._deque and not self._worker_eof:
+                    if stop_event is not None and stop_event.is_set():
+                        return
+                    await cond.wait()
+                if stop_event is not None and stop_event.is_set():
+                    return
+                if not self._deque:
+                    return
+                item = self._deque.popleft()
+            await self._handle_segment(item)
+
+    async def run(
+        self,
+        live_id: str,
+        *,
+        stop_event: asyncio.Event | None = None,
+        listen_started_at: datetime | None = None,
+        resume_gap_from: datetime | None = None,
+    ) -> None:
         started = listen_started_at or self._now()
+        pending_restart_gap = resume_gap_from
+        disconnect_at: datetime | None = None
         retries = 0
         room_failures = 0
+        self._cond = asyncio.Condition()
         try:
             while stop_event is None or not stop_event.is_set():
                 if self._cap_exceeded(started):
@@ -347,14 +580,12 @@ class Listener:
                     silence_ms=self.silence_ms,
                     max_utterance_s=self.max_utterance_s,
                 )
+                self._active_vad = vad
+                self._worker_eof = False
+                worker_task = asyncio.create_task(self._stt_worker(stop_event))
                 heard = False
                 try:
                     async for chunk in room.connect_and_stream(token_info):
-                        if not heard:
-                            heard = True
-                            room_failures = 0
-                            self._set_status("listening")
-                            await self._log_trace("LISTENER_CONNECTED", {"live_id": live_id, "host_identity": token_info.host_identity})
                         if stop_event is not None and stop_event.is_set():
                             break
                         if chunk.participant_identity is not None and chunk.participant_identity != token_info.host_identity:
@@ -365,24 +596,58 @@ class Listener:
                             if self._on_cap_reached is not None:
                                 await self._on_cap_reached()
                             return
+                        if not heard:
+                            heard = True
+                            room_failures = 0
+                            self._listening = True
+                            self._set_status("listening")
+                            await self._log_trace("LISTENER_CONNECTED", {"live_id": live_id, "host_identity": token_info.host_identity})
+                            if pending_restart_gap is not None:
+                                gap_end = chunk.timestamp if chunk.timestamp >= pending_restart_gap else max(pending_restart_gap, self._now())
+                                await self._enqueue_gap(pending_restart_gap, gap_end, "RESTART")
+                                pending_restart_gap = None
+                                disconnect_at = None
+                            elif disconnect_at is not None:
+                                gap_end = max(disconnect_at, chunk.timestamp)
+                                await self._enqueue_gap(disconnect_at, gap_end, "DISCONNECTED")
+                                disconnect_at = None
+                        self._heard_until = chunk.timestamp
                         seg = vad.push(chunk)
                         if seg is not None:
-                            await self._handle_segment(seg)
+                            await self._enqueue_segment(seg)
                     if not heard:
                         # Connected and closed with no audio at all: as bad as a failed connect.
                         self._set_status("disconnected")
                         room_failures += 1
                     tail = vad.flush()
                     if tail is not None and (stop_event is None or not stop_event.is_set()) and not self._cap_exceeded(started):
-                        await self._handle_segment(tail)
+                        await self._enqueue_segment(tail)
+                    if heard and self._heard_until is not None:
+                        disconnect_at = self._heard_until
                 except asyncio.CancelledError:
+                    worker_task.cancel()
+                    await asyncio.gather(worker_task, return_exceptions=True)
                     return
                 except Exception as exc:
+                    tail = vad.flush()
+                    if tail is not None and (stop_event is None or not stop_event.is_set()) and not self._cap_exceeded(started):
+                        await self._enqueue_segment(tail)
+                    if heard and self._heard_until is not None:
+                        disconnect_at = self._heard_until
                     log.warning("Listener room error on live %s: %s", live_id, exc)
                     self._set_status("disconnected")
                     await self._log_trace("LISTENER_DISCONNECTED", {"error": str(exc)})
                     room_failures += 1
                 finally:
+                    self._listening = False
+                    self._active_vad = None
+                    async with self._cond:
+                        self._worker_eof = True
+                        self._cond.notify_all()
+                    if not worker_task.done():
+                        if (stop_event is not None and stop_event.is_set()) or self.stop_reason == "LISTEN_CAP_REACHED":
+                            worker_task.cancel()
+                        await asyncio.gather(worker_task, return_exceptions=True)
                     close_fn = getattr(room, "close", None)
                     if close_fn is not None:
                         res = close_fn()
@@ -393,4 +658,6 @@ class Listener:
                     return
                 await self._sleep(min(5.0, 0.5 * 2 ** room_failures) if room_failures else 0.5)
         finally:
+            self._listening = False
+            self._active_vad = None
             self._set_status("stopped")

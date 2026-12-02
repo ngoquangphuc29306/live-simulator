@@ -122,7 +122,7 @@ public sealed class ConnectController(AgentApiContext db, SqliteWriteGate writes
 
     private static bool Valid(Limits limits) => limits.MaxOrderTotalVnd >= 0 && limits.MaxOrdersPerDay >= 0 &&
         limits.MaxCommentsPerLivePerMinute >= 0 &&
-        limits.AllowedPaymentMethods is not null && limits.AllowedPaymentMethods.All(m => m is "COD" or "BankTransfer");
+        limits.AllowedPaymentMethods is not null && limits.AllowedPaymentMethods.All(m => m is "COD" or "BankTransfer" or "MoMo");
 
     private static ApiException InvalidCode() => new(400, "INVALID_CODE", "Connection code is invalid or already used");
 }

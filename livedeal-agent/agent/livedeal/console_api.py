@@ -1,5 +1,6 @@
 """Agent Console API (spec 8.9). The signed-in user is the platform grant held in an encrypted cookie."""
 import asyncio
+import inspect
 import json
 import secrets
 import time
@@ -30,8 +31,21 @@ SESSION_SECONDS = 7 * 24 * 3600
 MAX_RUNNING_TASKS = 10  # whole system (spec 11)
 NOT_RUNNING = {"DRAFT", "ORDERED", "CANCELLED", "ENDED"}
 FINISHED = {"ORDERED", "CANCELLED", "ENDED"}
+NON_CANCELLABLE_ORDER_STATUSES = frozenset({
+    "Cancelled", "Shipped", "OnDelivere", "Delivered", "Completed", "Returning", "Refunded",
+})
 SCOPE_FOR = {"ask_seller": "live.comment", "add_to_cart": "cart.write", "place_order": "order", "claim_voucher": "voucher.claim"}
-STATE_KEYS = ("status", "evaluation", "candidate", "card", "question_for_user", "order", "reasons")
+STATE_KEYS = (
+    "status",
+    "evaluation",
+    "candidate",
+    "card",
+    "question_for_user",
+    "order",
+    "pending_order",
+    "last_payment_outcome",
+    "reasons",
+)
 
 
 # ---- what the buyer reads (spec 8.9) ---------------------------------------
@@ -64,11 +78,18 @@ NOTES = {
     "TASK_OR_LIVE_STOPPED": "Task hoặc live đã dừng",
     "PERMISSION_DENIED": "Task không có quyền đặt đơn",
     "CARD_NOT_FOUND": "Thẻ xác nhận không còn nữa",
+    "CARD_INVALIDATED_SPEECH_GAP": "Mất đoạn âm thanh, cần xác minh lại lời người bán trước khi đặt đơn",
+    "PAYMENT_NOT_ALLOWED": "Kết nối hiện tại không hỗ trợ phương thức thanh toán này",
+    "MOMO_PENDING": "Đang chờ xác nhận thanh toán Ví MoMo",
+    "MOMO_PAID": "Thanh toán Ví MoMo thành công",
+    "MOMO_FAILED": "Thanh toán Ví MoMo thất bại, chưa tạo đơn",
+    "MOMO_EXPIRED": "Giao dịch Ví MoMo đã hết hạn, chưa tạo đơn",
+    "MOMO_CANCELLED": "Bạn đã huỷ thanh toán Ví MoMo, chưa tạo đơn",
     "WORKER_LOST": "Task dừng do lỗi. Hãy tạo task mới",
 }
 # Why a pressed "Xác nhận" did not place the order (graph.perceive writes these as the reason code).
 CONFIRM_FAILURES = {"CONFIRM_TOTAL_CHANGED", "CARD_EXPIRED", "ITEM_REMOVED", "CONSTRAINT_NO_LONGER_MET",
-                    "TASK_OR_LIVE_STOPPED", "PERMISSION_DENIED", "CARD_NOT_FOUND"}
+                    "TASK_OR_LIVE_STOPPED", "PERMISSION_DENIED", "CARD_NOT_FOUND", "PAYMENT_NOT_ALLOWED"}
 SENTENCES = {
     ("perceive", "SNAPSHOT_APPLIED"): "Đã vào live, đang theo dõi",
     ("perceive", "LIVE_STARTED"): "Live đã bắt đầu",
@@ -94,7 +115,13 @@ SENTENCES = {
     ("act", "STOPPED"): "Task đã dừng",
     ("act", "LIVE_ENDED"): "Live đã kết thúc, task dừng",
     ("send_order", "ORDER_SUCCESS"): "Đã đặt đơn thành công",
+    ("send_order", "ORDER_PENDING"): "Đang chờ xác nhận thanh toán Ví MoMo",
     ("send_order", "ORDER_TRANSIENT_ERROR"): "Chưa đặt được đơn do lỗi tạm thời, sẽ kiểm tra rồi thử lại",
+    ("gateway", "MOMO_PAYMENT_PENDING"): "Đang chờ xác nhận thanh toán Ví MoMo",
+    ("gateway", "MOMO_PAYMENT_PAID"): "Thanh toán Ví MoMo thành công, đang gửi yêu cầu tạo đơn",
+    ("gateway", "MOMO_PAYMENT_FAILED"): "Thanh toán Ví MoMo thất bại, chưa tạo đơn",
+    ("gateway", "MOMO_PAYMENT_EXPIRED"): "Giao dịch Ví MoMo đã hết hạn, chưa tạo đơn",
+    ("gateway", "MOMO_PAYMENT_CANCELLED"): "Bạn đã huỷ thanh toán Ví MoMo, chưa tạo đơn",
     ("reconcile_order", "ORDER_RECONCILED_FOUND"): "Đã tìm thấy đơn trên nền tảng",
     ("reconcile_order", "ORDER_RESULT_UNKNOWN"): NOTES["ORDER_RESULT_UNKNOWN"],
     ("reconcile_order", "RECONCILE_ERROR"): "Chưa kiểm tra được đơn, sẽ thử lại",
@@ -263,6 +290,9 @@ class DraftBody(BaseModel):
 
 class CardBody(BaseModel):
     card_id: str
+    payment_method: Literal["COD", "MoMo"] = Field(default="COD", alias="paymentMethod")
+
+    model_config = {"populate_by_name": True}
 
 
 class AnswerBody(BaseModel):
@@ -354,7 +384,10 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             raise ApiError(401, "NOT_CONNECTED", "Chưa kết nối với nền tảng") from None
         async with db.session() as s:
             grant = await s.get(Grant, grant_id)
-        if grant is None or grant.expires_at <= datetime.now(UTC):
+        if grant is None:
+            raise ApiError(401, "NOT_CONNECTED", "Phiên kết nối đã hết hạn")
+        expires_at = grant.expires_at if grant.expires_at.tzinfo else grant.expires_at.replace(tzinfo=UTC)
+        if expires_at <= datetime.now(UTC):
             raise ApiError(401, "NOT_CONNECTED", "Phiên kết nối đã hết hạn")
         return grant
 
@@ -429,7 +462,10 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             has_address = None  # unknown: do not nag the user over a platform hiccup
         finally:
             await client.aclose()
+        supported_fn = getattr(runtime, "supported_payment_methods", None)
+        supported = supported_fn(grant.limits) if callable(supported_fn) else ["COD"]
         return {"accountId": grant.account_id, "scopes": grant.scopes, "limits": grant.limits,
+                "supportedPaymentMethods": supported,
                 "expiresAt": grant.expires_at, "hasDefaultAddress": has_address}
 
     # ---- tasks ---------------------------------------------------------
@@ -473,6 +509,7 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         check_grant(body.permissions, body.max_total_vnd, body.close_mode, grant)
 
         client = client_for(grant)
+        available_categories: list = []
         try:
             live = await client.resolve_link(body.live_url)
             if live.type != "live" or not live.live_id:
@@ -481,6 +518,20 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
                 shop = await client.resolve_link(body.shop_url)
                 if shop.shop_id != live.shop_id:
                     raise ApiError(400, "SHOP_MISMATCH", "Link shop không phải shop của live này")
+            list_cats = getattr(client, "list_categories", None)
+            if callable(list_cats):
+                try:
+                    available_categories = list(await list_cats())
+                except Exception:
+                    available_categories = []
+            if not available_categories:
+                get_cart = getattr(client, "get_cart", None)
+                if callable(get_cart):
+                    try:
+                        cart_items = await get_cart(live.live_id)
+                        available_categories = sorted({i.category for i in cart_items if getattr(i, "category", None)})
+                    except Exception:
+                        available_categories = []
         finally:
             await client.aclose()
 
@@ -493,7 +544,15 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         recent_drafts[grant.account_id] = [*mine, now]
         drafting.add(grant.account_id)
         try:
-            parsed = await runtime.parse_request(body.text, body.max_total_vnd)
+            parse_params = inspect.signature(runtime.parse_request).parameters
+            if "available_categories" in parse_params:
+                parsed = await runtime.parse_request(
+                    body.text,
+                    body.max_total_vnd,
+                    available_categories=available_categories,
+                )
+            else:
+                parsed = await runtime.parse_request(body.text, body.max_total_vnd)
         finally:
             drafting.discard(grant.account_id)
         opts = body.scenario_options or {}
@@ -573,7 +632,11 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
 
     @app.post("/api/tasks/{task_id}/confirm", status_code=202)
     async def confirm(task_id: str, body: CardBody, grant: Grant = Depends(current_grant)):
-        return await act(task_id, grant, {"type": "USER_CONFIRMED", "card_id": body.card_id})
+        return await act(
+            task_id,
+            grant,
+            {"type": "USER_CONFIRMED", "card_id": body.card_id, "payment_method": body.payment_method},
+        )
 
     @app.post("/api/tasks/{task_id}/reject", status_code=202)
     async def reject(task_id: str, body: CardBody, grant: Grant = Depends(current_grant)):
@@ -608,8 +671,27 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         task = await own_task(task_id, grant)
         if "order" not in grant.scopes:
             raise ApiError(403, "PERMISSION_NOT_GRANTED", "Kết nối không có quyền huỷ đơn")
+        if task.status == "CANCELLED":
+            raise ApiError(409, "ORDER_ALREADY_CANCELLED", "Đơn hàng này đã được hủy trước đó")
         client = client_for(grant)
         try:
+            get_order_fn = getattr(client, "get_order", None)
+            if callable(get_order_fn):
+                try:
+                    existing = await get_order_fn(order_id)
+                except PlatformError as err:
+                    if err.status == 404 or err.code == "NOT_FOUND":
+                        raise ApiError(404, "ORDER_NOT_FOUND", "Đơn hàng không còn tồn tại trên hệ thống") from None
+                    raise
+                if existing.status == "Cancelled":
+                    async with db.session.begin() as s:
+                        row = await s.get(Task, task.task_id)
+                        if row is not None:
+                            row.status = "CANCELLED"
+                    raise ApiError(409, "ORDER_ALREADY_CANCELLED", "Đơn hàng này đã được hủy trước đó")
+                if existing.status in NON_CANCELLABLE_ORDER_STATUSES:
+                    raise ApiError(409, "ORDER_NOT_CANCELLABLE", "Đơn đã giao cho vận chuyển, không huỷ được")
+
             result = await client.cancel_order(
                 order_id,
                 f"cancel:{order_id}",

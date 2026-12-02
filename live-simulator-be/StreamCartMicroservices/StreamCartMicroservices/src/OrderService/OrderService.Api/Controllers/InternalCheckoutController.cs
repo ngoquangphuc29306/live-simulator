@@ -16,7 +16,8 @@ namespace OrderService.Api.Controllers
         [Required] List<LiveQuoteItem> Items,
         string? VoucherCode,
         [Required] string PaymentMethod,
-        long ExpectedTotal);
+        long ExpectedTotal,
+        string? PaymentTransactionId = null);
 
     // Under /internal so the gateway never routes it.
     [ApiController]
@@ -37,7 +38,8 @@ namespace OrderService.Api.Controllers
             try
             {
                 var result = await checkout.CheckoutAsync(new LiveCheckoutRequest(request.OperationId, request.AccountId,
-                    livestreamId, request.Items, request.VoucherCode, request.PaymentMethod, request.ExpectedTotal));
+                    livestreamId, request.Items, request.VoucherCode, request.PaymentMethod, request.ExpectedTotal,
+                    PaymentTransactionId: request.PaymentTransactionId));
                 if (result.Created) await mediator.Publish(new Application.Events.LiveOrderPlaced(result.Order));
                 return Ok(Describe(result.Order));
             }
@@ -64,7 +66,21 @@ namespace OrderService.Api.Controllers
             order.OperationId,
             status = order.OrderStatus.ToString(),
             total = (long)order.FinalAmount,
+            paymentMethod = string.IsNullOrWhiteSpace(order.PaymentMethod) ? "COD" : order.PaymentMethod,
+            paymentStatus = order.PaymentStatus.ToString(),
+            paymentTransactionId = ExtractPaymentTxId(order.CustomerNotes),
             createdAt = order.OrderDate
         };
+
+        private static string? ExtractPaymentTxId(string? notes)
+        {
+            if (string.IsNullOrWhiteSpace(notes)) return null;
+            const string prefix = "[payment_tx:";
+            var start = notes.IndexOf(prefix, StringComparison.Ordinal);
+            if (start < 0) return null;
+            var valStart = start + prefix.Length;
+            var end = notes.IndexOf(']', valStart);
+            return end > valStart ? notes[valStart..end].Trim() : null;
+        }
     }
 }

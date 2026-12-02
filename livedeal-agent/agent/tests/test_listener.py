@@ -4,9 +4,9 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 from livedeal.listener import AudioChunk, Listener, VadSegmenter
-from livedeal.models import MediaToken, SellerSpeech
+from livedeal.models import CartItem, MediaToken, SellerSpeech, WorldModel
 from livedeal.platform_client import PlatformError
-from livedeal.stt import FakeSpeechToText, OpenAiSpeechToText
+from livedeal.stt import FakeSpeechToText, OpenAiSpeechToText, stt_prompt
 from tests.fakes import FakePlatform
 
 T0 = datetime(2026, 11, 27, 9, 0, 0, tzinfo=UTC)
@@ -100,7 +100,8 @@ async def test_listener_ignores_empty_or_failed_stt():
 
     async def on_speech(sp: SellerSpeech):
         heard.append(sp)
-        stop.set()
+        if not sp.gap:
+            stop.set()
 
     stt = FakeSpeechToText([RuntimeError("stt hiccup"), "   ", "nồi 5,5 lít"])
     listener = Listener(
@@ -113,7 +114,10 @@ async def test_listener_ignores_empty_or_failed_stt():
     )
     await listener.run(fp.live.live_id, stop_event=stop)
     assert len(stt.calls) == 3
-    assert [s.text for s in heard] == ["nồi 5,5 lít"]
+    assert [(s.seq, s.gap, s.gap_reason, s.text) for s in heard] == [
+        (1, True, "STT_FAILED", ""),
+        (3, False, None, "nồi 5,5 lít"),
+    ]
 
 
 async def test_listener_stops_on_401():
@@ -290,3 +294,257 @@ async def test_a_room_that_closes_at_once_without_audio_is_also_backed_off():
                         sleep=record)
     await listener.run(fp.live.live_id, stop_event=stop)
     assert pauses == sorted(pauses) and pauses[0] < pauses[-1]
+
+
+def _utterance_chunks(offset_s: float) -> list[AudioChunk]:
+    start = T0 + timedelta(seconds=offset_s)
+    return [
+        AudioChunk(_pcm(2000, 300), 16000, start),
+        AudioChunk(_pcm(0, 700), 16000, start + timedelta(milliseconds=300)),
+    ]
+
+
+async def test_seq_follows_audio_order_even_when_stt_is_slow():
+    fp = FakePlatform()
+    host_id = (await fp.get_media_token(fp.live.live_id)).host_identity
+    fp.media_token_calls = 0
+
+    chunks = _utterance_chunks(0) + _utterance_chunks(2) + _utterance_chunks(4)
+    stop = asyncio.Event()
+    received: list[SellerSpeech] = []
+    texts = iter(["một", "hai", "ba"])
+    delays = iter([0.06, 0.01, 0.0])
+
+    async def slow_stt(_pcm_bytes: bytes, _sr: int) -> str:
+        await asyncio.sleep(next(delays))
+        return next(texts)
+
+    async def on_speech(sp: SellerSpeech):
+        received.append(sp)
+        if len(received) == 3:
+            stop.set()
+
+    listener = Listener(
+        fp,
+        FakeSpeechToText(slow_stt),
+        on_speech,
+        room_factory=lambda: FakeRoom({host_id: chunks}),
+        now=lambda: T0,
+        sleep=no_sleep,
+    )
+    await listener.run(fp.live.live_id, stop_event=stop)
+    assert [s.seq for s in received] == [1, 2, 3]
+    assert [s.text for s in received] == ["một", "hai", "ba"]
+    assert len({s.epoch for s in received}) == 1
+
+
+async def test_slow_stt_does_not_block_capture():
+    fp = FakePlatform()
+    host_id = (await fp.get_media_token(fp.live.live_id)).host_identity
+    fp.media_token_calls = 0
+
+    stt_started = asyncio.Event()
+    release_stt = asyncio.Event()
+    captured_all = asyncio.Event()
+    t_last_chunk = T0 + timedelta(milliseconds=4300)
+    call_idx = 0
+
+    async def blocking_stt(_pcm_bytes: bytes, _sr: int) -> str:
+        nonlocal call_idx
+        call_idx += 1
+        if call_idx == 2:
+            stt_started.set()
+            await release_stt.wait()
+        return f"câu {call_idx}"
+
+    class StreamingRoom:
+        async def connect_and_stream(self, token_info: MediaToken):
+            # Seg 1 completes immediately, seg 2 blocks in STT, seg 3 captured while seg 2 is stuck
+            for ch in _utterance_chunks(0):
+                yield AudioChunk(ch.pcm, ch.sample_rate, ch.timestamp, token_info.host_identity)
+            await asyncio.sleep(0.02)
+            for ch in _utterance_chunks(2):
+                yield AudioChunk(ch.pcm, ch.sample_rate, ch.timestamp, token_info.host_identity)
+            await asyncio.wait_for(stt_started.wait(), timeout=2.0)
+            for ch in _utterance_chunks(4):
+                yield AudioChunk(ch.pcm, ch.sample_rate, ch.timestamp, token_info.host_identity)
+            captured_all.set()
+            await release_stt.wait()
+
+        async def close(self):
+            pass
+
+    stop = asyncio.Event()
+    received: list[SellerSpeech] = []
+
+    async def on_speech(sp: SellerSpeech):
+        received.append(sp)
+        if len(received) == 3:
+            stop.set()
+
+    listener = Listener(
+        fp,
+        FakeSpeechToText(blocking_stt),
+        on_speech,
+        room_factory=StreamingRoom,
+        now=lambda: T0,
+        sleep=no_sleep,
+    )
+    run_task = asyncio.create_task(listener.run(fp.live.live_id, stop_event=stop))
+    await asyncio.wait_for(captured_all.wait(), timeout=2.0)
+    prog = listener.progress()
+    assert set(prog.pending) == {2, 3}
+    assert prog.heard_until is not None and prog.heard_until >= t_last_chunk
+
+    release_stt.set()
+    await asyncio.wait_for(run_task, timeout=2.0)
+    assert [s.seq for s in received] == [1, 2, 3]
+
+
+async def test_overflow_replaces_oldest_in_place_and_keeps_order():
+    fp = FakePlatform()
+    host_id = (await fp.get_media_token(fp.live.live_id)).host_identity
+    fp.media_token_calls = 0
+
+    stt_blocked = asyncio.Event()
+    release_stt = asyncio.Event()
+    call_idx = 0
+
+    async def blocking_first_stt(_pcm_bytes: bytes, _sr: int) -> str:
+        nonlocal call_idx
+        call_idx += 1
+        if call_idx == 1:
+            stt_blocked.set()
+            await release_stt.wait()
+        return f"seg {call_idx}"
+
+    class BurstRoom:
+        async def connect_and_stream(self, token_info: MediaToken):
+            for ch in _utterance_chunks(0):
+                yield AudioChunk(ch.pcm, ch.sample_rate, ch.timestamp, token_info.host_identity)
+            await asyncio.wait_for(stt_blocked.wait(), timeout=2.0)
+            for offset in (2, 4, 6):
+                for ch in _utterance_chunks(offset):
+                    yield AudioChunk(ch.pcm, ch.sample_rate, ch.timestamp, token_info.host_identity)
+            release_stt.set()
+
+        async def close(self):
+            pass
+
+    stop = asyncio.Event()
+    received: list[SellerSpeech] = []
+
+    async def on_speech(sp: SellerSpeech):
+        received.append(sp)
+        if len(received) == 4:
+            stop.set()
+
+    listener = Listener(
+        fp,
+        FakeSpeechToText(blocking_first_stt),
+        on_speech,
+        segment_queue_max=2,
+        room_factory=BurstRoom,
+        now=lambda: T0,
+        sleep=no_sleep,
+    )
+    await asyncio.wait_for(listener.run(fp.live.live_id, stop_event=stop), timeout=3.0)
+    assert [(s.seq, s.gap) for s in received] == [(1, False), (2, True), (3, False), (4, False)]
+    assert received[1].gap_reason == "OVERFLOW"
+
+
+async def test_stt_timeout_becomes_gap_in_place():
+    fp = FakePlatform()
+    host_id = (await fp.get_media_token(fp.live.live_id)).host_identity
+    fp.media_token_calls = 0
+
+    chunks = _utterance_chunks(0) + _utterance_chunks(2)
+    call_idx = 0
+
+    async def hanging_first(_pcm_bytes: bytes, _sr: int) -> str:
+        nonlocal call_idx
+        call_idx += 1
+        if call_idx == 1:
+            await asyncio.sleep(5.0)
+        return "năm lít"
+
+    stop = asyncio.Event()
+    received: list[SellerSpeech] = []
+
+    async def on_speech(sp: SellerSpeech):
+        received.append(sp)
+        if len(received) == 2:
+            stop.set()
+
+    listener = Listener(
+        fp,
+        FakeSpeechToText(hanging_first),
+        on_speech,
+        stt_timeout_s=0.05,
+        room_factory=lambda: FakeRoom({host_id: chunks}),
+        now=lambda: T0,
+        sleep=no_sleep,
+    )
+    await asyncio.wait_for(listener.run(fp.live.live_id, stop_event=stop), timeout=2.0)
+    assert received[0].gap is True and received[0].gap_reason == "STT_TIMEOUT" and received[0].seq == 1
+    assert received[1].gap is False and received[1].seq == 2 and received[1].text == "năm lít"
+
+
+async def test_failed_stt_becomes_gap_but_empty_text_is_dropped():
+    fp = FakePlatform()
+    host_id = (await fp.get_media_token(fp.live.live_id)).host_identity
+    fp.media_token_calls = 0
+
+    chunks = _utterance_chunks(0) + _utterance_chunks(2)
+    stop = asyncio.Event()
+    received: list[SellerSpeech] = []
+
+    async def on_speech(sp: SellerSpeech):
+        received.append(sp)
+
+    stt = FakeSpeechToText([RuntimeError("boom"), "   "])
+    listener = Listener(
+        fp,
+        stt,
+        on_speech,
+        room_factory=lambda: FakeRoom({host_id: chunks}),
+        now=lambda: T0,
+        sleep=lambda _: stop.set() or no_sleep(0),
+    )
+    await listener.run(fp.live.live_id, stop_event=stop)
+    assert [s.gap_reason for s in received] == ["STT_FAILED"]
+    assert listener.progress().pending == {}
+
+
+async def test_openai_stt_sends_prompt_when_given():
+    fake_client = AsyncMock()
+    fake_client.audio.transcriptions.create = AsyncMock(return_value=type("R", (), {"text": "5,5 lít"})())
+    stt = OpenAiSpeechToText(api_key="test", model="gpt-transcribe", client=fake_client)
+    out = await stt.transcribe(_pcm(1000, 200), 16000, prompt="Nồi AF-500; lít, ml")
+    assert out == "5,5 lít"
+    kwargs = fake_client.audio.transcriptions.create.call_args.kwargs
+    assert kwargs["prompt"] == "Nồi AF-500; lít, ml"
+
+
+def test_stt_prompt_has_names_and_units_and_no_prices():
+    items = [
+        CartItem(
+            live_product_id=f"lp_{i}",
+            product_id=f"p_{i}",
+            name=f"Nồi chiên AF-{i}",
+            price=1_590_000 + i * 10_000,
+            original_price=1_890_000,
+            stock=5,
+            is_pinned=(i == 1),
+            version=1,
+        )
+        for i in range(1, 13)
+    ]
+    world = WorldModel(cart={i.live_product_id: i for i in items}, pinned="lp_1")
+    p = stt_prompt(world)
+    assert p is not None
+    assert len(p) <= 200
+    assert "Nồi chiên AF-1" in p
+    assert "lít, ml, W, kg, tháng, bảo hành" in p
+    assert "1590000" not in p and "1.590.000" not in p and "1890000" not in p
+    assert stt_prompt(WorldModel()) is None

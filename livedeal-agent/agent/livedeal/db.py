@@ -1,7 +1,7 @@
 """Agent-side storage. World model, facts, pending questions and dedup live in LangGraph state, not here."""
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, DateTime, Integer, String, select
+from sqlalchemy import JSON, DateTime, Integer, String, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -47,14 +47,21 @@ class Trace(Base):
 
 
 class BuyerPreference(Base):
-    """Per-account KOL/KOC favorites and default shopping preferences stored in agent-db."""
+    """Per-account KOL/KOC favorites and personalized shopping profile stored in agent-db."""
     __tablename__ = "buyer_preferences"
     account_id: Mapped[str] = mapped_column(String, primary_key=True)
     favorite_creators: Mapped[list] = mapped_column(JSON, default=list)
     preferred_categories: Mapped[list] = mapped_column(JSON, default=list)
     default_max_total_vnd: Mapped[int | None] = mapped_column(Integer, nullable=True)
     default_close_mode: Mapped[str] = mapped_column(String, default="confirm_first")
+    profile_data: Mapped[dict] = mapped_column(JSON, default=dict)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class LearnedOrder(Base):
+    __tablename__ = "buyer_learned_orders"
+    account_id: Mapped[str] = mapped_column(String, primary_key=True)
+    order_id: Mapped[str] = mapped_column(String, primary_key=True)
 
 
 class ChatSession(Base):
@@ -91,6 +98,19 @@ class Database:
     async def init(self) -> None:
         async with self.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            # Non-destructive online schema upgrade for existing Postgres deployments
+            if conn.dialect.name == "postgresql":
+                await conn.execute(
+                    text("ALTER TABLE buyer_preferences ADD COLUMN IF NOT EXISTS profile_data JSON")
+                )
+                await conn.execute(text("""
+                    INSERT INTO buyer_learned_orders (account_id, order_id)
+                    SELECT account_id, purchase->>'orderId'
+                    FROM buyer_preferences
+                    CROSS JOIN LATERAL json_array_elements(profile_data->'recent_purchases') AS purchase
+                    WHERE purchase->>'orderId' IS NOT NULL
+                    ON CONFLICT DO NOTHING
+                """))
 
     async def close(self) -> None:
         await self.engine.dispose()

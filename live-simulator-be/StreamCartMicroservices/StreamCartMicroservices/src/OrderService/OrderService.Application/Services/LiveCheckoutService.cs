@@ -18,7 +18,8 @@ namespace OrderService.Application.Services
         long? ExpectedTotal,
         Guid? DeliveryAddressId = null,
         string? CustomerNotes = null,
-        Guid? CreatedFromCommentId = null);
+        Guid? CreatedFromCommentId = null,
+        string? PaymentTransactionId = null);
 
     public record WebCartLine(Guid ProductId, Guid? VariantId, int Quantity);
 
@@ -124,12 +125,18 @@ namespace OrderService.Application.Services
             var items = string.Join(",", request.Items.GroupBy(i => i.LivestreamProductId).OrderBy(g => g.Key)
                 .Select(g => $"{g.Key}x{g.Sum(i => i.Quantity)}"));
             var text = $"{items}|{request.VoucherCode?.Trim().ToUpperInvariant()}|{request.PaymentMethod}|{request.ExpectedTotal}";
+            if (!string.IsNullOrWhiteSpace(request.PaymentTransactionId))
+                text += $"|{request.PaymentTransactionId.Trim()}";
             return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
         }
 
         // Any exception that is not a definitive rejection leaves the Draft in place so a resend can finish it.
         private async Task<LiveCheckoutResult> RunAsync(LiveCheckoutRequest request)
         {
+            if (string.Equals(request.PaymentMethod, "MoMo", StringComparison.OrdinalIgnoreCase)
+                && (Environment.GetEnvironmentVariable("DEMO_MODE") != "true" ||
+                    string.IsNullOrWhiteSpace(request.PaymentTransactionId)))
+                throw new LiveCheckoutException("PAYMENT_NOT_ALLOWED", 403);
             var order = await _orders.FindByOperationIdAsync(request.OperationId);
             if (order != null)
             {
@@ -205,8 +212,15 @@ namespace OrderService.Application.Services
                 throw await RejectAsync(order, "VOUCHER_EXHAUSTED", quote);
 
             var by = request.AccountId.ToString();
-            // As the ordinary order flow does: cash waits for the shop, online payment waits for the money.
-            order.OrderStatus = request.PaymentMethod == "COD" ? OrderStatus.Pending : OrderStatus.Waiting;
+            // As the ordinary order flow does: cash waits for the shop (unpaid COD),
+            // confirmed demo/sandbox MoMo payment marks paid immediately, other online methods wait for money.
+            var isPaidMoMo = string.Equals(request.PaymentMethod, "MoMo", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(request.PaymentTransactionId);
+            order.OrderStatus = (request.PaymentMethod == "COD" || isPaidMoMo)
+                ? OrderStatus.Pending
+                : OrderStatus.Waiting;
+            if (isPaidMoMo && order.PaymentStatus == PaymentStatus.Pending)
+                order.MarkAsPaid(by);
             order.AddItems(quote.Lines.Select(l =>
                 new OrderItem(order.Id, l.ProductId, l.Quantity, l.UnitPrice, 0, "", l.VariantId)).ToList());
             order.SetShippingFee(quote.ShippingFee, by);
@@ -239,10 +253,16 @@ namespace OrderService.Application.Services
             var from = await _sales.GetShopAddressAsync(sale.ShopId)
                 ?? throw new LiveCheckoutException("NOT_FOUND", 404);
 
+            var notes = request.CustomerNotes ?? "";
+            if (!string.IsNullOrWhiteSpace(request.PaymentTransactionId))
+            {
+                var marker = $"[payment_tx:{request.PaymentTransactionId.Trim()}]";
+                notes = string.IsNullOrWhiteSpace(notes) ? marker : $"{notes} {marker}";
+            }
             var order = new Orders(request.AccountId, sale.ShopId,
                 to.Name, to.Phone, to.Street, to.Ward, to.District, to.Province, to.PostalCode,
                 from.Street, from.Ward, from.District, from.Province, from.PostalCode, from.Name, from.Phone,
-                SimulatedShippingProvider, request.CustomerNotes ?? "", request.LivestreamId,
+                SimulatedShippingProvider, notes, request.LivestreamId,
                 request.CreatedFromCommentId, request.PaymentMethod)
             {
                 OperationId = request.OperationId,

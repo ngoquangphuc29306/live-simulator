@@ -7,8 +7,101 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from livedeal.constraints import _words
-from livedeal.models import CartItem, Creator, FavoriteCreator, Live
+from livedeal.constraints import _comparable, _words
+from livedeal.models import BuyerPreferences, CartItem, Creator, FavoriteCreator, Live
+
+
+_CATEGORY_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "gia dụng": ("gia dụng", "nhà bếp", "nồi chiên", "máy xay", "ấm siêu tốc", "bếp", "home_appliance", "appliance", "air_fryer", "kitchen"),
+    "thời trang": ("thời trang", "áo", "quần", "váy", "đầm", "giày", "dép", "túi", "fashion", "apparel", "clothing"),
+    "mỹ phẩm": ("mỹ phẩm", "làm đẹp", "son", "kem", "serum", "chống nắng", "skincare", "beauty", "cosmetic"),
+    "công nghệ": ("công nghệ", "điện tử", "tai nghe", "điện thoại", "sạc", "loa", "laptop", "tech", "electronics"),
+    "mẹ và bé": ("mẹ và bé", "tã", "sữa", "bỉm", "đồ chơi", "baby", "mom"),
+    "thực phẩm": ("thực phẩm", "đồ ăn", "ăn vặt", "cà phê", "trà", "food", "snack"),
+}
+
+_SPEC_ATTR_ALIASES: dict[str, tuple[str, ...]] = {
+    "size": ("size", "kích cỡ", "kich co", "cỡ"),
+    "color": ("color", "màu", "mau", "màu sắc", "mau sac"),
+    "capacity_liter": ("capacity_liter", "capacity", "dung tích", "dung tich"),
+    "warranty_months": ("warranty_months", "warranty", "bảo hành", "bao hanh"),
+    "power_w": ("power_w", "power", "công suất", "cong suat"),
+    "storage_gb": ("storage_gb", "storage", "bộ nhớ", "bo nho", "dung lượng"),
+    "weight_kg": ("weight_kg", "weight", "khối lượng", "cân nặng"),
+}
+
+_SPEC_SHORT_LABELS: dict[str, str] = {
+    "size": "Size",
+    "color": "Màu",
+    "capacity_liter": "Dung tích",
+    "warranty_months": "Bảo hành",
+    "power_w": "Công suất",
+    "storage_gb": "Bộ nhớ",
+    "weight_kg": "Cân nặng",
+}
+
+
+def _match_preferred_category(haystack: str, preferred_categories: list[str]) -> str | None:
+    if not preferred_categories or not haystack:
+        return None
+    low_hay = haystack.lower()
+    hay_words = set(_words(haystack))
+    for raw_cat in preferred_categories:
+        cat = str(raw_cat or "").strip()
+        if not cat:
+            continue
+        cat_low = cat.lower()
+        if cat_low in low_hay:
+            return cat
+        cat_words = [w for w in _words(cat) if len(w) >= 2]
+        if cat_words and all(w in hay_words for w in cat_words):
+            return cat
+        for group_key, terms in _CATEGORY_SYNONYMS.items():
+            if cat_low == group_key or any(t in cat_low for t in terms):
+                if any(t in low_hay for t in terms):
+                    return cat
+    return None
+
+
+def _match_preferred_specs(item: CartItem, preferred_specs: dict[str, Any]) -> list[str]:
+    if not preferred_specs:
+        return []
+    matched: list[str] = []
+    attrs_low = {str(k).lower(): v for k, v in (item.attributes or {}).items()}
+    name_low = (item.name or "").lower()
+    for key, wanted in preferred_specs.items():
+        if wanted is None or str(wanted).strip() == "":
+            continue
+        aliases = _SPEC_ATTR_ALIASES.get(key, (key,))
+        found_val = None
+        for al in aliases:
+            if al in attrs_low and attrs_low[al] not in (None, ""):
+                found_val = attrs_low[al]
+                break
+        label = _SPEC_SHORT_LABELS.get(key, key)
+        units = {"capacity_liter": "L", "warranty_months": " tháng", "power_w": "W", "storage_gb": "GB", "weight_kg": "kg"}
+        if key in units:
+            actual, limit = _comparable(found_val), _comparable(wanted)
+            if not isinstance(actual, float) or not isinstance(limit, float):
+                continue
+            upper_bound = key == "weight_kg"
+            if (actual <= limit if upper_bound else actual >= limit):
+                matched.append(f"{label} {'≤' if upper_bound else '≥'} {limit:g}{units[key]}")
+        elif key == "size":
+            target = str(wanted).strip().casefold()
+            if found_val is not None:
+                matches = str(found_val).strip().casefold() == target
+            else:
+                matches = target in _words(name_low)
+            if matches:
+                matched.append(f"{label} {wanted}")
+        else:
+            w_str = str(wanted).strip().lower()
+            if found_val is not None and w_str in str(found_val).strip().lower():
+                matched.append(f"{label} {wanted}")
+            elif key == "color" and found_val is None and f" {w_str} " in f" {name_low} ":
+                matched.append(f"{label} {wanted}")
+    return matched
 
 
 class RankedLive(BaseModel):
@@ -58,10 +151,12 @@ def rank_lives(
     query: str | None = None,
     now: datetime | None = None,
     favorite_only: bool = False,
+    preferences: BuyerPreferences | None = None,
 ) -> list[RankedLive]:
-    """Ranks active and upcoming livestreams, boosting favorite KOL/KOCs and imminent schedules."""
+    """Ranks active and upcoming livestreams, boosting favorite KOL/KOCs, buyer categories, and imminent schedules."""
     ts = now or datetime.now(UTC)
     ranked: list[RankedLive] = []
+    pref_cats = list(preferences.preferred_categories) if preferences else []
 
     for live in lives:
         if live.status == "ended":
@@ -96,6 +191,11 @@ def rank_lives(
                     reasons.append("Lịch sắp phát")
 
         haystack = " ".join([live.title, live.shop_name, live.host_name or "", *live.tags])
+        matched_cat = _match_preferred_category(haystack, pref_cats)
+        if matched_cat:
+            score += 22.0
+            reasons.append(f"Hợp gu: {matched_cat}")
+
         kw_score, hits = _keyword_score(query, haystack)
         if hits > 0:
             score += kw_score
@@ -143,9 +243,10 @@ async def recommend_products_in_lives(
     limit_lives: int = 6,
     limit_items: int = 8,
     now: datetime | None = None,
+    preferences: BuyerPreferences | None = None,
 ) -> list[RecommendedProduct]:
-    """Fetches live carts in parallel for top ranked lives and recommends matching products."""
-    ranked_lives = rank_lives(lives, favorites, query=None, now=now)[:limit_lives]
+    """Fetches live carts in parallel for top ranked lives and recommends personalized matching products."""
+    ranked_lives = rank_lives(lives, favorites, query=None, now=now, preferences=preferences)[:limit_lives]
     if not ranked_lives:
         return []
 
@@ -159,6 +260,19 @@ async def recommend_products_in_lives(
     fetched = await asyncio.gather(*(_fetch(rl) for rl in ranked_lives))
     recommendations: list[RecommendedProduct] = []
     q_words = [w for w in _words(query or "") if len(w) >= 2]
+    pref_cats = list(preferences.preferred_categories) if preferences else []
+    pref_budget = preferences.default_max_total_vnd if preferences else None
+    pref_specs = dict(preferences.preferred_specs) if preferences else {}
+    bought_ids = {
+        str(p.get("productId") or p.get("product_id") or "")
+        for p in (preferences.recent_purchases if preferences else [])
+        if p.get("productId") or p.get("product_id")
+    }
+    bought_names = {
+        str(p.get("name") or "").strip().lower()
+        for p in (preferences.recent_purchases if preferences else [])
+        if p.get("name")
+    }
 
     for rl, items in fetched:
         for item in items:
@@ -179,6 +293,17 @@ async def recommend_products_in_lives(
             if rl.is_favorite_creator:
                 score += 45.0
                 reasons.append(f"Từ KOC yêu thích ({rl.live.host_name or rl.live.shop_name})")
+
+            matched_cat = _match_preferred_category(f"{item_hay} {rl.live.title} {' '.join(rl.live.tags)}", pref_cats)
+            if matched_cat:
+                score += 22.0
+                reasons.append(f"Hợp gu: {matched_cat}")
+
+            spec_hits = _match_preferred_specs(item, pref_specs)
+            if spec_hits:
+                score += min(18.0, 12.0 * len(spec_hits))
+                reasons.append(f"Khớp thông số đã lưu ({', '.join(spec_hits[:2])})")
+
             if rl.live.status == "live":
                 score += 20.0
                 reasons.append("Đang mở bán trực tiếp")
@@ -197,15 +322,21 @@ async def recommend_products_in_lives(
                     score += min(15.0, pct * 0.5)
                     reasons.append(f"Giảm {pct}% giá live")
 
-            if max_total_vnd is not None:
-                if item.price <= max_total_vnd:
-                    score += 25.0
-                    reasons.append("Trong ngân sách")
-                elif item.price <= int(max_total_vnd * 1.15):
+            eff_budget = max_total_vnd if max_total_vnd is not None else pref_budget
+            if eff_budget is not None:
+                is_profile_budget = max_total_vnd is None
+                if item.price <= eff_budget:
+                    score += 18.0 if is_profile_budget else 25.0
+                    reasons.append("Trong tầm giá quen thuộc" if is_profile_budget else "Trong ngân sách")
+                elif item.price <= int(eff_budget * 1.15):
                     score += 5.0
                     reasons.append("Gần ngân sách (chờ mã giảm giá)")
                 else:
-                    score -= 20.0
+                    score -= 10.0 if is_profile_budget else 20.0
+
+            if (item.product_id and item.product_id in bought_ids) or (item.name and item.name.strip().lower() in bought_names):
+                score -= 15.0
+                reasons.append("Bạn đã mua gần đây")
 
             recommendations.append(
                 RecommendedProduct(

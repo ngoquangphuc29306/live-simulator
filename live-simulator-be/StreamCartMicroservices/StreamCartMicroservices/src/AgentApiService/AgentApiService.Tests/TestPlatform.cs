@@ -119,15 +119,15 @@ internal sealed class TestPlatform : WebApplicationFactory<Program>
     }
 
     public Task<HttpResponseMessage> AuthorizeResponse(HttpClient? user = null, string[]? scopes = null,
-        int orderLimit = 5) => (user ?? Customer).PostAsJsonAsync("connect/authorize", new
+        int orderLimit = 5, string[]? paymentMethods = null) => (user ?? Customer).PostAsJsonAsync("connect/authorize", new
     {
         appId = "livedeal", scopes = scopes ?? AllScopes,
-        limits = new Limits(2_000_000, orderLimit, ["COD"], 2), state = "a&b", redirectUri = "https://not-registered.test"
+        limits = new Limits(2_000_000, orderLimit, paymentMethods ?? ["COD"], 2), state = "a&b", redirectUri = "https://not-registered.test"
     });
 
-    public async Task<string> Authorize(HttpClient? user = null, string[]? scopes = null, int orderLimit = 5)
+    public async Task<string> Authorize(HttpClient? user = null, string[]? scopes = null, int orderLimit = 5, string[]? paymentMethods = null)
     {
-        var data = await Data(await AuthorizeResponse(user, scopes, orderLimit));
+        var data = await Data(await AuthorizeResponse(user, scopes, orderLimit, paymentMethods));
         var uri = new Uri(data.GetProperty("redirectUrl").GetString()!);
         return QueryHelpers.ParseQuery(uri.Query)["code"].ToString();
     }
@@ -142,8 +142,8 @@ internal sealed class TestPlatform : WebApplicationFactory<Program>
         return await NewClient().SendAsync(request);
     }
 
-    public async Task<HttpClient> Connect(string[]? scopes = null, int orderLimit = 5, HttpClient? user = null) =>
-        AgentClient((await Data(await Exchange(await Authorize(user, scopes, orderLimit))))
+    public async Task<HttpClient> Connect(string[]? scopes = null, int orderLimit = 5, HttpClient? user = null, string[]? paymentMethods = null) =>
+        AgentClient((await Data(await Exchange(await Authorize(user, scopes, orderLimit, paymentMethods))))
             .GetProperty("grantToken").GetString()!);
 
     public HttpClient AgentClient(string token)
@@ -232,6 +232,12 @@ internal sealed class FakeDownstream : ILivestreamInternalClient, IAccountIntern
     [
         new(TestPlatform.ShopId, "Bếp Nhà Lan", "https://cdn.test/shop.jpg", 4.8m)
     ];
+    public CategorySummary[] Categories { get; set; } =
+    [
+        new("cat-1", "Nồi chiên không dầu", "noi-chien-khong-dau", null),
+        new("cat-2", "Son môi", "son-moi", null),
+        new("cat-3", "Áo khoác", "ao-khoac", null)
+    ];
     public LiveProduct[] Items { get; set; } =
     [
         new(TestPlatform.ProductId, Guid.NewGuid(), null, "Kettle", 290_000, 350_000, 5, true, 1),
@@ -277,6 +283,7 @@ internal sealed class FakeDownstream : ILivestreamInternalClient, IAccountIntern
         {
             ["capacity_liter"] = JsonSerializer.SerializeToElement(1.7)
         }, "Description", ["https://cdn.test/image.jpg"]));
+    public Task<CategorySummary[]> ListCategories(Guid account, CancellationToken ct) => Task.FromResult(Categories);
     public Task<string> DisplayName(Guid account, CancellationToken ct) => Task.FromResult("Buyer");
     public Task<DefaultAddress> Address(Guid account, CancellationToken ct) => Task.FromResult(DefaultAddress);
     public Task EnsureShopExists(Guid account, Guid shop, CancellationToken ct) =>
@@ -326,8 +333,13 @@ internal sealed class FakeDownstream : ILivestreamInternalClient, IAccountIntern
     }
     public CheckoutReceipt Place(PlaceOrderRequest request)
     {
+        var paymentStatus = string.Equals(request.PaymentMethod, "MoMo", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(request.PaymentTransactionId)
+            ? "Paid"
+            : "Pending";
         var order = Orders.GetOrAdd(request.OperationId, operation =>
-            new(Guid.NewGuid(), "SC-123", operation, "Pending", request.ExpectedTotal, TestPlatform.Start));
+            new(Guid.NewGuid(), "SC-123", operation, "Pending", request.ExpectedTotal, TestPlatform.Start,
+                request.PaymentMethod, paymentStatus, request.PaymentTransactionId));
         return new(order.OrderId, order.Status, order.Total);
     }
     public Task<Order> ByOperation(Guid account, string operation, CancellationToken ct) =>

@@ -8,10 +8,10 @@ namespace AgentApiService.Tests;
 public class OrderTests
 {
     internal static string Op(int i = 1) => $"order:task-{i}:1";
-    internal static PlaceOrderRequest Request(int i = 1, long total = 310_000, string payment = "COD") =>
-        new(Op(i), [new(TestPlatform.ProductId, 1)], null, payment, total);
-    internal static Task<HttpResponseMessage> Place(HttpClient agent, int i = 1, long total = 310_000, string payment = "COD") =>
-        TestPlatform.Send(agent, HttpMethod.Post, $"{TestPlatform.LivePath}/orders", Request(i, total, payment), Op(i));
+    internal static PlaceOrderRequest Request(int i = 1, long total = 310_000, string payment = "COD", string? paymentTxId = null) =>
+        new(Op(i), [new(TestPlatform.ProductId, 1)], null, payment, total, paymentTxId);
+    internal static Task<HttpResponseMessage> Place(HttpClient agent, int i = 1, long total = 310_000, string payment = "COD", string? paymentTxId = null) =>
+        TestPlatform.Send(agent, HttpMethod.Post, $"{TestPlatform.LivePath}/orders", Request(i, total, payment, paymentTxId), Op(i));
     internal static Task<HttpResponseMessage> ByOperation(HttpClient agent, int i = 1) =>
         agent.GetAsync($"orders/by-operation/{Op(i)}");
 
@@ -212,7 +212,22 @@ public class OrderTests
         using var api = new TestPlatform();
         var agent = await api.Connect();
         await TestPlatform.Error(await Place(agent, payment: "BankTransfer"), HttpStatusCode.Forbidden, "PAYMENT_NOT_ALLOWED");
+        await TestPlatform.Error(await Place(agent, i: 2, payment: "MoMo"), HttpStatusCode.Forbidden, "PAYMENT_NOT_ALLOWED");
         Assert.Equal(0, api.Downstream.CheckoutCalls);
+    }
+
+    [Fact]
+    public async Task Order_MoMoDemoAllowed_PersistsMoMoAndPaidStatus()
+    {
+        using var api = new TestPlatform();
+        var agent = await api.Connect(paymentMethods: ["COD", "MoMo"]);
+        var data = await TestPlatform.Data(await Place(agent, payment: "MoMo", paymentTxId: "MOMO-DEMO-001"));
+        Assert.Equal("MoMo", data.GetProperty("paymentMethod").GetString());
+        Assert.Equal("Paid", data.GetProperty("paymentStatus").GetString());
+        Assert.Equal("MOMO-DEMO-001", data.GetProperty("paymentTransactionId").GetString());
+        var fetched = await TestPlatform.Data(await ByOperation(agent));
+        Assert.Equal("MoMo", fetched.GetProperty("paymentMethod").GetString());
+        Assert.Equal("Paid", fetched.GetProperty("paymentStatus").GetString());
     }
 
     [Fact]

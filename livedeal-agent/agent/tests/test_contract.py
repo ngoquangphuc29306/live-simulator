@@ -142,3 +142,15 @@ def test_private_data_never_reaches_the_shared_live_log():
 ])
 def test_current_models_parse_the_examples(model, path):
     model.model_validate(ENDPOINTS[path[0]][path[1]]["data"])
+
+
+def test_momo_demo_order_example_matches_order_schema():
+    momo = ENDPOINTS["POST /lives/{liveId}/orders"]["momoDemoExample"]
+    assert momo["request"]["body"]["paymentMethod"] == "MoMo"
+    assert momo["request"]["headers"]["Idempotency-Key"] == momo["request"]["body"]["operationId"]
+    data = momo["response"]["data"]
+    has_required(data, "Order")
+    parsed = Order.model_validate(data)
+    assert parsed.payment_method == "MoMo"
+    assert parsed.payment_status == "Paid"
+    assert parsed.payment_transaction_id == momo["request"]["body"]["paymentTransactionId"]

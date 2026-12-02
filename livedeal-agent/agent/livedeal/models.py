@@ -1,5 +1,5 @@
 """Shared data shapes. JSON on the wire is camelCase (spec 6.5, 8.1); money is int VND."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -139,6 +139,13 @@ class Creator(Wire):
     tags: list[str] = Field(default_factory=list)
 
 
+class CategorySummary(Wire):
+    category_id: str = ""
+    name: str
+    slug: str = ""
+    parent_category_id: str | None = None
+
+
 class FavoriteCreator(Wire):
     creator_id: str
     kind: Literal["host", "shop"] = "host"
@@ -154,6 +161,11 @@ class BuyerPreferences(Wire):
     preferred_categories: list[str] = Field(default_factory=list)
     default_max_total_vnd: int | None = None
     default_close_mode: Literal["auto_order", "confirm_first"] = "confirm_first"
+    preferred_payment_method: Literal["COD", "MoMo"] = "COD"
+    preferred_specs: dict[str, str | int | float] = Field(default_factory=dict)
+    style_notes: list[str] = Field(default_factory=list)
+    recent_purchases: list[dict[str, Any]] = Field(default_factory=list)
+    learned_stats: dict[str, Any] = Field(default_factory=dict)
 
 
 class CartItem(Wire):
@@ -220,6 +232,15 @@ class Question(Wire):
     comment_id: str | None = None
     asked_at: datetime
     status: Literal["waiting", "answered", "timeout"] = "waiting"
+    kind: Literal["ask", "clarify", "reask_with_name"] = "ask"
+    source_observation_id: str | None = None
+    reply_deadline: datetime | None = None
+    extended: bool = False
+
+    def deadline(self, reply_timeout_s: int) -> datetime:
+        if self.reply_deadline is not None:
+            return self.reply_deadline
+        return self.asked_at + timedelta(seconds=reply_timeout_s)
 
 
 class ResolvedLink(Wire):
@@ -235,6 +256,9 @@ class Order(Wire):
     operation_id: str
     status: str
     total: int
+    payment_method: str = "COD"
+    payment_status: str = "Pending"
+    payment_transaction_id: str | None = None
     created_at: datetime
 
 
@@ -260,6 +284,10 @@ class SellerSpeech(Wire):
     started_at: datetime
     ended_at: datetime
     pinned_live_product_id: str | None = None
+    epoch: str | None = None
+    seq: int | None = None
+    gap: bool = False
+    gap_reason: Literal["OVERFLOW", "STT_FAILED", "STT_TIMEOUT", "DISCONNECTED", "RESTART"] | None = None
 
 
 class Offer(Wire):
