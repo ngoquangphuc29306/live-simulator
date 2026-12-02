@@ -46,6 +46,52 @@ public sealed class ProductInternalClient(HttpClient http, InternalJwt jwt) : Pl
         return new(data.Either("name", "productName").As<string>(), data.Either("category", "categoryName").Text(),
             attributes, data.Field("description").Text(), images);
     }
+
+    public async Task<CategorySummary[]> ListCategories(Guid account, CancellationToken ct)
+    {
+        JsonElement data;
+        try
+        {
+            data = await Get(account, "/api/categorys?PageIndex=1&PageSize=100&IsDeleted=false", ct);
+        }
+        catch (ApiException ex) when (ex.Status == 404)
+        {
+            return [];
+        }
+
+        var listEl = data.ValueKind == JsonValueKind.Array
+            ? data
+            : data.Either("categories", "items");
+        if (listEl.ValueKind != JsonValueKind.Array)
+            return [];
+
+        var results = new List<CategorySummary>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void Collect(JsonElement node, string? parentId)
+        {
+            if (node.ValueKind != JsonValueKind.Object) return;
+            if (node.Field("isDeleted").ValueKind == JsonValueKind.True) return;
+            var id = node.Either("categoryId", "id").Text() ?? "";
+            var name = (node.Either("categoryName", "name").Text() ?? "").Trim();
+            var slug = (node.Field("slug").Text() ?? "").Trim();
+            if (!string.IsNullOrEmpty(name))
+            {
+                var key = !string.IsNullOrEmpty(id) ? id : (!string.IsNullOrEmpty(slug) ? slug : name);
+                if (seen.Add(key))
+                    results.Add(new CategorySummary(id, name, string.IsNullOrEmpty(slug) ? name : slug, parentId));
+            }
+            var subs = node.Field("subCategories");
+            if (subs.ValueKind == JsonValueKind.Array)
+                foreach (var child in subs.EnumerateArray())
+                    Collect(child, string.IsNullOrEmpty(id) ? parentId : id);
+        }
+
+        foreach (var item in listEl.EnumerateArray())
+            Collect(item, null);
+
+        return results.ToArray();
+    }
 }
 
 public sealed class ShopInternalClient(HttpClient http, InternalJwt jwt, TimeProvider clock) :

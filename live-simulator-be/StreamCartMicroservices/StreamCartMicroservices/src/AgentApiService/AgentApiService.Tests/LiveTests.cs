@@ -98,5 +98,22 @@ public class LiveTests
         var noRead = await api.Connect(["order"]);
         await TestPlatform.Error(await noRead.GetAsync("creators"), HttpStatusCode.Forbidden, "SCOPE_MISSING");
         await TestPlatform.Error(await noRead.GetAsync("lives"), HttpStatusCode.Forbidden, "SCOPE_MISSING");
+        await TestPlatform.Error(await noRead.GetAsync("categories"), HttpStatusCode.Forbidden, "SCOPE_MISSING");
+    }
+
+    [Fact]
+    public async Task ListCategories_ReturnsPlatformCategoriesAndFiltersByQuery()
+    {
+        using var api = new TestPlatform();
+        var agent = await api.Connect();
+
+        var allData = await TestPlatform.Data(await agent.GetAsync("categories"));
+        var all = allData.GetProperty("categories").EnumerateArray().ToArray();
+        Assert.Equal(3, all.Length);
+
+        var filteredData = await TestPlatform.Data(await agent.GetAsync("categories?q=son"));
+        var match = Assert.Single(filteredData.GetProperty("categories").EnumerateArray());
+        Assert.Equal("Son môi", match.GetProperty("name").GetString());
+        Assert.Equal("son-moi", match.GetProperty("slug").GetString());
     }
 }

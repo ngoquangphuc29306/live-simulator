@@ -144,6 +144,51 @@ public class PlatformClientTests
         Assert.Equal(expected, await accounts.DisplayName(TestPlatform.AccountId, default));
     }
 
+    [Fact]
+    public async Task ListCategories_FlattensSubCategoriesSkipsDeletedAndHandles404()
+    {
+        var return404 = false;
+        using var http = Client(request =>
+        {
+            Assert.Equal("/api/categorys", request.RequestUri!.AbsolutePath);
+            if (return404)
+                return Task.FromResult(Reply(HttpStatusCode.NotFound, new { success = false, data = (object?)null }));
+            return Task.FromResult(Reply(HttpStatusCode.OK, new
+            {
+                success = true,
+                data = new
+                {
+                    totalItem = 2,
+                    categories = new object[]
+                    {
+                        new
+                        {
+                            categoryId = "cat-root",
+                            categoryName = "Gia dụng",
+                            slug = "gia-dung",
+                            isDeleted = false,
+                            subCategories = new object[]
+                            {
+                                new { categoryId = "cat-fryer", categoryName = "Nồi chiên không dầu", slug = "noi-chien-khong-dau", isDeleted = false },
+                                new { categoryId = "cat-del", categoryName = "Đã xóa", slug = "da-xoa", isDeleted = true }
+                            }
+                        },
+                        new { categoryId = "cat-beauty", categoryName = "Son môi", slug = "son-moi", isDeleted = false }
+                    }
+                }
+            }));
+        });
+        var products = new ProductInternalClient(http, Jwt());
+        var list = await products.ListCategories(TestPlatform.AccountId, default);
+        Assert.Equal(3, list.Length);
+        Assert.Contains(list, c => c.CategoryId == "cat-fryer" && c.ParentCategoryId == "cat-root" && c.Slug == "noi-chien-khong-dau");
+        Assert.Contains(list, c => c.CategoryId == "cat-beauty" && c.Name == "Son môi");
+        Assert.DoesNotContain(list, c => c.CategoryId == "cat-del");
+
+        return404 = true;
+        Assert.Empty(await products.ListCategories(TestPlatform.AccountId, default));
+    }
+
     private static InternalJwt Jwt() => new(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
     {
         ["JwtSettings:SecretKey"] = "fake-internal-key-for-unit-tests",

@@ -15,6 +15,33 @@ public class LiveCheckoutServiceTests
 
     private async Task<string> Fails(Func<Task> action) => (await Assert.ThrowsAsync<LiveCheckoutException>(action)).Code;
 
+    [Theory]
+    [InlineData(null, "MOMO-DEMO-01", false)]
+    [InlineData("true", null, false)]
+    [InlineData("true", "MOMO-DEMO-01", true)]
+    public async Task Simulated_wallet_requires_demo_mode_and_transaction(string? mode, string? tx, bool allowed)
+    {
+        var previous = Environment.GetEnvironmentVariable("DEMO_MODE");
+        try
+        {
+            Environment.SetEnvironmentVariable("DEMO_MODE", mode);
+            var service = new LiveCheckoutService(_sales, new LiveOrderPricing(_sales), _orders);
+            var request = new LiveCheckoutRequest("order:demo:1", _buyer, FakeSales.Live,
+                new[] { new LiveQuoteItem(FakeSales.Fryer, 1) }, null, "MoMo", 1_610_000, PaymentTransactionId: tx);
+            if (allowed)
+                Assert.Equal(PaymentStatus.Paid, (await service.CheckoutAsync(request)).Order.PaymentStatus);
+            else
+            {
+                Assert.Equal("PAYMENT_NOT_ALLOWED", await Fails(() => service.CheckoutAsync(request)));
+                Assert.Empty(_sales.Reserved);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DEMO_MODE", previous);
+        }
+    }
+
     [Fact]
     public async Task Success_creates_one_pending_order_priced_by_the_server()
     {

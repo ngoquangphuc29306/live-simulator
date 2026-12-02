@@ -41,6 +41,7 @@ function ConnectAgentInner() {
   const [maxOrdersPerDay, setMaxOrdersPerDay] = useState(5);
   const [maxCommentsPerLivePerMinute, setMaxCommentsPerLivePerMinute] =
     useState(2);
+  const [allowMoMoDemo, setAllowMoMoDemo] = useState(true);
   const [loading, setLoading] = useState(false);
   const [loggedIn, setLoggedIn] = useState<boolean | null>(null);
 
@@ -83,7 +84,7 @@ function ConnectAgentInner() {
         limits: {
           maxOrderTotalVnd,
           maxOrdersPerDay,
-          allowedPaymentMethods: ["COD"],
+          allowedPaymentMethods: allowMoMoDemo ? ["COD", "MoMo"] : ["COD"],
           maxCommentsPerLivePerMinute,
         },
         state,
@@ -205,15 +206,23 @@ function ConnectAgentInner() {
               }
             />
           </label>
-          <label className="flex items-center justify-between gap-2">
-            Phương thức thanh toán cho phép
-            <input
-              type="text"
-              readOnly
-              value="COD"
-              className="border rounded px-2 py-1 w-40 bg-gray-100"
-            />
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <span>Phương thức thanh toán cho phép</span>
+            <div className="flex items-center gap-3">
+              <label className="flex items-center gap-1.5 text-sm">
+                <input type="checkbox" checked disabled />
+                COD
+              </label>
+              <label className="flex items-center gap-1.5 text-sm">
+                <input
+                  type="checkbox"
+                  checked={allowMoMoDemo}
+                  onChange={(e) => setAllowMoMoDemo(e.target.checked)}
+                />
+                Ví MoMo
+              </label>
+            </div>
+          </div>
         </div>
 
         {wrongRole && (

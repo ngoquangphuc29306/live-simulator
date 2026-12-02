@@ -19,6 +19,7 @@ public interface ILivestreamInternalClient
 public interface IProductInternalClient
 {
     Task<ProductInfo> GetProductInfo(Guid account, Guid product, Guid? variant, CancellationToken ct);
+    Task<CategorySummary[]> ListCategories(Guid account, CancellationToken ct);
 }
 
 public interface IShopInternalClient

@@ -70,6 +70,7 @@ public sealed record Creator(
     Guid CreatorId, string Kind, string Name, Guid ShopId, string ShopName,
     string? AvatarUrl, decimal? Rating, int ActiveLiveCount, int UpcomingLiveCount, string[] Tags);
 public sealed record ShopSummary(Guid ShopId, string ShopName, string? LogoUrl, decimal? RatingAverage);
+public sealed record CategorySummary(string CategoryId, string Name, string Slug, string? ParentCategoryId);
 public sealed record CartItem(Guid LiveProductId, Guid ProductId, Guid? VariantId, string Name, string? Category,
     IReadOnlyDictionary<string, JsonElement> Attributes, long Price, long OriginalPrice, int Stock, bool IsPinned,
     long Version);
@@ -93,8 +94,10 @@ public sealed record QuoteLine(Guid LiveProductId, long UnitPrice, int Quantity,
 public sealed record Quote(long Subtotal, long Discount, long ShippingFee, long Total, string? VoucherApplied,
     string[] Reasons, DateTime ExpiresAt, QuoteLine[] Lines);
 public sealed record PlaceOrderRequest([Required, MaxLength(256)] string OperationId,
-    [Required, MinLength(1)] OrderItem[] Items, string? VoucherCode, string PaymentMethod, long ExpectedTotal);
+    [Required, MinLength(1)] OrderItem[] Items, string? VoucherCode, string PaymentMethod, long ExpectedTotal,
+    [MaxLength(128)] string? PaymentTransactionId = null);
 public sealed record CancelRequest([MaxLength(500)] string? Reason);
-public sealed record Order(Guid OrderId, string OrderCode, string OperationId, string Status, long Total, DateTime CreatedAt);
+public sealed record Order(Guid OrderId, string OrderCode, string OperationId, string Status, long Total, DateTime CreatedAt,
+    string PaymentMethod = "COD", string PaymentStatus = "Pending", string? PaymentTransactionId = null);
 public sealed record CheckoutReceipt(Guid OrderId, string Status, long Total, Order? Order = null);
 public sealed record DefaultAddress(bool HasDefault, string? Province, string? District);
