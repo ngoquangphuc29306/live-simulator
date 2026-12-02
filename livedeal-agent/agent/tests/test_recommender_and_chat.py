@@ -539,6 +539,12 @@ async def test_personalization_api_chat_memory_category_safe_prefill_and_passive
         replay = await client.post(f"/api/v1/chat/sessions/{sid}/messages", headers=headers,
                                    json={"action": {"type": "apply_profile_defaults", "payload": apply_btn["payload"]}})
         assert replay.json()["draft"]["maxTotalVnd"] == 500_000
+        stale = await client.post(f"/api/v1/chat/sessions/{sid}/messages", headers=headers,
+                                  json={"action": {"type": "apply_profile_defaults", "payload": {
+                                      "closeMode": "auto_order", "specs": [{"key": "size", "op": "==", "value": "XL"}],
+                                  }}})
+        assert stale.json()["draft"].get("closeMode") != "auto_order"
+        assert next(s["value"] for s in stale.json()["draft"]["specs"] if s["key"] == "size") == "M"
 
         # Reset draft then ask for an air fryer: draft stays clean AND suggestion MUST NOT propose apparel size M!
         await client.post(f"/api/v1/chat/sessions/{sid}/messages", json={"action": {"type": "reset_draft", "payload": {}}}, headers=headers)
@@ -638,3 +644,11 @@ def test_profile_match_requires_exact_size_and_upper_bound_for_weight():
     for weight in (1, 2):
         item.attributes = {"size": "l", "weight_kg": weight}
         assert _match_preferred_specs(item, prefs) == ["Size L", "Cân nặng ≤ 2kg"]
+
+
+def test_model_cannot_add_unmentioned_payment_or_auto_order_choices():
+    from livedeal.chat_orchestrator import ChatTurnIntent, _extract_preference_patch, _needs_choice_confirmation
+
+    text = "Nhớ giúp mình mặc size M"
+    intent = ChatTurnIntent(intent="update_preferences", close_mode="auto_order", preferred_payment_method="MoMo")
+    assert _needs_choice_confirmation(text, _extract_preference_patch(text), intent)

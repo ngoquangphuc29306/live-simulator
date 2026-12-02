@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import logging
 import re
-import unicodedata
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -28,6 +27,7 @@ from livedeal.console_api import (
     money,
     note,
 )
+from livedeal.constraints import _words
 from livedeal.db import BuyerPreference, ChatMessage, ChatSession, Database, Grant, LearnedOrder, Task
 from livedeal.llm import KNOWN_SPEC_KEYS, LlmProtocol, _format_categories_hint, extract_money_amounts_vnd, parse_request_flexible
 from livedeal.models import (
@@ -378,6 +378,22 @@ def _extract_preference_patch(text: str) -> dict[str, Any]:
         patch["preferred_specs"] = specs
 
     return patch
+
+
+def _needs_choice_confirmation(text: str, extracted: dict[str, Any], intent: ChatTurnIntent) -> bool:
+    payment = extracted.get("preferred_payment_method")
+    closing = extracted.get("default_close_mode")
+    if (intent.close_mode and intent.close_mode != closing
+            or intent.preferred_payment_method and intent.preferred_payment_method != payment):
+        return True
+    if not (payment or closing):
+        return False
+    words = " ".join(_words(text))
+    negation_or_alternative = re.search(r"\b(khong|chua|chang|huy|tat|hoac|hay la)\b", words)
+    both_payments = "momo" in words and re.search(r"\b(cod|tien mat|nhan hang)\b", words)
+    both_modes = (re.search(r"\b(tu dong dat|tu dat|auto order)\b", words)
+                  and re.search(r"\b(hoi truoc|xac nhan truoc|confirm first)\b", words))
+    return bool(negation_or_alternative or "đừng" in text.casefold() or "?" in text or both_payments or both_modes)
 
 
 def _spec_pref_label(key: str, val: Any) -> str:
@@ -2268,18 +2284,7 @@ class ChatOrchestrator:
     ) -> dict[str, Any]:
         extracted = _extract_preference_patch(text)
         patch: dict[str, Any] = {}
-        sensitive_choice = (
-            intent.close_mode or intent.preferred_payment_method
-            or extracted.get("default_close_mode") or extracted.get("preferred_payment_method")
-        )
-        folded = "".join(c for c in unicodedata.normalize("NFD", text.casefold()) if not unicodedata.combining(c)).replace("đ", "d")
-        if sensitive_choice and (
-            re.search(r"\b(khong(?! dau\b| day\b)|dung(?= tu dong| tu dat)|chua|chang|huy|tat|hoac|hay la)\b", folded)
-            or "đừng" in text.casefold()
-            or "?" in text
-            or ("momo" in folded and re.search(r"\b(cod|tien mat|nhan hang)\b", folded))
-            or (re.search(r"tu (dong dat|dat)|auto[_ ]order", folded) and re.search(r"hoi truoc|xac nhan truoc|confirm_first", folded))
-        ):
+        if _needs_choice_confirmation(text, extracted, intent):
             prefs = await self.get_preferences(account_id)
             return await self.append_message(
                 session_id, "assistant",
