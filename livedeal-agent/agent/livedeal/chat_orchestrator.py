@@ -889,6 +889,15 @@ class ChatOrchestrator:
             learned_stats=dict(pdata.get("learned_stats") or {}),
         )
 
+    @staticmethod
+    async def _lock_profile(session, account_id: str) -> BuyerPreference:
+        # Serialize read/modify/write across chat edits, favorites and passive learning.
+        await session.execute(insert(BuyerPreference).values(account_id=account_id).on_conflict_do_nothing())
+        rows = await session.scalars(select(BuyerPreference).where(
+            BuyerPreference.account_id == account_id
+        ).with_for_update())
+        return rows.one()
+
     async def update_preferences(
         self,
         account_id: str,
@@ -898,16 +907,7 @@ class ChatOrchestrator:
     ) -> BuyerPreferences:
         """Updates durable buyer profile preferences cleanly (supports both chat merge and form replace)."""
         async with self.db.session.begin() as s:
-            row = await s.get(BuyerPreference, account_id)
-            if row is None:
-                row = BuyerPreference(
-                    account_id=account_id,
-                    favorite_creators=[],
-                    preferred_categories=[],
-                    profile_data={},
-                )
-                s.add(row)
-
+            row = await self._lock_profile(s, account_id)
             pdata = dict(getattr(row, "profile_data", None) or {})
 
             if "preferred_categories" in patch:
@@ -976,7 +976,9 @@ class ChatOrchestrator:
     async def reset_profile(self, account_id: str) -> BuyerPreferences:
         """Clears saved shopping preferences and learned history while keeping favorite KOL/KOCs intact."""
         async with self.db.session.begin() as s:
-            row = await s.get(BuyerPreference, account_id)
+            row = (await s.scalars(select(BuyerPreference).where(
+                BuyerPreference.account_id == account_id
+            ).with_for_update())).one_or_none()
             if row is not None:
                 row.preferred_categories = []
                 row.default_max_total_vnd = None
@@ -999,15 +1001,7 @@ class ChatOrchestrator:
         if category and len(category.strip()) <= 40 and not cat_candidates:
             cat_candidates.append(category.strip())
         async with self.db.session.begin() as s:
-            row = await s.get(BuyerPreference, account_id)
-            if row is None:
-                row = BuyerPreference(
-                    account_id=account_id,
-                    favorite_creators=[],
-                    preferred_categories=[],
-                    profile_data={},
-                )
-                s.add(row)
+            row = await self._lock_profile(s, account_id)
             if cat_candidates:
                 cur_cats = list(row.preferred_categories or [])
                 seen = {c.lower() for c in cur_cats}
@@ -1040,10 +1034,7 @@ class ChatOrchestrator:
     ) -> BuyerPreferences:
         """Passively learns from confirmed orders (idempotent by order_id)."""
         async with self.db.session.begin() as s:
-            await s.execute(insert(BuyerPreference).values(account_id=account_id).on_conflict_do_nothing())
-            row = (await s.scalars(select(BuyerPreference).where(
-                BuyerPreference.account_id == account_id
-            ).with_for_update())).one()
+            row = await self._lock_profile(s, account_id)
             recorded = await s.execute(
                 insert(LearnedOrder).values(account_id=account_id, order_id=order_id)
                 .on_conflict_do_nothing().returning(LearnedOrder.order_id)
@@ -1098,10 +1089,7 @@ class ChatOrchestrator:
     async def toggle_favorite_creator(self, account_id: str, creator: FavoriteCreator) -> tuple[bool, BuyerPreferences]:
         """Adds or removes creator from favorite list. Returns (is_now_favorite, updated_preferences)."""
         async with self.db.session.begin() as s:
-            row = await s.get(BuyerPreference, account_id)
-            if row is None:
-                row = BuyerPreference(account_id=account_id, favorite_creators=[], preferred_categories=[])
-                s.add(row)
+            row = await self._lock_profile(s, account_id)
             existing = [FavoriteCreator.model_validate(f) for f in (row.favorite_creators or [])]
             kept = [f for f in existing if not (f.creator_id == creator.creator_id and f.kind == creator.kind)]
             if len(kept) < len(existing):
@@ -1116,7 +1104,9 @@ class ChatOrchestrator:
 
     async def remove_favorite_creator(self, account_id: str, creator_id: str) -> BuyerPreferences:
         async with self.db.session.begin() as s:
-            row = await s.get(BuyerPreference, account_id)
+            row = (await s.scalars(select(BuyerPreference).where(
+                BuyerPreference.account_id == account_id
+            ).with_for_update())).one_or_none()
             if row is not None:
                 kept = [
                     f for f in (row.favorite_creators or [])
