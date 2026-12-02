@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from cryptography.fernet import Fernet
 from langgraph.checkpoint.memory import MemorySaver
@@ -20,6 +20,7 @@ from livedeal.gateway import ATTRIBUTE_LABEL
 from livedeal.graph import make_serde
 from livedeal.llm import LlmGateway, LlmProtocol, make_chat_model, parse_request as llm_parse_request
 from livedeal.models import ConfirmCard, SellerSpeech, ShoppingTask, TaskState, WorldModel
+from livedeal.payment_demo import MoMoDemoPaymentProvider
 from livedeal.platform_client import AgentApiClient
 from livedeal.runtime import TERMINAL_STATES, Supervisor, TaskLimitError, open_postgres_checkpointer
 from livedeal.stt import OpenAiSpeechToText, SpeechToText
@@ -116,8 +117,15 @@ def adapt_state_for_console(raw: dict[str, Any] | None) -> dict[str, Any] | None
         elif reason == "CONFIRM_APPROX_FACT":
             obs = data.get("observation") or {}
             quote = obs.get("quote", "")
+            confirm_quote = data.get("confirm_quote") or obs.get("confirm_quote")
             item_name = data.get("item_name", "sản phẩm")
-            text = f"Người bán nói về {item_name}: “{quote}” (ước lượng, chưa chốt chắc). Bạn muốn chấp nhận hay để mình hỏi lại shop?"
+            if confirm_quote:
+                text = (
+                    f"Người bán nói về {item_name}: “{quote}” và xác nhận ngắn “{confirm_quote}” "
+                    "(chưa nhắc lại con số chính xác). Bạn muốn chấp nhận hay để mình hỏi lại shop?"
+                )
+            else:
+                text = f"Người bán nói về {item_name}: “{quote}” (ước lượng, chưa chốt chắc). Bạn muốn chấp nhận hay để mình hỏi lại shop?"
         elif reason == "OVER_BUDGET_OPTIONS":
             item_name = data.get("name", "sản phẩm")
             total = int(data.get("total") or 0)
@@ -145,7 +153,26 @@ def adapt_state_for_console(raw: dict[str, Any] | None) -> dict[str, Any] | None
             "operation_id": order.get("operationId") or order.get("operation_id"),
             "total": order.get("total", 0),
             "status": order.get("status", "Pending"),
+            "payment_method": order.get("paymentMethod") or order.get("payment_method") or "COD",
+            "payment_status": order.get("paymentStatus") or order.get("payment_status") or "Pending",
+            "payment_transaction_id": order.get("paymentTransactionId") or order.get("payment_transaction_id"),
         }
+
+    pending_order = raw.get("pending_order")
+    if isinstance(pending_order, dict):
+        pay = pending_order.get("payment")
+        view["pending_order"] = {
+            "operation_id": pending_order.get("operation_id"),
+            "card_id": pending_order.get("card_id"),
+            "payment_method": pending_order.get("payment_method") or "COD",
+            "expected_total": pending_order.get("expected_total"),
+            "payment": dict(pay) if isinstance(pay, dict) else None,
+            "created_at": pending_order.get("created_at"),
+        }
+
+    last_payment = raw.get("last_payment_outcome")
+    if isinstance(last_payment, dict):
+        view["last_payment_outcome"] = dict(last_payment)
 
     # Live watching & shop interaction activity summary (consumed by Chatbot Widget / SDK)
     questions = list(raw.get("questions") or [])
@@ -161,13 +188,15 @@ def adapt_state_for_console(raw: dict[str, Any] | None) -> dict[str, Any] | None
     if waiting_q is not None:
         q_item = world.cart.get(waiting_q.live_product_id)
         asked_at = waiting_q.asked_at if waiting_q.asked_at.tzinfo else waiting_q.asked_at.replace(tzinfo=UTC)
+        deadline_dt = waiting_q.deadline(reply_timeout_s) if hasattr(waiting_q, "deadline") else (asked_at + timedelta(seconds=reply_timeout_s))
+        deadline_dt = deadline_dt if deadline_dt.tzinfo else deadline_dt.replace(tzinfo=UTC)
         pending_q_view = {
             "question_id": waiting_q.question_id,
             "text": waiting_q.text,
             "item_name": q_item.name if q_item else candidate_name,
             "attributes": list(waiting_q.attributes) if waiting_q.attributes else [waiting_q.attribute],
             "asked_at": asked_at.isoformat(),
-            "timeout_at": (asked_at + timedelta(seconds=reply_timeout_s)).isoformat(),
+            "timeout_at": deadline_dt.isoformat(),
         }
 
     last_q_view = None
@@ -208,6 +237,8 @@ class LiveConsoleRuntime:
         checkpointer: Any = None,
         platform_factory: Callable[[str], Any] | None = None,
         stt_factory: Callable[[], SpeechToText | None] | None = None,
+        momo_provider: MoMoDemoPaymentProvider | None = None,
+        momo_demo_enabled: bool = True,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ):
         self.settings = settings
@@ -221,9 +252,25 @@ class LiveConsoleRuntime:
             lambda token: AgentApiClient(settings.platform_base_url, settings.agent_client_id, token)
         )
         self._stt_factory = stt_factory
+        self._momo_provider: MoMoDemoPaymentProvider | None = (
+            momo_provider
+            if momo_provider is not None
+            else (MoMoDemoPaymentProvider(now=self._now, auto_outcome="pending") if momo_demo_enabled else None)
+        )
         self._exit_stack = AsyncExitStack()
         self._supervisor: Supervisor | None = None
         self._clients: dict[str, Any] = {}
+
+    def supported_payment_methods(self, grant_limits: dict[str, Any] | None) -> list[str]:
+        """Returns payment methods BOTH permitted by the buyer's grant AND actually supported by the demo backend."""
+        raw_allowed = (grant_limits or {}).get("allowedPaymentMethods")
+        allowed = list(raw_allowed) if isinstance(raw_allowed, list) and raw_allowed else ["COD"]
+        methods: list[str] = []
+        if "COD" in allowed:
+            methods.append("COD")
+        if "MoMo" in allowed and self._momo_provider is not None:
+            methods.append("MoMo")
+        return methods or ["COD"]
 
     def _get_llm(self) -> LlmProtocol:
         if self._llm is None:
@@ -240,16 +287,25 @@ class LiveConsoleRuntime:
             return None
         return OpenAiSpeechToText(api_key=self.settings.openai_api_key, model=self.settings.stt_model)
 
+    def _make_supervisor(self, checkpointer: Any) -> Supervisor:
+        return Supervisor(
+            checkpointer=checkpointer,
+            llm=self._llm,
+            trace=self._trace,
+            speech_needs_confirm=self.settings.speech_needs_confirm,
+            dialogue_mode=self.settings.dialogue_mode,
+            segment_queue_max=self.settings.segment_queue_max,
+            stt_timeout_s=self.settings.stt_timeout_s,
+            llm_budget_capacity=self.settings.llm_budget_capacity,
+            llm_budget_refill_per_min=self.settings.llm_budget_refill_per_min,
+            llm_budget_reserve_p0=self.settings.llm_budget_reserve_p0,
+            now=self._now,
+        )
+
     def _ensure_supervisor(self) -> Supervisor:
         if self._supervisor is None:
             checkpointer = self._injected_checkpointer or MemorySaver(serde=make_serde())
-            self._supervisor = Supervisor(
-                checkpointer=checkpointer,
-                llm=self._llm,
-                trace=self._trace,
-                speech_needs_confirm=self.settings.speech_needs_confirm,
-                now=self._now,
-            )
+            self._supervisor = self._make_supervisor(checkpointer)
         return self._supervisor
 
     async def startup(self) -> None:
@@ -261,13 +317,7 @@ class LiveConsoleRuntime:
                 open_postgres_checkpointer(self.settings.database_url)
             )
 
-        self._supervisor = Supervisor(
-            checkpointer=checkpointer,
-            llm=self._llm,
-            trace=self._trace,
-            speech_needs_confirm=self.settings.speech_needs_confirm,
-            now=self._now,
-        )
+        self._supervisor = self._make_supervisor(checkpointer)
         await self._recover_running_tasks()
 
     async def _recover_running_tasks(self) -> None:
@@ -307,6 +357,8 @@ class LiveConsoleRuntime:
                     llm=llm,
                     stt=self._make_stt(),
                     grant_scopes=set(grant.scopes),
+                    allowed_payment_methods=set(self.supported_payment_methods(grant.limits)),
+                    momo_provider=self._momo_provider,
                 )
             except Exception as exc:
                 log.warning("Could not recover task %s: %s", task_row.task_id, exc)
@@ -324,8 +376,19 @@ class LiveConsoleRuntime:
         self._clients.clear()
         await self._exit_stack.aclose()
 
-    async def parse_request(self, text: str, max_total_vnd: int) -> RequestDraft:
-        draft = await llm_parse_request(self._get_llm(), text, max_total_vnd)
+    async def parse_request(
+        self,
+        text: str,
+        max_total_vnd: int,
+        *,
+        available_categories: list[Any] | None = None,
+    ) -> RequestDraft:
+        draft = await llm_parse_request(
+            self._get_llm(),
+            text,
+            max_total_vnd,
+            available_categories=available_categories,
+        )
         return RequestDraft(
             product_query=draft.product_query,
             category=draft.category,
@@ -365,6 +428,8 @@ class LiveConsoleRuntime:
                 llm=llm,
                 stt=stt,
                 grant_scopes=set(grant.scopes),
+                allowed_payment_methods=set(self.supported_payment_methods(grant.limits)),
+                momo_provider=self._momo_provider,
             )
         except TaskLimitError as exc:
             close_fn = getattr(client, "aclose", None)
@@ -390,6 +455,37 @@ class LiveConsoleRuntime:
                            ) from exc
         if not kept:
             raise ApiError(503, "ACTION_NOT_SAVED", "Chưa xác nhận được thao tác, hãy xem lại trạng thái rồi thử lại")
+
+    async def complete_momo_demo_payment(
+        self,
+        task_id: str,
+        operation_id: str,
+        outcome: Literal["paid", "failed", "expired", "cancelled"],
+    ) -> dict[str, Any]:
+        """Completes an in-flight MoMo (demo) transaction and advances the task state idempotently."""
+        if self._momo_provider is None:
+            raise ApiError(400, "PAYMENT_NOT_ALLOWED", "Ví MoMo chưa được hỗ trợ trên backend này")
+        cur = await self.get_state(task_id)
+        if cur is None:
+            raise ApiError(409, "NOT_RUNNING", "Task không còn chạy")
+        existing_order = cur.get("order")
+        if existing_order and existing_order.get("operation_id") == operation_id:
+            pay = await self._momo_provider.get_status(operation_id)
+            return {"payment": pay, "state": cur}
+        pending = cur.get("pending_order")
+        if not pending or pending.get("operation_id") != operation_id or pending.get("payment_method") != "MoMo":
+            raise ApiError(
+                409,
+                "PAYMENT_NOT_PENDING",
+                "Không có giao dịch Ví MoMo đang chờ khớp với mã thao tác này",
+            )
+        pay = await self._momo_provider.complete(operation_id, outcome)
+        await self.submit_user_action(
+            task_id,
+            {"type": "USER_PAYMENT_RESULT", "operation_id": operation_id, "payment": pay},
+        )
+        updated = await self.get_state(task_id)
+        return {"payment": pay, "state": updated}
 
     async def submit_speech(
         self,

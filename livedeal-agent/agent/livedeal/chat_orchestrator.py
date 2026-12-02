@@ -8,16 +8,28 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 
-from livedeal.console_api import ApiError, FINISHED, NOT_RUNNING, SCOPE_FOR, condition_label, evidence_line, money
-from livedeal.db import BuyerPreference, ChatMessage, ChatSession, Database, Grant, Task
-from livedeal.llm import LlmProtocol, extract_money_amounts_vnd, parse_request_flexible
+from livedeal.console_api import (
+    ApiError,
+    FINISHED,
+    NON_CANCELLABLE_ORDER_STATUSES,
+    NOT_RUNNING,
+    SCOPE_FOR,
+    condition_label,
+    evidence_line,
+    money,
+    note,
+)
+from livedeal.db import BuyerPreference, ChatMessage, ChatSession, Database, Grant, LearnedOrder, Task
+from livedeal.llm import KNOWN_SPEC_KEYS, LlmProtocol, _format_categories_hint, extract_money_amounts_vnd, parse_request_flexible
 from livedeal.models import (
     BuyerPreferences,
     CartItem,
@@ -30,35 +42,42 @@ from livedeal.models import (
     ShoppingTask,
     SpecConstraint,
 )
+from livedeal.platform_client import PlatformError
 from livedeal.recommender import is_favorite_live, rank_creators, rank_lives, recommend_products_in_lives
 
 log = logging.getLogger(__name__)
 
 CHAT_INTENT_PROMPT_ID = "chat_intent_v1"
 
-CHAT_INTENT_SYSTEM = """Bạn là bộ phân loại ý định cho chatbot trợ lý săn deal livestream LiveHunt.
-Phân tích tin nhắn tiếng Việt của người mua cùng ngữ cảnh hiện tại sang JSON.
+_CHAT_INTENT_SYSTEM_BASE = f"""Bạn là bộ hiểu yêu cầu người mua của trợ lý săn deal livestream LiveHunt.
+Từ tin nhắn tiếng Việt tự nhiên và ngữ cảnh hiện tại, hãy trả về MỘT hành động đề xuất có cấu trúc (JSON) để hệ thống kiểm tra tính hợp lệ và quyền trước khi thực thi.
 
-Các intent hợp lệ:
+Các hành động (intent) hợp lệ:
 - "discover_lives": hỏi danh sách live đang phát, lịch live sắp diễn ra, hoặc hỏi KOC/KOL mình thích có live không.
 - "discover_creators": hỏi danh sách KOL/KOC/shop nổi bật hoặc xem danh sách KOC yêu thích.
-- "discover_products": hỏi tìm / gợi ý sản phẩm đang bán trong live (vd "tìm nồi chiên dưới 1,5tr", "có son môi không", "đề xuất giúp mình").
+- "discover_products": hỏi tìm / gợi ý sản phẩm đang bán trong live (vd "tìm nồi chiên dưới 1,5tr", "có son môi không", "đề xuất áo khoác").
 - "favorite_add": muốn thêm/theo dõi một KOL/KOC/shop vào danh sách yêu thích (ghi tên vào creator_query).
 - "favorite_remove": muốn bỏ thích một KOL/KOC/shop (ghi tên vào creator_query).
+- "update_preferences": muốn lưu/cập nhật sở thích cá nhân dài hạn để Agent nhớ cho các lần sau (vd "nhớ giúp mình hay mặc size M, ngân sách tầm 1 triệu, thích đồ gia dụng, ưu tiên Ví MoMo").
+- "view_preferences": muốn xem hồ sơ mua sắm / sở thích cá nhân Agent đang nhớ về mình.
 - "configure_or_hunt": muốn săn một món cụ thể / bổ sung ngân sách, thông số, số lượng, chế độ chốt đơn cho bản nháp đang thảo luận.
 - "start_hunt": xác nhận bắt đầu chạy săn deal ngay ("ok săn đi", "bắt đầu đi", "triển thôi").
-- "update_running_task": đang có task chạy và người dùng muốn nâng/đổi ngân sách hoặc đổi chế độ ("nâng lên 1,7 triệu đi", "sửa ngân sách thành 1tr650").
+- "update_running_task": đang có task chạy và người dùng muốn nâng/đổi ngân sách hoặc đổi chế độ ("nâng lên 1,7 triệu đi").
 - "confirm_card": đồng ý chốt/đặt đơn trên thẻ xác nhận đang chờ ("chốt đi", "đặt đi", "xác nhận").
 - "reject_card": từ chối thẻ xác nhận đang chờ ("thôi bỏ qua", "từ chối", "không mua mẫu này").
 - "accept_approx": chấp nhận thông số ước lượng người bán vừa nói ("chấp nhận đi", "ok tầm đó được").
 - "reask_approx": muốn agent hỏi lại shop cho chắc chắn ("hỏi lại cho chắc đi").
-- "stop_task": dừng/ngưng/huỷ/tắt task săn deal đang chạy ("ngưng task", "ngưng đi", "dừng lại", "tắt săn", "thôi không săn nữa").
+- "stop_task": dừng/ngưng/huỷ/tắt task săn deal đang chạy ("ngưng task", "dừng lại", "tắt săn").
 - "help": chào hỏi, hỏi cách dùng, hoặc câu chưa rõ ý.
 
 Quy tắc:
+- Với discover_products / configure_or_hunt: trích luôn query (tên món ngắn gọn, giữ mã model nếu có), category (mở, chấp nhận mọi loại sản phẩm), specs/soft (chỉ dùng key thuộc {", ".join(sorted(KNOWN_SPEC_KEYS))} với op thuộc ">=", "<=", ">", "<", "==", "in"), custom_notes (yêu cầu ngoài các key trên), quantity, budget_vnd (số nguyên VND), close_mode.
 - Đặt favorite_only=true nếu người dùng chỉ hỏi về KOL/KOC yêu thích / đang theo dõi của họ.
-- Đặt status_filter="scheduled" nếu chỉ hỏi lịch sắp tới; "live" nếu chỉ hỏi đang phát; "live,scheduled" nếu hỏi chung.
-- Nếu có nhắc số tiền thì đặt budget_vnd (số nguyên VND), không thì null."""
+- Đặt status_filter="scheduled" nếu chỉ hỏi lịch sắp tới; "live" nếu chỉ hỏi đang phát; "live,scheduled" nếu hỏi chung."""
+
+
+def _build_chat_intent_system(available_categories: list[Any] | None = None) -> str:
+    return f"{_CHAT_INTENT_SYSTEM_BASE}\n{_format_categories_hint(available_categories)}"
 
 
 class ChatTurnIntent(BaseModel):
@@ -68,6 +87,8 @@ class ChatTurnIntent(BaseModel):
         "discover_products",
         "favorite_add",
         "favorite_remove",
+        "update_preferences",
+        "view_preferences",
         "configure_or_hunt",
         "start_hunt",
         "update_running_task",
@@ -79,11 +100,84 @@ class ChatTurnIntent(BaseModel):
         "help",
     ] = "help"
     query: str | None = None
+    category: str | None = None
+    specs: list[SpecConstraint] = Field(default_factory=list)
+    soft: list[SpecConstraint] = Field(default_factory=list)
+    custom_notes: list[str] = Field(default_factory=list)
+    quantity: int | None = None
     creator_query: str | None = None
     favorite_only: bool = False
     status_filter: Literal["live", "scheduled", "live,scheduled"] = "live,scheduled"
     budget_vnd: int | None = None
     close_mode: Literal["auto_order", "confirm_first"] | None = None
+    preferred_categories: list[str] = Field(default_factory=list)
+    preferred_payment_method: Literal["COD", "MoMo"] | None = None
+    preferred_specs: dict[str, Any] = Field(default_factory=dict)
+    style_notes: list[str] = Field(default_factory=list)
+
+
+def validate_chat_action(
+    proposal: ChatTurnIntent,
+    *,
+    active_state: dict[str, Any] | None,
+    active_task_id: str | None,
+    grant: Grant,
+) -> tuple[bool, str | None, ChatTurnIntent]:
+    """Deterministic code validation & authorization check before executing any LLM-proposed chat action."""
+    scopes = set(grant.scopes or [])
+    grant_cap = grant.limits.get("maxOrderTotalVnd") if isinstance(grant.limits, dict) else None
+
+    if proposal.intent == "confirm_card":
+        if not active_state or not active_state.get("card") or not active_task_id:
+            return False, "Hiện chưa có thẻ xác nhận nào đang chờ chốt đơn.", proposal
+        if "order" not in scopes:
+            return False, "Kết nối hiện tại chưa có quyền đặt đơn (`order`), bạn hãy cấp quyền trước nhé.", proposal
+        return True, None, proposal
+
+    if proposal.intent == "reject_card":
+        if not active_state or not active_state.get("card") or not active_task_id:
+            return False, "Hiện chưa có thẻ xác nhận nào đang chờ để từ chối.", proposal
+        return True, None, proposal
+
+    if proposal.intent in ("accept_approx", "reask_approx"):
+        uq = (active_state or {}).get("question_for_user") or {}
+        if not active_task_id or uq.get("reason_code") != "CONFIRM_APPROX_FACT":
+            return False, "Hiện chưa có thông số ước lượng nào đang chờ bạn xác nhận.", proposal
+        return True, None, proposal
+
+    if proposal.intent == "update_running_task":
+        if not active_state or not active_task_id:
+            return False, "Hiện chưa có phiên săn deal nào đang chạy để cập nhật ngân sách.", proposal
+        if not isinstance(proposal.budget_vnd, int) or proposal.budget_vnd <= 0:
+            return False, "Bạn nêu rõ mức ngân sách tối đa mới (vd “nâng lên 1,7 triệu”) giúp mình nhé.", proposal
+        if grant_cap is not None and proposal.budget_vnd > int(grant_cap):
+            return False, f"Ngân sách {money(proposal.budget_vnd)} vượt giới hạn kết nối ({money(int(grant_cap))}).", proposal
+        return True, None, proposal
+
+    if proposal.intent in ("discover_products", "configure_or_hunt"):
+        valid_specs: list[SpecConstraint] = []
+        notes = list(proposal.custom_notes)
+        for s in proposal.specs:
+            if s.key in KNOWN_SPEC_KEYS:
+                valid_specs.append(s)
+            else:
+                notes.append(f"{s.key} {s.op} {s.value}")
+        valid_soft = [s for s in proposal.soft if s.key in KNOWN_SPEC_KEYS]
+        qty = proposal.quantity if (proposal.quantity and proposal.quantity >= 1) else None
+        budget = proposal.budget_vnd if (proposal.budget_vnd and proposal.budget_vnd > 0) else None
+        sanitized = proposal.model_copy(
+            update={
+                "category": (proposal.category or "").strip() or None,
+                "specs": valid_specs,
+                "soft": valid_soft,
+                "custom_notes": list(dict.fromkeys(notes)),
+                "quantity": qty,
+                "budget_vnd": budget,
+            }
+        )
+        return True, None, sanitized
+
+    return True, None, proposal
 
 
 def _fmt_time_vn(dt: datetime | None) -> str | None:
@@ -225,6 +319,192 @@ def _creator_card(creator: Creator, *, is_favorite: bool) -> dict[str, Any]:
     }
 
 
+_PREF_CATEGORY_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Gia dụng", ("gia dụng", "gia dung", "nhà bếp", "nha bep", "nồi chiên", "noi chien", "máy xay", "điện gia dụng")),
+    ("Thời trang", ("thời trang", "thoi trang", "quần áo", "quan ao", "áo khoác", "giày dép", "váy")),
+    ("Mỹ phẩm", ("mỹ phẩm", "my pham", "làm đẹp", "lam dep", "skincare", "son môi", "chăm sóc da")),
+    ("Công nghệ", ("công nghệ", "cong nghe", "điện tử", "dien tu", "tai nghe", "phụ kiện", "điện thoại")),
+    ("Mẹ và bé", ("mẹ và bé", "me va be", "tã sữa", "đồ trẻ em")),
+    ("Thực phẩm", ("thực phẩm", "thuc pham", "đồ ăn", "ăn vặt", "đồ uống")),
+)
+
+_APPAREL_HINTS = ("áo", "ao ", "quần", "quan ", "váy", "vay", "đầm", "dam", "giày", "giay", "dép", "dep", "thời trang", "fashion", "hoodie", "jacket", "sneaker")
+_APPLIANCE_HINTS = ("nồi", "noi", "máy xay", "may xay", "ấm", "bình", "lò", "gia dụng", "air_fryer", "kitchen", "appliance")
+_COLOR_SPEC_HINTS = (*_APPAREL_HINTS, *_APPLIANCE_HINTS, "túi", "tui", "tai nghe", "điện thoại", "son", "kính")
+
+
+def _extract_preference_patch(text: str) -> dict[str, Any]:
+    """Deterministic parser extracting durable buyer profile preferences from natural Vietnamese text."""
+    low = text.strip().lower()
+    patch: dict[str, Any] = {}
+
+    cats: list[str] = []
+    for label, kws in _PREF_CATEGORY_MAP:
+        if any(k in low for k in kws):
+            cats.append(label)
+    if cats:
+        patch["preferred_categories"] = cats
+
+    moneys = extract_money_amounts_vnd(text)
+    if moneys:
+        patch["default_max_total_vnd"] = moneys[0]
+
+    if any(k in low for k in ("ví momo", "vi momo", "qua momo", "dùng momo", "dung momo", "ưu tiên momo", "uu tien momo", "thanh toán momo", "momo")):
+        patch["preferred_payment_method"] = "MoMo"
+    elif any(k in low for k in ("cod", "nhận hàng", "nhan hang", "tiền mặt", "tien mat")):
+        patch["preferred_payment_method"] = "COD"
+
+    if any(k in low for k in ("tự động đặt", "tu dong dat", "tự đặt", "tu dat", "auto_order", "auto order")):
+        patch["default_close_mode"] = "auto_order"
+    elif any(k in low for k in ("hỏi trước", "hoi truoc", "xác nhận trước", "xac nhan truoc", "confirm_first")):
+        patch["default_close_mode"] = "confirm_first"
+
+    specs: dict[str, Any] = {}
+    m_size = re.search(r"\b(?:size|cỡ|co)\s*[:=]?\s*(xxl|xl|xs|[sml]|\d{2})\b", low)
+    if m_size:
+        raw_sz = m_size.group(1)
+        specs["size"] = raw_sz.upper() if raw_sz.isalpha() else raw_sz
+    m_color = re.search(r"\bmàu\s+(đen|trắng|be|xám|xanh\s*dương|xanh\s*lá|xanh|đỏ|hồng|nâu|vàng|tím|kem)\b", low)
+    if m_color:
+        specs["color"] = m_color.group(1).strip()
+    m_cap = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:lít|lit|l\b)", low)
+    if m_cap:
+        val = float(m_cap.group(1).replace(",", "."))
+        specs["capacity_liter"] = int(val) if val.is_integer() else val
+    m_war = re.search(r"bảo hành\s*(?:từ|>=|ít nhất)?\s*(\d+)\s*tháng", low)
+    if m_war:
+        specs["warranty_months"] = int(m_war.group(1))
+    if specs:
+        patch["preferred_specs"] = specs
+
+    return patch
+
+
+def _spec_pref_label(key: str, val: Any) -> str:
+    if key == "size":
+        return f"Size {val}"
+    if key == "color":
+        return f"Màu {val}"
+    if key == "capacity_liter":
+        return f"Dung tích ≥ {val:g}L" if isinstance(val, (int, float)) else f"Dung tích {val}"
+    if key == "warranty_months":
+        return f"Bảo hành ≥ {val} tháng"
+    if key == "power_w":
+        return f"Công suất ≥ {val}W"
+    if key == "storage_gb":
+        return f"Bộ nhớ ≥ {val}GB"
+    if key == "weight_kg":
+        return f"Cân nặng ≤ {val}kg"
+    return f"{key}: {val}"
+
+
+def _applicable_profile_specs(
+    prefs: BuyerPreferences,
+    query: str | None,
+    category: str | None,
+    existing_keys: set[str],
+) -> tuple[list[SpecConstraint], list[str]]:
+    """Returns category-safe SpecConstraints derived from saved buyer profile (never applies apparel size to appliances)."""
+    if not prefs.preferred_specs:
+        return [], []
+    hay = f"{query or ''} {category or ''}".lower()
+    out: list[SpecConstraint] = []
+    notes: list[str] = []
+
+    if "size" in prefs.preferred_specs and "size" not in existing_keys and any(h in hay for h in _APPAREL_HINTS):
+        val = str(prefs.preferred_specs["size"]).strip()
+        if val:
+            out.append(SpecConstraint(key="size", op="==", value=val))
+            notes.append(f"size {val}")
+
+    if "capacity_liter" in prefs.preferred_specs and "capacity_liter" not in existing_keys and any(h in hay for h in _APPLIANCE_HINTS):
+        raw = prefs.preferred_specs["capacity_liter"]
+        if isinstance(raw, (int, float)) and raw > 0:
+            out.append(SpecConstraint(key="capacity_liter", op=">=", value=raw))
+            notes.append(f"dung tích ≥ {raw:g}L")
+
+    if "warranty_months" in prefs.preferred_specs and "warranty_months" not in existing_keys and any(h in hay for h in (*_APPLIANCE_HINTS, "tai nghe", "điện thoại", "công nghệ", "máy")):
+        raw = prefs.preferred_specs["warranty_months"]
+        if isinstance(raw, (int, float)) and raw > 0:
+            out.append(SpecConstraint(key="warranty_months", op=">=", value=raw))
+            notes.append(f"bảo hành ≥ {int(raw)} tháng")
+
+    if "color" in prefs.preferred_specs and "color" not in existing_keys and any(h in hay for h in _COLOR_SPEC_HINTS):
+        val = str(prefs.preferred_specs["color"]).strip()
+        if val:
+            out.append(SpecConstraint(key="color", op="==", value=val))
+            notes.append(f"màu {val}")
+
+    return out, notes
+
+
+def _build_profile_suggestion_action(
+    prefs: BuyerPreferences,
+    draft: dict[str, Any],
+    grant: Grant,
+) -> dict[str, Any] | None:
+    """Builds an opt-in 1-click suggestion button from saved BuyerPreferences without mutating draft."""
+    payload: dict[str, Any] = {}
+    parts: list[str] = []
+
+    if not draft.get("maxTotalVnd") and prefs.default_max_total_vnd:
+        cap = grant.limits.get("maxOrderTotalVnd") if isinstance(grant.limits, dict) else None
+        pref_budget = min(prefs.default_max_total_vnd, int(cap)) if cap else prefs.default_max_total_vnd
+        if pref_budget > 0:
+            payload["maxTotalVnd"] = pref_budget
+            parts.append(f"≤ {money(pref_budget)}")
+
+    existing_spec_keys = {str(s.get("key")) for s in (draft.get("specs") or []) if isinstance(s, dict)}
+    pref_specs, spec_notes = _applicable_profile_specs(
+        prefs,
+        draft.get("productQuery") or draft.get("targetProductName"),
+        draft.get("category"),
+        existing_spec_keys,
+    )
+    if pref_specs:
+        payload["specs"] = [s.model_dump(mode="json", by_alias=True) for s in pref_specs]
+        parts.extend(spec_notes)
+
+    if not draft.get("closeMode") and prefs.default_close_mode == "auto_order":
+        payload["closeMode"] = "auto_order"
+        parts.append("tự đặt COD")
+
+    if not payload:
+        return None
+
+    return {
+        "label": f"Áp dụng gu đã lưu ({', '.join(parts)})",
+        "style": "ghost",
+        "actionType": "apply_profile_defaults",
+        "payload": payload,
+    }
+
+
+def _profile_card(prefs: BuyerPreferences) -> dict[str, Any]:
+    spec_labels = [_spec_pref_label(k, v) for k, v in (prefs.preferred_specs or {}).items() if v not in (None, "")]
+    stats = prefs.learned_stats or {}
+    return {
+        "type": "profile_card",
+        "preferredCategories": list(prefs.preferred_categories or []),
+        "defaultMaxTotalVnd": prefs.default_max_total_vnd,
+        "preferredPaymentMethod": prefs.preferred_payment_method,
+        "defaultCloseMode": prefs.default_close_mode,
+        "specLabels": spec_labels,
+        "favoriteCount": len(prefs.favorite_creators or []),
+        "totalOrders": int(stats.get("totalOrders") or 0),
+        "avgOrderVnd": stats.get("avgOrderVnd"),
+        "actions": [
+            {
+                "label": "Gợi ý deal hợp gu",
+                "style": "primary",
+                "actionType": "discover_products",
+                "payload": {"maxTotalVnd": prefs.default_max_total_vnd} if prefs.default_max_total_vnd else {},
+            },
+            {"label": "Xem live phù hợp", "style": "ghost", "actionType": "discover_lives", "payload": {}},
+        ],
+    }
+
+
 def _draft_card(draft: dict[str, Any]) -> dict[str, Any]:
     specs = draft.get("specs") or []
     spec_labels = [condition_label(s) for s in specs]
@@ -264,22 +544,46 @@ def _fallback_intent(text: str, *, active_state: dict[str, Any] | None) -> ChatT
     if active_state:
         status = active_state.get("status")
         if status == "AWAITING_CONFIRMATION":
-            if any(w in low for w in ("chốt", "xác nhận", "đặt đi", "ok đặt", "mua đi", "confirm")):
-                return ChatTurnIntent(intent="confirm_card")
-            if any(w in low for w in ("từ chối", "không mua", "bỏ qua", "reject")):
+            # Safety lock: fallback regex MUST NEVER confirm an order from free text
+            # (negated phrases like "Tôi chưa xác nhận" or "Đừng chốt đơn" could otherwise trigger USER_CONFIRMED).
+            # Require clicking the card button when LLM is unavailable; only honor explicit rejection phrases.
+            if any(w in low for w in ("từ chối", "không mua", "đừng mua", "bỏ qua", "reject")):
                 return ChatTurnIntent(intent="reject_card")
+            return ChatTurnIntent(intent="help")
         if status == "ASKING_USER":
             uq_reason = (active_state.get("question_for_user") or {}).get("reason_code")
             if uq_reason == "CONFIRM_APPROX_FACT":
-                if any(w in low for w in ("chấp nhận", "ok", "đồng ý", "được")):
-                    return ChatTurnIntent(intent="accept_approx")
-                if any(w in low for w in ("hỏi lại", "không", "chắc chắn")):
+                # Safety lock: fallback regex MUST NEVER accept an approximate spec from free text
+                # (e.g. "Tôi không đồng ý" contains "đồng ý"). Require clicking the button on the card.
+                if any(w in low for w in ("hỏi lại", "chắc chắn", "không đồng ý", "chưa đồng ý", "không chấp nhận")):
                     return ChatTurnIntent(intent="reask_approx")
+                return ChatTurnIntent(intent="help")
         if budget and any(w in low for w in ("nâng", "tăng", "sửa ngân sách", "đổi ngân sách", "lên")):
             return ChatTurnIntent(intent="update_running_task", budget_vnd=budget)
 
     if any(w in low for w in ("bắt đầu săn", "săn đi", "chạy đi", "triển đi", "ok săn")):
         return ChatTurnIntent(intent="start_hunt")
+
+    if any(w in low for w in ("xem hồ sơ", "hồ sơ của", "sở thích của", "gu mua sắm của", "bạn nhớ gì", "agent nhớ gì")):
+        return ChatTurnIntent(intent="view_preferences")
+
+    pref_cues = (
+        "nhớ giúp", "ghi nhớ", "lưu sở thích", "cập nhật hồ sơ", "lưu hồ sơ",
+        "mình hay mặc", "tôi hay mặc", "em hay mặc", "mình mặc size", "tôi mặc size",
+        "ưu tiên thanh toán", "ưu tiên ví momo", "mặc định ví momo", "mặc định cod",
+        "ngân sách mặc định", "gu của mình", "gu của tôi", "thích mua đồ", "quan tâm ngành",
+    )
+    if any(w in low for w in pref_cues):
+        patch = _extract_preference_patch(text)
+        if patch:
+            return ChatTurnIntent(
+                intent="update_preferences",
+                preferred_categories=patch.get("preferred_categories") or [],
+                budget_vnd=patch.get("default_max_total_vnd"),
+                preferred_payment_method=patch.get("preferred_payment_method"),
+                close_mode=patch.get("default_close_mode"),
+                preferred_specs=patch.get("preferred_specs") or {},
+            )
 
     if any(w in low for w in ("bỏ thích", "bỏ theo dõi", "xóa koc", "xoá koc", "xóa kol", "xoá kol")):
         cleaned = re.sub(r"(?:bỏ thích|bỏ theo dõi|xóa|xoá|koc|kol|shop)", "", low).strip()
@@ -294,7 +598,10 @@ def _fallback_intent(text: str, *, active_state: dict[str, Any] | None) -> ChatT
                 return ChatTurnIntent(intent="favorite_add", creator_query=cleaned)
         return ChatTurnIntent(intent="discover_creators")
 
-    if any(w in low for w in ("lịch live", "sắp live", "sắp phát", "đang live", "phiên live", "có live nào", "xem live")):
+    is_product_search = any(w in low for w in ("tìm ", "săn ", "mua ", "muốn mua")) and not any(
+        w in low for w in ("tìm live", "tìm lịch", "tìm phòng", "xem live")
+    )
+    if not is_product_search and any(w in low for w in ("lịch live", "sắp live", "sắp phát", "đang live", "phiên live", "có live nào", "xem live")):
         st: Literal["live", "scheduled", "live,scheduled"] = "live,scheduled"
         if any(w in low for w in ("lịch", "sắp")) and "đang" not in low:
             st = "scheduled"
@@ -311,10 +618,132 @@ def _fallback_intent(text: str, *, active_state: dict[str, Any] | None) -> ChatT
     return ChatTurnIntent(intent="help")
 
 
+def build_payment_outcome_message(task_dict: dict[str, Any], outcome: dict[str, Any]) -> dict[str, Any] | None:
+    """Formats a terminal non-success MoMo (demo) payment outcome cleanly (never claims order success)."""
+    st = str(outcome.get("status") or "").upper()
+    if st not in ("FAILED", "EXPIRED", "CANCELLED"):
+        return None
+    op_id = str(outcome.get("operation_id") or "")
+    task_id = task_dict.get("taskId")
+    text_by_status = {
+        "FAILED": "❌ Thanh toán Ví MoMo thất bại | chưa tạo đơn hàng và chưa thu tiền. Bạn có thể thử lại hoặc chuyển sang COD.",
+        "EXPIRED": "⏰ Giao dịch Ví MoMo đã hết hạn | chưa tạo đơn hàng và chưa thu tiền. Bạn có thể xác nhận lại nếu thẻ còn hiệu lực.",
+        "CANCELLED": "🚫 Bạn đã huỷ thanh toán Ví MoMo | chưa tạo đơn hàng và chưa thu tiền. Bạn có thể chọn lại phương thức thanh toán.",
+    }
+    return {
+        "dedup_key": f"momo_outcome:{op_id}:{st}",
+        "text": text_by_status[st],
+        "cards": [{
+            "type": "payment_status_card",
+            "taskId": task_id,
+            "operationId": op_id,
+            "paymentMethod": "MoMo",
+            "paymentStatus": st,
+            "orderStatus": "NOT_CREATED",
+            "transactionId": outcome.get("transaction_id"),
+            "isDemo": True,
+            "message": outcome.get("message") or text_by_status[st],
+        }],
+        "actions": [],
+    }
+
+
 def build_worker_state_message(task_dict: dict[str, Any], state_view: dict[str, Any]) -> dict[str, Any] | None:
-    """Converts an actionable TaskWorker state (ASKING_USER, AWAITING_CONFIRMATION, ORDERED) into a rich chat payload."""
+    """Converts an actionable TaskWorker state (ASKING_USER, AWAITING_CONFIRMATION, ORDERING, ORDERED) into a rich chat payload."""
     status = state_view.get("status")
     task_id = task_dict.get("taskId")
+
+    if status == "ORDERED" and state_view.get("order"):
+        order = state_view["order"]
+        oid = order.get("order_id")
+        code = order.get("order_code") or oid
+        total = int(order.get("total") or 0)
+        pm = order.get("payment_method") or "COD"
+        ps = order.get("payment_status")
+        tx = order.get("payment_transaction_id")
+        if pm == "MoMo":
+            if ps == "Paid":
+                tx_note = f" | Mã GD: `{tx}`" if tx else ""
+                order_text = f"✅ **Thanh toán MoMo thành công** & đã tạo đơn! Mã đơn **{code}** | tổng **{money(total)}**{tx_note}."
+            else:
+                order_text = f"⏳ Đã tạo đơn Ví MoMo! Mã đơn **{code}** | tổng **{money(total)}** (trạng thái thanh toán: {ps or 'chưa xác minh'})."
+        else:
+            order_text = (
+                f"✅ Đã tạo đơn thành công! Mã đơn **{code}** — tổng **{money(total)}** · "
+                "**Thanh toán khi nhận hàng** (chưa thu tiền)."
+            )
+        product_name = (
+            state_view.get("candidate")
+            or (task_dict.get("product") or {}).get("query")
+            or "Sản phẩm"
+        )
+        return {
+            "dedup_key": f"order:{oid or order.get('order_code')}",
+            "text": order_text,
+            "cards": [{
+                "type": "order_card",
+                "taskId": task_id,
+                "orderId": oid,
+                "orderCode": order.get("order_code"),
+                "operationId": order.get("operation_id"),
+                "total": order.get("total"),
+                "status": order.get("status"),
+                "paymentMethod": pm,
+                "paymentStatus": ps,
+                "paymentTransactionId": tx,
+                "isDemoPayment": pm == "MoMo",
+                "productName": product_name,
+            }],
+            "actions": (
+                [{"label": "Huỷ đơn này", "style": "ghost", "actionType": "cancel_order", "payload": {"taskId": task_id, "orderId": oid}}]
+                if oid and order.get("status") not in NON_CANCELLABLE_ORDER_STATUSES else []
+            ) + [{"label": "🔍 Săn deal khác", "style": "primary", "actionType": "discover_lives", "payload": {}}],
+        }
+
+    if status == "ORDERING" and state_view.get("pending_order"):
+        pend = state_view["pending_order"]
+        pm = pend.get("payment_method") or "COD"
+        pay = pend.get("payment") or {}
+        op_id = pend.get("operation_id") or ""
+        if pm == "MoMo" and pay.get("status") == "PAID":
+            tx = pay.get("transaction_id") or ""
+            return {
+                "dedup_key": f"momo_paid_ordering:{op_id}",
+                "text": (
+                    f"✅ **Thanh toán MoMo thành công** (mã GD: `{tx}`), "
+                    f"nhưng **tạo đơn hàng đang chờ xác nhận/đối soát** theo mã `{op_id}`. "
+                    "Hệ thống sẽ tự đối soát và **không thanh toán lần hai**."
+                ),
+                "cards": [{
+                    "type": "payment_status_card",
+                    "taskId": task_id,
+                    "operationId": op_id,
+                    "paymentMethod": "MoMo",
+                    "paymentStatus": "PAID",
+                    "orderStatus": "PENDING",
+                    "transactionId": tx,
+                    "isDemo": True,
+                }],
+                "actions": [],
+            }
+        if pm == "MoMo" and pay.get("status") == "PENDING":
+            return {
+                "dedup_key": f"momo_pending:{op_id}",
+                "text": "⏳ Đang chờ xác nhận thanh toán **Ví MoMo**. Đơn hàng sẽ được tạo sau khi thanh toán thành công.",
+                "cards": [{
+                    "type": "payment_status_card",
+                    "taskId": task_id,
+                    "operationId": op_id,
+                    "paymentMethod": "MoMo",
+                    "paymentStatus": "PENDING",
+                    "orderStatus": "WAITING_PAYMENT",
+                    "transactionId": pay.get("transaction_id"),
+                    "expiresAt": pay.get("expires_at"),
+                    "isDemo": True,
+                }],
+                "actions": [],
+            }
+        return None
 
     if status == "AWAITING_CONFIRMATION" and state_view.get("card"):
         card = state_view["card"]
@@ -322,11 +751,13 @@ def build_worker_state_message(task_dict: dict[str, Any], state_view: dict[str, 
         ev_lines = [evidence_line(e) for e in (card.get("evidence") or [])]
         return {
             "dedup_key": f"card:{card['card_id']}",
-            "text": f"🎉 Đã tìm thấy deal khớp mọi điều kiện: **{card.get('name', 'Sản phẩm')}** — tổng **{money(card['total'])}**{voucher}, thanh toán COD. Bạn xác nhận đặt đơn nhé?",
+            "text": f"🎉 Đã tìm thấy deal khớp mọi điều kiện: **{card.get('name', 'Sản phẩm')}** — tổng **{money(card['total'])}**{voucher}. Bạn chọn phương thức thanh toán và xác nhận đặt đơn nhé?",
             "cards": [{
                 "type": "confirm_card",
                 "taskId": task_id,
                 "cardId": card["card_id"],
+                "liveId": task_dict.get("liveId"),
+                "liveProductId": card.get("live_product_id"),
                 "name": card.get("name"),
                 "total": card["total"],
                 "voucherApplied": card.get("voucher_applied"),
@@ -387,26 +818,6 @@ def build_worker_state_message(task_dict: dict[str, Any], state_view: dict[str, 
             "actions": actions,
         }
 
-    if status == "ORDERED" and state_view.get("order"):
-        order = state_view["order"]
-        oid = order.get("order_id")
-        return {
-            "dedup_key": f"order:{oid or order.get('order_code')}",
-            "text": f"✅ Đã đặt đơn COD thành công! Mã đơn **{order.get('order_code') or oid}** — tổng **{money(int(order.get('total') or 0))}**.",
-            "cards": [{
-                "type": "order_card",
-                "taskId": task_id,
-                "orderId": oid,
-                "orderCode": order.get("order_code"),
-                "total": order.get("total"),
-                "status": order.get("status"),
-            }],
-            "actions": (
-                [{"label": "Huỷ đơn này", "style": "ghost", "actionType": "cancel_order", "payload": {"taskId": task_id, "orderId": oid}}]
-                if oid else []
-            ) + [{"label": "🔍 Săn deal khác", "style": "primary", "actionType": "discover_lives", "payload": {}}],
-        }
-
     return None
 
 
@@ -434,16 +845,239 @@ class ChatOrchestrator:
     async def get_preferences(self, account_id: str) -> BuyerPreferences:
         async with self.db.session() as s:
             row = await s.get(BuyerPreference, account_id)
+        return self._preferences_from_row(account_id, row)
+
+    @staticmethod
+    def _preferences_from_row(account_id: str, row: BuyerPreference | None) -> BuyerPreferences:
         if row is None:
             return BuyerPreferences(account_id=account_id)
         favs = [FavoriteCreator.model_validate(f) for f in (row.favorite_creators or [])]
+        pdata = dict(getattr(row, "profile_data", None) or {})
+        raw_pm = str(pdata.get("preferred_payment_method") or "COD")
+        pm: Literal["COD", "MoMo"] = "MoMo" if raw_pm == "MoMo" else "COD"
+        raw_specs = pdata.get("preferred_specs") if isinstance(pdata.get("preferred_specs"), dict) else {}
+        clean_specs = {
+            k: v for k, v in raw_specs.items()
+            if k in KNOWN_SPEC_KEYS and v not in (None, "")
+        }
         return BuyerPreferences(
             account_id=account_id,
             favorite_creators=favs,
             preferred_categories=list(row.preferred_categories or []),
             default_max_total_vnd=row.default_max_total_vnd,
             default_close_mode="auto_order" if row.default_close_mode == "auto_order" else "confirm_first",
+            preferred_payment_method=pm,
+            preferred_specs=clean_specs,
+            style_notes=[str(n) for n in (pdata.get("style_notes") or []) if str(n).strip()][:5],
+            recent_purchases=list(pdata.get("recent_purchases") or [])[:10],
+            learned_stats=dict(pdata.get("learned_stats") or {}),
         )
+
+    async def update_preferences(
+        self,
+        account_id: str,
+        patch: dict[str, Any],
+        *,
+        merge: bool = True,
+    ) -> BuyerPreferences:
+        """Updates durable buyer profile preferences cleanly (supports both chat merge and form replace)."""
+        async with self.db.session.begin() as s:
+            row = await s.get(BuyerPreference, account_id)
+            if row is None:
+                row = BuyerPreference(
+                    account_id=account_id,
+                    favorite_creators=[],
+                    preferred_categories=[],
+                    profile_data={},
+                )
+                s.add(row)
+
+            pdata = dict(getattr(row, "profile_data", None) or {})
+
+            if "preferred_categories" in patch:
+                incoming = [str(c).strip() for c in (patch.get("preferred_categories") or []) if str(c).strip()]
+                if merge:
+                    merged: list[str] = list(row.preferred_categories or [])
+                    seen = {c.lower() for c in merged}
+                    for c in incoming:
+                        if c.lower() not in seen:
+                            merged.append(c)
+                            seen.add(c.lower())
+                    row.preferred_categories = merged[:8]
+                else:
+                    dedup: list[str] = []
+                    seen = set()
+                    for c in incoming:
+                        if c.lower() not in seen:
+                            dedup.append(c)
+                            seen.add(c.lower())
+                    row.preferred_categories = dedup[:8]
+
+            if "default_max_total_vnd" in patch:
+                val = patch.get("default_max_total_vnd")
+                if val is None or val == "" or val == 0:
+                    if not merge:
+                        row.default_max_total_vnd = None
+                else:
+                    try:
+                        iv = int(val)
+                        if iv > 0:
+                            row.default_max_total_vnd = iv
+                    except (TypeError, ValueError):
+                        pass
+
+            if "default_close_mode" in patch and patch.get("default_close_mode") in ("auto_order", "confirm_first"):
+                row.default_close_mode = str(patch["default_close_mode"])
+
+            if "preferred_payment_method" in patch and patch.get("preferred_payment_method") in ("COD", "MoMo"):
+                pdata["preferred_payment_method"] = str(patch["preferred_payment_method"])
+                pdata["explicit_payment_method"] = True
+
+            if "preferred_specs" in patch and isinstance(patch.get("preferred_specs"), dict):
+                cur_specs = dict(pdata.get("preferred_specs") or {}) if merge else {}
+                for k, v in patch["preferred_specs"].items():
+                    if k not in KNOWN_SPEC_KEYS:
+                        continue
+                    if v is None or str(v).strip() == "":
+                        cur_specs.pop(k, None)
+                    else:
+                        cur_specs[k] = v.strip() if isinstance(v, str) else v
+                pdata["preferred_specs"] = cur_specs
+
+            if "style_notes" in patch:
+                incoming_notes = [str(n).strip() for n in (patch.get("style_notes") or []) if str(n).strip()]
+                if merge:
+                    cur_notes = [str(n) for n in (pdata.get("style_notes") or []) if str(n).strip()]
+                    pdata["style_notes"] = list(dict.fromkeys([*cur_notes, *incoming_notes]))[:5]
+                else:
+                    pdata["style_notes"] = list(dict.fromkeys(incoming_notes))[:5]
+
+            row.profile_data = pdata
+            row.updated_at = datetime.now(UTC)
+
+        return await self.get_preferences(account_id)
+
+    async def reset_profile(self, account_id: str) -> BuyerPreferences:
+        """Clears saved shopping preferences and learned history while keeping favorite KOL/KOCs intact."""
+        async with self.db.session.begin() as s:
+            row = await s.get(BuyerPreference, account_id)
+            if row is not None:
+                row.preferred_categories = []
+                row.default_max_total_vnd = None
+                row.default_close_mode = "confirm_first"
+                row.profile_data = {}
+                row.updated_at = datetime.now(UTC)
+        return await self.get_preferences(account_id)
+
+    async def learn_from_hunt(
+        self,
+        account_id: str,
+        *,
+        category: str | None = None,
+        query: str | None = None,
+        budget_vnd: int | None = None,
+    ) -> None:
+        """Passively updates buyer profile stats from started hunts without overriding explicit user choices."""
+        inferred = _extract_preference_patch(f"{category or ''} {query or ''}").get("preferred_categories") or []
+        cat_candidates = [*inferred]
+        if category and len(category.strip()) <= 40 and not cat_candidates:
+            cat_candidates.append(category.strip())
+        async with self.db.session.begin() as s:
+            row = await s.get(BuyerPreference, account_id)
+            if row is None:
+                row = BuyerPreference(
+                    account_id=account_id,
+                    favorite_creators=[],
+                    preferred_categories=[],
+                    profile_data={},
+                )
+                s.add(row)
+            if cat_candidates:
+                cur_cats = list(row.preferred_categories or [])
+                seen = {c.lower() for c in cur_cats}
+                for c in cat_candidates:
+                    if c.lower() not in seen and len(cur_cats) < 6:
+                        cur_cats.append(c)
+                        seen.add(c.lower())
+                row.preferred_categories = cur_cats
+            pdata = dict(getattr(row, "profile_data", None) or {})
+            stats = dict(pdata.get("learned_stats") or {})
+            stats["huntsCount"] = int(stats.get("huntsCount") or 0) + 1
+            if isinstance(budget_vnd, int) and budget_vnd > 0:
+                stats["lastBudgetVnd"] = budget_vnd
+            stats["updatedAt"] = datetime.now(UTC).isoformat()
+            pdata["learned_stats"] = stats
+            row.profile_data = pdata
+            row.updated_at = datetime.now(UTC)
+
+    async def learn_from_order(
+        self,
+        account_id: str,
+        *,
+        order_id: str,
+        product_id: str | None = None,
+        name: str | None = None,
+        category: str | None = None,
+        total_vnd: int = 0,
+        payment_method: str = "COD",
+        shop_name: str | None = None,
+    ) -> BuyerPreferences:
+        """Passively learns from confirmed orders (idempotent by order_id)."""
+        async with self.db.session.begin() as s:
+            await s.execute(insert(BuyerPreference).values(account_id=account_id).on_conflict_do_nothing())
+            row = (await s.scalars(select(BuyerPreference).where(
+                BuyerPreference.account_id == account_id
+            ).with_for_update())).one()
+            recorded = await s.execute(
+                insert(LearnedOrder).values(account_id=account_id, order_id=order_id)
+                .on_conflict_do_nothing().returning(LearnedOrder.order_id)
+            )
+            if recorded.scalar_one_or_none() is None:
+                return self._preferences_from_row(account_id, row)
+            pdata = dict(getattr(row, "profile_data", None) or {})
+            purchases = list(pdata.get("recent_purchases") or [])
+
+            purchases.insert(0, {
+                "orderId": order_id,
+                "productId": product_id,
+                "name": name or "Sản phẩm livestream",
+                "category": category,
+                "price": int(total_vnd or 0),
+                "paymentMethod": payment_method,
+                "shopName": shop_name,
+                "orderedAt": datetime.now(UTC).isoformat(),
+            })
+            pdata["recent_purchases"] = purchases[:10]
+
+            stats = dict(pdata.get("learned_stats") or {})
+            prev_n = int(stats.get("totalOrders") or 0)
+            prev_avg = int(stats.get("avgOrderVnd") or 0)
+            new_n = prev_n + 1
+            new_avg = int(round((prev_avg * prev_n + int(total_vnd or 0)) / new_n)) if total_vnd > 0 else prev_avg
+            stats["totalOrders"] = new_n
+            if new_avg > 0:
+                stats["avgOrderVnd"] = new_avg
+            stats["lastPaymentMethod"] = payment_method
+            stats["updatedAt"] = datetime.now(UTC).isoformat()
+            pdata["learned_stats"] = stats
+
+            if not pdata.get("explicit_payment_method") and payment_method in ("COD", "MoMo"):
+                pdata["preferred_payment_method"] = payment_method
+
+            inferred = _extract_preference_patch(f"{category or ''} {name or ''}").get("preferred_categories") or []
+            if inferred:
+                cur_cats = list(row.preferred_categories or [])
+                seen = {c.lower() for c in cur_cats}
+                for c in inferred:
+                    if c.lower() not in seen and len(cur_cats) < 6:
+                        cur_cats.append(c)
+                        seen.add(c.lower())
+                row.preferred_categories = cur_cats
+
+            row.profile_data = pdata
+            row.updated_at = datetime.now(UTC)
+
+        return await self.get_preferences(account_id)
 
     async def toggle_favorite_creator(self, account_id: str, creator: FavoriteCreator) -> tuple[bool, BuyerPreferences]:
         """Adds or removes creator from favorite list. Returns (is_now_favorite, updated_preferences)."""
@@ -537,10 +1171,114 @@ class ChatOrchestrator:
                     row.active_task_id = running_tid
                     row.updated_at = datetime.now(UTC)
 
+        if not created:
+            await self._refresh_order_cards_on_load(session_row.session_id, grant.account_id, client)
         msgs = await self.list_messages(session_row.session_id)
         async with self.db.session() as s:
             fresh = await s.get(ChatSession, session_row.session_id)
         return fresh or session_row, msgs
+
+    async def _sync_order_card_in_session(
+        self,
+        session_id: str,
+        order_id: str,
+        new_status: str,
+        *,
+        remove_cancel_action: bool = True,
+    ) -> None:
+        """Updates persisted order_card status and removes cancel_order button so reloads stay accurate."""
+        async with self.db.session.begin() as s:
+            rows = (
+                await s.scalars(
+                    select(ChatMessage)
+                    .where(ChatMessage.session_id == session_id)
+                    .order_by(ChatMessage.id.desc())
+                    .limit(80)
+                )
+            ).all()
+            for msg in rows:
+                cards = list(msg.cards or [])
+                actions = list(msg.actions or [])
+                cards_changed = False
+                new_cards: list[dict[str, Any]] = []
+                for card in cards:
+                    if isinstance(card, dict) and card.get("type") == "order_card" and card.get("orderId") == order_id:
+                        if card.get("status") != new_status:
+                            cards_changed = True
+                        new_cards.append({**card, "status": new_status})
+                    else:
+                        new_cards.append(card)
+                new_actions = actions
+                actions_changed = False
+                if remove_cancel_action and actions:
+                    filtered = [
+                        a for a in actions
+                        if not (
+                            isinstance(a, dict)
+                            and a.get("actionType") == "cancel_order"
+                            and (a.get("payload") or {}).get("orderId") == order_id
+                        )
+                    ]
+                    if len(filtered) != len(actions):
+                        new_actions = filtered
+                        actions_changed = True
+                if cards_changed:
+                    msg.cards = new_cards
+                if actions_changed:
+                    msg.actions = new_actions
+
+    async def _refresh_order_cards_on_load(self, session_id: str, account_id: str, client: Any) -> None:
+        """Reconciles still-cancellable order_cards with DB task status & platform order status on session load."""
+        msgs = await self.list_messages(session_id)
+        pending_checks: list[tuple[str, str | None]] = []
+        seen_oids: set[str] = set()
+        for m in msgs:
+            has_cancel_btn = any(
+                isinstance(a, dict) and a.get("actionType") == "cancel_order"
+                for a in (m.get("actions") or [])
+            )
+            if not has_cancel_btn:
+                continue
+            for card in m.get("cards") or []:
+                if isinstance(card, dict) and card.get("type") == "order_card":
+                    oid = card.get("orderId")
+                    if oid and oid not in seen_oids:
+                        seen_oids.add(oid)
+                        pending_checks.append((oid, card.get("taskId") or m.get("taskId")))
+
+        if not pending_checks:
+            return
+
+        get_order_fn = getattr(client, "get_order", None)
+        for oid, tid in pending_checks:
+            if tid:
+                async with self.db.session() as s:
+                    row = (
+                        await s.execute(
+                            select(Task, Grant.account_id)
+                            .join(Grant, Grant.id == Task.grant_id)
+                            .where(Task.task_id == tid)
+                        )
+                    ).first()
+                if row is not None and row[1] == account_id and row[0].status == "CANCELLED":
+                    await self._sync_order_card_in_session(session_id, oid, "Cancelled", remove_cancel_action=True)
+                    continue
+            if callable(get_order_fn):
+                try:
+                    live_order = await get_order_fn(oid)
+                except PlatformError as err:
+                    if err.status == 404 or err.code == "NOT_FOUND":
+                        await self._sync_order_card_in_session(session_id, oid, "NotFound", remove_cancel_action=True)
+                    continue
+                except Exception:
+                    continue
+                if live_order.status in NON_CANCELLABLE_ORDER_STATUSES:
+                    if live_order.status == "Cancelled" and tid:
+                        async with self.db.session.begin() as s:
+                            tr = await s.get(Task, tid)
+                            if tr is not None:
+                                tr.status = "CANCELLED"
+                    await self._sync_order_card_in_session(session_id, oid, live_order.status, remove_cancel_action=True)
 
     async def _seed_greeting(self, session_row: ChatSession, grant: Grant, client: Any) -> None:
         prefs = await self.get_preferences(grant.account_id)
@@ -565,18 +1303,33 @@ class ChatOrchestrator:
             except Exception:
                 pass
 
-        fav_note = (
-            f" Bạn đang theo dõi {len(prefs.favorite_creators)} KOL/KOC yêu thích."
-            if prefs.favorite_creators else ""
+        profile_bits: list[str] = []
+        if prefs.favorite_creators:
+            profile_bits.append(f"{len(prefs.favorite_creators)} KOC yêu thích")
+        if prefs.preferred_categories:
+            profile_bits.append(f"gu {', '.join(prefs.preferred_categories[:3])}")
+        if prefs.default_max_total_vnd:
+            profile_bits.append(f"tầm giá ≤ {money(prefs.default_max_total_vnd)}")
+        if prefs.preferred_specs:
+            profile_bits.append(", ".join(_spec_pref_label(k, v) for k, v in list(prefs.preferred_specs.items())[:2]))
+        profile_note = (
+            f" Mình đã ghi nhớ hồ sơ của bạn ({' | '.join(profile_bits)})."
+            if profile_bits else ""
         )
         text = (
-            f"Xin chào! Mình là **LiveHunt Agent** — trợ lý săn deal livestream.{fav_note} "
-            "Bạn muốn mình tìm sản phẩm đang bán, xem lịch live của KOL/KOC, hay săn đích danh một món nào?"
+            f"Xin chào! Mình là **LiveHunt Agent**, trợ lý săn deal livestream.{profile_note} "
+            "Bạn muốn mình gợi ý sản phẩm hợp gu, xem lịch live, hay săn đích danh một món nào?"
+        )
+        suggest_budget = prefs.default_max_total_vnd or 1_500_000
+        suggest_label = (
+            f"Gợi ý {', '.join(prefs.preferred_categories[:2])} ≤ {money(suggest_budget)}"
+            if prefs.preferred_categories
+            else f"Gợi ý deal ≤ {money(suggest_budget)}"
         )
         actions = [
-            {"label": "🔴 Live đang phát & Lịch live", "style": "primary", "actionType": "discover_lives", "payload": {"status": "live,scheduled"}},
-            {"label": "⭐ KOL/KOC yêu thích", "style": "ghost", "actionType": "discover_creators", "payload": {}},
-            {"label": "🔍 Gợi ý deal dưới 1,5tr", "style": "ghost", "actionType": "discover_products", "payload": {"maxTotalVnd": 1_500_000}},
+            {"label": "Live đang phát & Lịch live", "style": "primary", "actionType": "discover_lives", "payload": {"status": "live,scheduled"}},
+            {"label": suggest_label, "style": "ghost", "actionType": "discover_products", "payload": {"maxTotalVnd": suggest_budget}},
+            {"label": "Hồ sơ mua sắm", "style": "ghost", "actionType": "view_preferences", "payload": {}},
         ]
         await self.append_message(session_row.session_id, "assistant", text, actions=actions)
 
@@ -656,11 +1409,14 @@ class ChatOrchestrator:
                         session_row = row
 
         emitted: list[dict[str, Any]] = []
+        order_update: dict[str, Any] | None = None
         if text and text.strip():
             emitted.append(await self.append_message(session_id, "user", text.strip()))
 
         if action and action.get("type"):
             reply = await self._handle_action(session_row, grant, client, action["type"], action.get("payload") or {})
+            if isinstance(reply, dict) and "_order_update" in reply:
+                order_update = reply.pop("_order_update")
             emitted.append(reply)
         elif text and text.strip():
             reply = await self._handle_text(session_row, grant, client, text.strip())
@@ -675,12 +1431,17 @@ class ChatOrchestrator:
             latest_session.active_task_id if latest_session else None,
         )
         active_task = await self._active_task_summary(resolved_tid)
-        return {
+        latest_prefs = await self.get_preferences(grant.account_id)
+        result: dict[str, Any] = {
             "sessionId": session_id,
             "messages": emitted,
             "draft": (latest_session.draft if latest_session else {}) or {},
             "activeTask": active_task,
+            "preferences": latest_prefs.model_dump(mode="json", by_alias=True),
         }
+        if order_update is not None:
+            result["orderUpdate"] = order_update
+        return result
 
     async def _active_task_summary(self, task_id: str | None) -> dict[str, Any] | None:
         if not task_id:
@@ -877,7 +1638,7 @@ class ChatOrchestrator:
                 "category": payload.get("category"),
                 "itemPrice": price,
                 "quantity": draft.get("quantity") or 1,
-                "closeMode": draft.get("closeMode") or prefs.default_close_mode,
+                "closeMode": draft.get("closeMode") or "confirm_first",
             })
             if not draft.get("maxTotalVnd") and price > 0:
                 suggested = price + 20_000
@@ -886,7 +1647,43 @@ class ChatOrchestrator:
                     suggested = min(suggested, int(grant_cap))
                 draft["maxTotalVnd"] = suggested
             await self._save_draft(sid, draft)
-            return await self._reply_draft_summary(sid, draft, grant, prefix=f"Đã chọn đích danh **{name}** ({money(price)}).")
+            return await self._reply_draft_summary(
+                sid, draft, grant,
+                prefix=f"Đã chọn đích danh **{name}** ({money(price)}).",
+                prefs=prefs,
+            )
+
+        if action_type == "view_preferences":
+            return await self._do_view_preferences(sid, prefs)
+
+        if action_type == "apply_profile_defaults":
+            applied_parts: list[str] = []
+            suggestion = _build_profile_suggestion_action(prefs, draft, grant)
+            eligible = suggestion["payload"] if suggestion else {}
+            max_total = eligible.get("maxTotalVnd")
+            if max_total is not None and max_total == payload.get("maxTotalVnd"):
+                draft["maxTotalVnd"] = max_total
+                applied_parts.append(f"ngân sách ≤ {money(max_total)}")
+            offered_specs = payload.get("specs")
+            if isinstance(offered_specs, list):
+                for spec in eligible.get("specs", []):
+                    if spec in offered_specs:
+                        draft["specs"] = [*(draft.get("specs") or []), spec]
+                        applied_parts.append(_spec_pref_label(spec["key"], spec["value"]))
+            if eligible.get("closeMode") and eligible["closeMode"] == payload.get("closeMode"):
+                draft["closeMode"] = eligible["closeMode"]
+                applied_parts.append("tự động đặt COD")
+            if not applied_parts:
+                return await self._reply_draft_summary(
+                    sid, draft, grant, prefix="Gợi ý cũ không còn phù hợp. Đây là bản nháp hiện tại:", prefs=prefs,
+                )
+            await self._save_draft(sid, draft)
+            label_summary = ", ".join(applied_parts)
+            return await self._reply_draft_summary(
+                sid, draft, grant,
+                prefix=f"Đã áp dụng theo lựa chọn của bạn ({label_summary}):",
+                prefs=prefs,
+            )
 
         if action_type == "toggle_favorite":
             fav_obj = FavoriteCreator(
@@ -930,7 +1727,13 @@ class ChatOrchestrator:
             return await self._reply_draft_summary(sid, draft, grant, prefix=f"Đã đổi cách chốt sang: **{label}**.")
 
         if action_type == "start_hunt":
-            return await self._start_hunt_from_draft(session_row, draft, grant, client)
+            return await self._start_hunt_from_draft(
+                session_row,
+                draft,
+                grant,
+                client,
+                acknowledge_custom_notes=bool(payload.get("acknowledgeCustomNotes")),
+            )
 
         if action_type == "reset_draft":
             await self._save_draft(sid, {})
@@ -939,7 +1742,7 @@ class ChatOrchestrator:
                 actions=[{"label": "🔴 Live đang phát & Lịch live", "style": "primary", "actionType": "discover_lives", "payload": {}}],
             )
 
-        # ---- Actions on a running hunting task ----
+        # ---- Actions on a running hunting task (or completed order) ----
         task_id = payload.get("taskId") or await self.resolve_active_task_id(grant.account_id, session_row.active_task_id)
         if action_type == "stop_task":
             stopped, _, msg = await self.stop_running_task(grant.account_id, task_id=task_id, session_id=sid)
@@ -947,12 +1750,116 @@ class ChatOrchestrator:
                 return msg
             return await self.append_message(sid, "assistant", "Hiện không có task săn deal nào đang chạy.")
 
+        if action_type == "cancel_order":
+            return await self._handle_cancel_order(sid, grant, client, draft, task_id=task_id, order_id=payload.get("orderId"))
+
         if not task_id:
             return await self.append_message(sid, "assistant", "Hiện chưa có task săn deal nào đang chạy.")
 
         if action_type == "confirm_card":
-            await self.runtime.submit_user_action(task_id, {"type": "USER_CONFIRMED", "card_id": payload.get("cardId")})
-            return await self.append_message(sid, "assistant", "⏳ Đã nhận xác nhận của bạn, đang kiểm tra giá mới nhất và đặt đơn COD...", task_id=task_id)
+            payment_method = str(payload.get("paymentMethod") or payload.get("payment_method") or "COD")
+            supported_fn = getattr(self.runtime, "supported_payment_methods", None)
+            supported = supported_fn(grant.limits) if callable(supported_fn) else ["COD"]
+            if payment_method not in supported:
+                return await self.append_message(
+                    sid,
+                    "assistant",
+                    f"Kết nối/hệ thống hiện chỉ hỗ trợ {', '.join(supported)}, không thể dùng phương thức {payment_method}.",
+                    task_id=task_id,
+                )
+
+            await self.runtime.submit_user_action(
+                task_id,
+                {
+                    "type": "USER_CONFIRMED",
+                    "card_id": payload.get("cardId"),
+                    "payment_method": payment_method,
+                },
+            )
+            post_state = await self.runtime.get_state(task_id)
+            async with self.db.session() as s:
+                task_row = await s.get(Task, task_id)
+            task_dict = task_row.task if task_row is not None else {"taskId": task_id}
+
+            if post_state:
+                if post_state.get("status") in FINISHED and task_row is not None and task_row.status != post_state.get("status"):
+                    async with self.db.session.begin() as s:
+                        tr = await s.get(Task, task_id)
+                        if tr is not None:
+                            tr.status = str(post_state["status"])
+                        cs = await s.get(ChatSession, sid)
+                        if cs is not None and cs.active_task_id == task_id:
+                            cs.active_task_id = None
+
+                if post_state.get("status") == "ORDERED" and post_state.get("order"):
+                    od = post_state["order"]
+                    try:
+                        await self.learn_from_order(
+                            grant.account_id,
+                            order_id=str(od.get("order_id") or od.get("orderId") or task_id),
+                            product_id=str(od.get("product_id") or (task_dict.get("product") or {}).get("targetProductId") or "") or None,
+                            name=str(od.get("product_name") or (task_dict.get("product") or {}).get("query") or "") or None,
+                            category=(task_dict.get("product") or {}).get("category"),
+                            total_vnd=int(od.get("total") or 0),
+                            payment_method=str(od.get("payment_method") or payment_method),
+                            shop_name=od.get("shop_name"),
+                        )
+                    except Exception:
+                        log.debug("learn_from_order failed for task %s", task_id, exc_info=True)
+                    rich = build_worker_state_message(task_dict, post_state)
+                    if rich is not None:
+                        return await self.append_message(
+                            sid,
+                            "assistant",
+                            rich["text"],
+                            cards=rich["cards"],
+                            actions=rich["actions"],
+                            task_id=task_id,
+                        )
+                if post_state.get("status") == "ORDERING" and post_state.get("pending_order"):
+                    rich = build_worker_state_message(task_dict, post_state)
+                    if rich is not None:
+                        return await self.append_message(
+                            sid,
+                            "assistant",
+                            rich["text"],
+                            cards=rich["cards"],
+                            actions=rich["actions"],
+                            task_id=task_id,
+                        )
+                    return await self.append_message(
+                        sid,
+                        "assistant",
+                        "⏳ Đã gửi xác nhận, đang xử lý đơn (Thanh toán khi nhận hàng)...",
+                        task_id=task_id,
+                    )
+                if post_state.get("last_payment_outcome"):
+                    pm_msg = build_payment_outcome_message(task_dict, post_state["last_payment_outcome"])
+                    if pm_msg is not None:
+                        return await self.append_message(
+                            sid,
+                            "assistant",
+                            pm_msg["text"],
+                            cards=pm_msg["cards"],
+                            actions=pm_msg["actions"],
+                            task_id=task_id,
+                        )
+                reasons = [r for r in (post_state.get("reasons") or []) if r]
+                if reasons:
+                    explained = next((note(r) for r in reversed(reasons) if note(r)), reasons[-1])
+                    return await self.append_message(
+                        sid,
+                        "assistant",
+                        f"⚠️ Chưa thể đặt đơn: {explained}.",
+                        task_id=task_id,
+                    )
+
+            return await self.append_message(
+                sid,
+                "assistant",
+                "⏳ Đã gửi xác nhận, đang xử lý đơn...",
+                task_id=task_id,
+            )
 
         if action_type == "reject_card":
             await self.runtime.submit_user_action(task_id, {"type": "USER_REJECTED", "card_id": payload.get("cardId")})
@@ -993,21 +1900,156 @@ class ChatOrchestrator:
             await self.runtime.submit_user_action(task_id, {"type": "USER_UPDATE_TASK", "max_total_vnd": new_budget})
             return await self.append_message(sid, "assistant", f"⬆️ Đã nâng ngân sách task lên **{money(new_budget)}**, đang đánh giá lại giỏ live!", task_id=task_id)
 
-        if action_type == "cancel_order":
-            order_id = payload.get("orderId")
-            if not order_id:
-                return await self.append_message(sid, "assistant", "Không tìm thấy mã đơn cần huỷ.")
-            if "order" not in grant.scopes:
-                return await self.append_message(sid, "assistant", "Kết nối hiện tại không có quyền huỷ đơn.")
-            await client.cancel_order(order_id, f"cancel:{order_id}", reason="Người dùng huỷ qua LiveHunt Chatbot")
+        return await self.append_message(sid, "assistant", "Mình chưa hỗ trợ thao tác này. Bạn nhắn trực tiếp nhu cầu cho mình nhé!")
+
+    async def _handle_cancel_order(
+        self,
+        sid: str,
+        grant: Grant,
+        client: Any,
+        draft: dict[str, Any],
+        *,
+        task_id: str | None,
+        order_id: str | None,
+    ) -> dict[str, Any]:
+        """Verifies order existence & live status before cancelling, preventing duplicate cancels and syncing UI cards."""
+        if not order_id:
+            return await self.append_message(sid, "assistant", "Không tìm thấy mã đơn cần hủy.")
+        if "order" not in grant.scopes:
+            return await self.append_message(sid, "assistant", "Kết nối hiện tại không có quyền hủy đơn.")
+
+        owned_task_id: str | None = None
+        if task_id:
+            async with self.db.session() as s:
+                row = (
+                    await s.execute(
+                        select(Task, Grant.account_id)
+                        .join(Grant, Grant.id == Task.grant_id)
+                        .where(Task.task_id == task_id)
+                    )
+                ).first()
+            if row is not None and row[1] == grant.account_id:
+                owned_task_id = row[0].task_id
+                if row[0].status == "CANCELLED":
+                    await self._sync_order_card_in_session(sid, order_id, "Cancelled", remove_cancel_action=True)
+                    msg = await self.append_message(
+                        sid,
+                        "assistant",
+                        "Đơn hàng này đã được hủy trước đó, không cần hủy lại.",
+                        task_id=owned_task_id,
+                    )
+                    msg["_order_update"] = {"orderId": order_id, "status": "Cancelled", "cancellable": False}
+                    return msg
+
+        # Verify order existence and current status on platform BEFORE attempting cancellation.
+        get_order_fn = getattr(client, "get_order", None)
+        if callable(get_order_fn):
+            try:
+                existing = await get_order_fn(order_id)
+            except PlatformError as err:
+                if err.status == 404 or err.code == "NOT_FOUND":
+                    await self._sync_order_card_in_session(sid, order_id, "NotFound", remove_cancel_action=True)
+                    msg = await self.append_message(
+                        sid,
+                        "assistant",
+                        "Đơn hàng này không còn tồn tại trên hệ thống.",
+                        task_id=owned_task_id,
+                    )
+                    msg["_order_update"] = {"orderId": order_id, "status": "NotFound", "cancellable": False}
+                    return msg
+                if err.status in (401, 403):
+                    return await self.append_message(
+                        sid,
+                        "assistant",
+                        "Phiên kết nối không còn quyền kiểm tra hoặc hủy đơn này, bạn hãy kết nối lại nhé.",
+                        task_id=owned_task_id,
+                    )
+                return await self.append_message(
+                    sid,
+                    "assistant",
+                    "Chưa kiểm tra được trạng thái đơn từ nền tảng do lỗi tạm thời, bạn thử lại sau giây lát.",
+                    task_id=owned_task_id,
+                )
+
+            if existing.status == "Cancelled":
+                if owned_task_id:
+                    async with self.db.session.begin() as s:
+                        tr = await s.get(Task, owned_task_id)
+                        if tr is not None:
+                            tr.status = "CANCELLED"
+                await self._sync_order_card_in_session(sid, order_id, "Cancelled", remove_cancel_action=True)
+                msg = await self.append_message(
+                    sid,
+                    "assistant",
+                    "Đơn hàng này đã được hủy trước đó trên hệ thống, không thể hủy lại.",
+                    task_id=owned_task_id,
+                )
+                msg["_order_update"] = {"orderId": order_id, "status": "Cancelled", "cancellable": False}
+                return msg
+
+            if existing.status in NON_CANCELLABLE_ORDER_STATUSES:
+                await self._sync_order_card_in_session(sid, order_id, existing.status, remove_cancel_action=True)
+                msg = await self.append_message(
+                    sid,
+                    "assistant",
+                    f"Không thể hủy đơn vì đơn đang ở trạng thái {existing.status}.",
+                    task_id=owned_task_id,
+                )
+                msg["_order_update"] = {"orderId": order_id, "status": existing.status, "cancellable": False}
+                return msg
+
+        try:
+            await client.cancel_order(order_id, f"cancel:{order_id}", reason="Người dùng hủy qua LiveHunt Chatbot")
+        except PlatformError as err:
+            if err.status == 404 or err.code == "NOT_FOUND":
+                await self._sync_order_card_in_session(sid, order_id, "NotFound", remove_cancel_action=True)
+                msg = await self.append_message(
+                    sid,
+                    "assistant",
+                    "Đơn hàng này không còn tồn tại trên hệ thống.",
+                    task_id=owned_task_id,
+                )
+                msg["_order_update"] = {"orderId": order_id, "status": "NotFound", "cancellable": False}
+                return msg
+            if err.code == "ORDER_NOT_CANCELLABLE":
+                await self._sync_order_card_in_session(sid, order_id, "Shipped", remove_cancel_action=True)
+                msg = await self.append_message(
+                    sid,
+                    "assistant",
+                    "Đơn đã được xử lý hoặc bàn giao vận chuyển nên không thể hủy.",
+                    task_id=owned_task_id,
+                )
+                msg["_order_update"] = {"orderId": order_id, "status": "Shipped", "cancellable": False}
+                return msg
+            if err.status in (401, 403):
+                return await self.append_message(
+                    sid,
+                    "assistant",
+                    "Phiên kết nối không còn quyền hủy đơn này, vui lòng kết nối lại.",
+                    task_id=owned_task_id,
+                )
+            return await self.append_message(
+                sid,
+                "assistant",
+                "Chưa hủy được đơn lúc này do lỗi tạm thời từ nền tảng, bạn vui lòng thử lại.",
+                task_id=owned_task_id,
+            )
+
+        if owned_task_id:
             async with self.db.session.begin() as s:
-                row = await s.get(Task, task_id)
+                row = await s.get(Task, owned_task_id)
                 if row is not None:
                     row.status = "CANCELLED"
-            await self._save_draft(sid, draft, active_task_id=None)
-            return await self.append_message(sid, "assistant", "✅ Đã huỷ đơn hàng và hoàn kho thành công.", task_id=task_id)
-
-        return await self.append_message(sid, "assistant", "Mình chưa hỗ trợ thao tác này. Bạn nhắn trực tiếp nhu cầu cho mình nhé!")
+        await self._sync_order_card_in_session(sid, order_id, "Cancelled", remove_cancel_action=True)
+        await self._save_draft(sid, draft, active_task_id=None)
+        msg = await self.append_message(
+            sid,
+            "assistant",
+            "Đã hủy đơn hàng và hoàn kho thành công.",
+            task_id=owned_task_id,
+        )
+        msg["_order_update"] = {"orderId": order_id, "status": "Cancelled", "cancellable": False}
+        return msg
 
     # ---- Natural-Language Turn -------------------------------------------
 
@@ -1027,31 +2069,46 @@ class ChatOrchestrator:
             active_state = None
             active_tid = None
 
-        intent = await self._classify_intent(text, session_row, active_state, prefs)
+        available_categories = await self._load_dynamic_categories(client, (session_row.context or {}).get("liveId") or draft.get("liveId"))
+        raw_intent = await self._classify_intent(
+            text,
+            session_row,
+            active_state,
+            prefs,
+            available_categories=available_categories,
+        )
+        ok, err_msg, intent = validate_chat_action(
+            raw_intent,
+            active_state=active_state,
+            active_task_id=active_tid,
+            grant=grant,
+        )
+        if not ok:
+            return await self.append_message(sid, "assistant", err_msg or "Chưa thể thực hiện thao tác này lúc này.")
 
         if intent.intent == "stop_task":
             return await self._handle_action(session_row, grant, client, "stop_task", {"taskId": active_tid})
 
-        if intent.intent == "confirm_card" and active_state and active_state.get("card"):
+        if intent.intent == "confirm_card":
             return await self._handle_action(
                 session_row, grant, client, "confirm_card",
                 {"taskId": active_tid, "cardId": active_state["card"]["card_id"]},
             )
 
-        if intent.intent == "reject_card" and active_state and active_state.get("card"):
+        if intent.intent == "reject_card":
             return await self._handle_action(
                 session_row, grant, client, "reject_card",
                 {"taskId": active_tid, "cardId": active_state["card"]["card_id"]},
             )
 
-        if intent.intent in ("accept_approx", "reask_approx") and active_state and active_state.get("question_for_user"):
+        if intent.intent in ("accept_approx", "reask_approx"):
             uq = active_state["question_for_user"]
             return await self._handle_action(
                 session_row, grant, client, "answer_prompt",
                 {"taskId": active_tid, "questionId": uq["question_id"], "choice": "accept" if intent.intent == "accept_approx" else "reask"},
             )
 
-        if intent.intent == "update_running_task" and active_state and intent.budget_vnd:
+        if intent.intent == "update_running_task":
             return await self._handle_action(
                 session_row, grant, client, "update_budget",
                 {"taskId": active_tid, "maxTotalVnd": intent.budget_vnd},
@@ -1078,17 +2135,68 @@ class ChatOrchestrator:
                 add=(intent.intent == "favorite_add"),
             )
 
+        if intent.intent == "view_preferences":
+            return await self._do_view_preferences(sid, prefs)
+
+        if intent.intent == "update_preferences":
+            return await self._do_update_preferences(sid, grant.account_id, text, intent)
+
         if intent.intent in ("discover_products", "configure_or_hunt"):
-            return await self._do_parse_and_recommend(session_row, grant, client, prefs, draft, text, intent)
+            return await self._do_parse_and_recommend(
+                session_row,
+                grant,
+                client,
+                prefs,
+                draft,
+                text,
+                intent,
+                available_categories=available_categories,
+            )
+
+        if active_state:
+            st_name = active_state.get("status")
+            if st_name == "AWAITING_CONFIRMATION":
+                return await self.append_message(
+                    sid,
+                    "assistant",
+                    "Thẻ chốt đơn đang chờ quyết định của bạn. Để đảm bảo an toàn, vui lòng bấm trực tiếp nút xác nhận thanh toán hoặc từ chối trên thẻ deal phía trên nhé.",
+                    task_id=active_tid,
+                )
+            if st_name == "ASKING_USER":
+                return await self.append_message(
+                    sid,
+                    "assistant",
+                    "Mình đang chờ bạn chọn phương án trên thẻ câu hỏi phía trên. Vui lòng bấm trực tiếp nút trên thẻ để mình tiếp tục xử lý nhé.",
+                    task_id=active_tid,
+                )
 
         return await self.append_message(
             sid, "assistant",
-            "Mình có thể giúp bạn: tìm sản phẩm đang bán trong live, xem lịch live sắp phát, lưu KOL/KOC yêu thích, hoặc săn deal đích danh và chốt đơn COD giúp bạn. Bạn muốn thử gì trước?",
+            "Mình có thể giúp bạn: tìm sản phẩm đang bán trong live, xem lịch live sắp phát, lưu KOL/KOC yêu thích, hoặc săn deal đích danh và chốt đơn giúp bạn. Bạn muốn thử gì trước?",
             actions=[
                 {"label": "🔴 Xem live & lịch phát", "style": "primary", "actionType": "discover_lives", "payload": {}},
                 {"label": "⭐ KOL/KOC yêu thích", "style": "ghost", "actionType": "discover_creators", "payload": {}},
             ],
         )
+
+    async def _load_dynamic_categories(self, client: Any, live_id: str | None = None) -> list[Any]:
+        """Fetches real product categories from platform DB via GET /categories (TTL-cached), falling back to live cart."""
+        cats: list[Any] = []
+        list_cats = getattr(client, "list_categories", None)
+        if callable(list_cats):
+            try:
+                cats = list(await list_cats())
+            except Exception:
+                cats = []
+        if not cats and live_id:
+            get_cart = getattr(client, "get_cart", None)
+            if callable(get_cart):
+                try:
+                    items = await get_cart(live_id)
+                    cats = sorted({i.category for i in items if getattr(i, "category", None)})
+                except Exception:
+                    cats = []
+        return cats
 
     async def _classify_intent(
         self,
@@ -1096,6 +2204,8 @@ class ChatOrchestrator:
         session_row: ChatSession,
         active_state: dict[str, Any] | None,
         prefs: BuyerPreferences,
+        *,
+        available_categories: list[Any] | None = None,
     ) -> ChatTurnIntent:
         llm = self._get_llm()
         if llm is None:
@@ -1104,10 +2214,15 @@ class ChatOrchestrator:
             f"Ngữ cảnh trang: liveId={(session_row.context or {}).get('liveId')}, shopId={(session_row.context or {}).get('shopId')}\n"
             f"Bản nháp hiện tại: {session_row.draft or {}}\n"
             f"Task đang chạy: {active_state.get('status') if active_state else 'không có'}\n"
-            f"Số KOC yêu thích: {len(prefs.favorite_creators)}\n"
+            f"Hồ sơ người mua: KOC yêu thích={len(prefs.favorite_creators)}, "
+            f"ngành hàng={prefs.preferred_categories}, "
+            f"ngân sách mặc định={prefs.default_max_total_vnd}, "
+            f"thanh toán={prefs.preferred_payment_method}, "
+            f"thông số={prefs.preferred_specs}\n"
             f"Tin nhắn người mua: {text}"
         )
-        res = await llm.json(CHAT_INTENT_PROMPT_ID, CHAT_INTENT_SYSTEM, ctx_summary, ChatTurnIntent)
+        system_prompt = _build_chat_intent_system(available_categories)
+        res = await llm.json(CHAT_INTENT_PROMPT_ID, system_prompt, ctx_summary, ChatTurnIntent)
         if res is None:
             return _fallback_intent(text, active_state=active_state)
         if res.budget_vnd is None:
@@ -1117,6 +2232,98 @@ class ChatOrchestrator:
         return res
 
     # ---- Discovery & Recommendation Helpers ------------------------------
+
+    async def _do_view_preferences(self, session_id: str, prefs: BuyerPreferences) -> dict[str, Any]:
+        has_any = bool(
+            prefs.preferred_categories
+            or prefs.default_max_total_vnd
+            or prefs.preferred_specs
+            or prefs.favorite_creators
+            or prefs.preferred_payment_method == "MoMo"
+            or prefs.default_close_mode == "auto_order"
+            or (prefs.learned_stats or {}).get("totalOrders")
+        )
+        if not has_any:
+            return await self.append_message(
+                session_id,
+                "assistant",
+                "Bạn chưa lưu hồ sơ mua sắm cá nhân. Bạn có thể nhắn ví dụ: "
+                "\"Nhớ giúp mình hay mặc size M, thích đồ gia dụng, ngân sách tầm 1 triệu, ưu tiên Ví MoMo\" "
+                "hoặc chỉnh trực tiếp trong mục **Cá nhân hóa** ở bảng bên phải.",
+                cards=[_profile_card(prefs)],
+            )
+        return await self.append_message(
+            session_id,
+            "assistant",
+            "Đây là hồ sơ mua sắm mình đang ghi nhớ để ưu tiên gợi ý và đưa nút chọn nhanh giúp bạn:",
+            cards=[_profile_card(prefs)],
+        )
+
+    async def _do_update_preferences(
+        self,
+        session_id: str,
+        account_id: str,
+        text: str,
+        intent: ChatTurnIntent,
+    ) -> dict[str, Any]:
+        extracted = _extract_preference_patch(text)
+        patch: dict[str, Any] = {}
+        sensitive_choice = (
+            intent.close_mode or intent.preferred_payment_method
+            or extracted.get("default_close_mode") or extracted.get("preferred_payment_method")
+        )
+        folded = "".join(c for c in unicodedata.normalize("NFD", text.casefold()) if not unicodedata.combining(c)).replace("đ", "d")
+        if sensitive_choice and (
+            re.search(r"\b(khong(?! dau\b| day\b)|dung(?= tu dong| tu dat)|chua|chang|huy|tat|hoac|hay la)\b", folded)
+            or "đừng" in text.casefold()
+            or "?" in text
+            or ("momo" in folded and re.search(r"\b(cod|tien mat|nhan hang)\b", folded))
+            or (re.search(r"tu (dong dat|dat)|auto[_ ]order", folded) and re.search(r"hoi truoc|xac nhan truoc|confirm_first", folded))
+        ):
+            prefs = await self.get_preferences(account_id)
+            return await self.append_message(
+                session_id, "assistant",
+                "Mình chưa thay đổi hồ sơ. Bạn chọn chế độ “hỏi trước” hay “tự động đặt”, "
+                "và muốn thanh toán bằng COD hay MoMo?",
+                cards=[_profile_card(prefs)],
+            )
+        cats = list(dict.fromkeys([*(intent.preferred_categories or []), *(extracted.get("preferred_categories") or [])]))
+        if cats:
+            patch["preferred_categories"] = cats
+        budget = intent.budget_vnd or extracted.get("default_max_total_vnd")
+        if budget:
+            patch["default_max_total_vnd"] = budget
+        pm = intent.preferred_payment_method or extracted.get("preferred_payment_method")
+        if pm:
+            patch["preferred_payment_method"] = pm
+        if intent.close_mode or extracted.get("default_close_mode"):
+            patch["default_close_mode"] = intent.close_mode or extracted.get("default_close_mode")
+        specs = {**(extracted.get("preferred_specs") or {}), **(intent.preferred_specs or {})}
+        for s in intent.specs or []:
+            if s.key in KNOWN_SPEC_KEYS:
+                specs[s.key] = s.value
+        if specs:
+            patch["preferred_specs"] = specs
+        if intent.style_notes:
+            patch["style_notes"] = list(intent.style_notes)
+
+        if not patch:
+            prefs = await self.get_preferences(account_id)
+            return await self.append_message(
+                session_id,
+                "assistant",
+                "Mình chưa nhận diện được thông tin cần lưu. Bạn thử nhắn rõ hơn, ví dụ: "
+                "\"Nhớ giúp mình mặc size M, ngân sách dưới 1 triệu, ưu tiên Ví MoMo, thích thời trang\" nhé.",
+                cards=[_profile_card(prefs)],
+            )
+
+        updated = await self.update_preferences(account_id, patch, merge=True)
+        return await self.append_message(
+            session_id,
+            "assistant",
+            "Đã cập nhật hồ sơ mua sắm của bạn! Từ giờ mình sẽ ưu tiên sản phẩm hợp gu và hiện nút gợi ý nhanh để bạn bấm chọn khi cần:",
+            cards=[_profile_card(updated)],
+        )
 
     async def _do_discover_lives(
         self,
@@ -1131,7 +2338,7 @@ class ChatOrchestrator:
         favorite_only: bool = False,
     ) -> dict[str, Any]:
         lives = await client.list_lives(status=status, shop_id=shop_id, host_id=host_id, q=q, limit=20)
-        ranked = rank_lives(lives, prefs.favorite_creators, query=q, favorite_only=favorite_only)
+        ranked = rank_lives(lives, prefs.favorite_creators, query=q, favorite_only=favorite_only, preferences=prefs)
         if not ranked:
             if favorite_only and not prefs.favorite_creators:
                 return await self.append_message(
@@ -1252,7 +2459,7 @@ class ChatOrchestrator:
 
         recs = await recommend_products_in_lives(
             client, lives, prefs.favorite_creators,
-            query=query, max_total_vnd=max_total_vnd,
+            query=query, max_total_vnd=max_total_vnd, preferences=prefs,
         )
         if not recs:
             return await self.append_message(
@@ -1261,11 +2468,13 @@ class ChatOrchestrator:
                 actions=[{"label": "🔴 Xem tất cả live & lịch phát", "style": "primary", "actionType": "discover_lives", "payload": {}}],
             )
         cards = [_product_card(r.item, r.live, is_favorite=r.is_favorite_creator, reasons=r.match_reasons) for r in recs[:6]]
-        budget_txt = f" tầm ≤ {money(max_total_vnd)}" if max_total_vnd else ""
+        eff_budget = max_total_vnd or prefs.default_max_total_vnd
+        budget_txt = f" tầm ≤ {money(eff_budget)}" if eff_budget else ""
         q_txt = f" cho “{query}”" if query else ""
+        pers_note = " (cá nhân hóa theo hồ sơ & KOC yêu thích của bạn)" if (prefs.favorite_creators or prefs.preferred_categories or prefs.preferred_specs or prefs.default_max_total_vnd) else ""
         return await self.append_message(
             session_id, "assistant",
-            f"Mình gợi ý **{len(cards)} sản phẩm** phù hợp nhất{q_txt}{budget_txt} (ưu tiên kênh KOL/KOC yêu thích). Chọn **🎯 Săn đích danh** vào món bạn ưng nhé:",
+            f"Mình gợi ý **{len(cards)} sản phẩm** phù hợp nhất{q_txt}{budget_txt}{pers_note}. Chọn **Săn đích danh** vào món bạn ưng nhé:",
             cards=cards,
         )
 
@@ -1278,32 +2487,63 @@ class ChatOrchestrator:
         draft: dict[str, Any],
         text: str,
         intent: ChatTurnIntent,
+        *,
+        available_categories: list[Any] | None = None,
     ) -> dict[str, Any]:
         sid = session_row.session_id
-        parsed = await parse_request_flexible(self._get_llm(), text, intent.budget_vnd)
+        # Reuse structured fields proposed by the chat action planner directly (1 LLM call);
+        # only invoke parse_request_flexible when the proposal came from the offline fallback or lacked specs/category.
+        has_structured = bool(intent.specs or intent.soft or intent.category or intent.custom_notes or intent.quantity)
+        if has_structured:
+            parsed_query = (intent.query or text).strip()
+            parsed_category = intent.category
+            parsed_specs = intent.specs
+            parsed_soft = intent.soft
+            parsed_notes = intent.custom_notes
+            parsed_budget = intent.budget_vnd
+            parsed_qty = intent.quantity
+        else:
+            parsed = await parse_request_flexible(
+                self._get_llm(),
+                text,
+                intent.budget_vnd,
+                available_categories=available_categories,
+            )
+            parsed_query = parsed.product_query
+            parsed_category = parsed.category
+            parsed_specs = parsed.specs
+            parsed_soft = parsed.soft
+            parsed_notes = parsed.custom_notes
+            parsed_budget = parsed.max_total_vnd
+            parsed_qty = parsed.quantity
 
         # Merge new info into ongoing draft
-        if parsed.product_query and not draft.get("targetLiveProductId"):
-            draft["productQuery"] = parsed.product_query
-        if parsed.category and not draft.get("targetLiveProductId"):
-            draft["category"] = parsed.category
-        if parsed.specs:
+        if parsed_query and not draft.get("targetLiveProductId"):
+            draft["productQuery"] = parsed_query
+        if parsed_category and not draft.get("targetLiveProductId"):
+            draft["category"] = parsed_category
+        if parsed_specs:
             existing_by_key = {s["key"]: s for s in (draft.get("specs") or [])}
-            for s in parsed.specs:
+            for s in parsed_specs:
                 existing_by_key[s.key] = s.model_dump(mode="json", by_alias=True)
             draft["specs"] = list(existing_by_key.values())
-        if parsed.soft:
-            draft["soft"] = [s.model_dump(mode="json", by_alias=True) for s in parsed.soft]
-        if parsed.custom_notes:
-            draft["customNotes"] = list(dict.fromkeys([*(draft.get("customNotes") or []), *parsed.custom_notes]))
-        if parsed.max_total_vnd:
-            draft["maxTotalVnd"] = parsed.max_total_vnd
-        if parsed.quantity:
-            draft["quantity"] = parsed.quantity
+        if parsed_soft:
+            draft["soft"] = [s.model_dump(mode="json", by_alias=True) for s in parsed_soft]
+        if parsed_notes:
+            draft["customNotes"] = list(dict.fromkeys([*(draft.get("customNotes") or []), *parsed_notes]))
+            draft["customNotesAcknowledged"] = False
+        if parsed_budget:
+            draft["maxTotalVnd"] = parsed_budget
+        if parsed_qty:
+            draft["quantity"] = parsed_qty
         if intent.close_mode:
             draft["closeMode"] = intent.close_mode
         if not draft.get("liveId") and (session_row.context or {}).get("liveId"):
             draft["liveId"] = session_row.context["liveId"]
+
+        # Never silently mutate draft from saved profile; build an opt-in 1-click suggestion button instead.
+        pref_suggestion = _build_profile_suggestion_action(prefs, draft, grant)
+
         draft["text"] = text
         await self._save_draft(sid, draft)
 
@@ -1326,11 +2566,13 @@ class ChatOrchestrator:
 
             recs = await recommend_products_in_lives(
                 client, lives, prefs.favorite_creators,
-                query=draft.get("productQuery"), max_total_vnd=draft.get("maxTotalVnd"),
+                query=draft.get("productQuery"), max_total_vnd=draft.get("maxTotalVnd"), preferences=prefs,
             )
             if recs:
                 cards = [_product_card(r.item, r.live, is_favorite=r.is_favorite_creator, reasons=r.match_reasons) for r in recs[:5]]
                 actions: list[dict[str, Any]] = []
+                if pref_suggestion is not None:
+                    actions.append(pref_suggestion)
                 if draft.get("liveId") and draft.get("maxTotalVnd"):
                     actions.append({
                         "label": "🚀 Săn theo tiêu chí trong live này",
@@ -1341,19 +2583,28 @@ class ChatOrchestrator:
                 budget_part = f" (ngân sách ≤ {money(draft['maxTotalVnd'])})" if draft.get("maxTotalVnd") else ""
                 return await self.append_message(
                     sid, "assistant",
-                    f"Mình tìm thấy **{len(cards)} sản phẩm** khớp yêu cầu “{draft.get('productQuery')}”{budget_part}. Bạn chọn **🎯 Săn đích danh** một mẫu bên dưới để mình theo dõi chính xác nhất nhé:",
+                    f"Mình tìm thấy **{len(cards)} sản phẩm** khớp yêu cầu “{draft.get('productQuery')}”{budget_part}. Bạn chọn **Săn đích danh** một mẫu bên dưới hoặc bấm gợi ý áp dụng hồ sơ nếu muốn nhé:",
                     cards=cards,
                     actions=actions,
                 )
 
             if not draft.get("liveId"):
+                no_match_actions: list[dict[str, Any]] = [
+                    {"label": "🔴 Xem live & lịch phát", "style": "primary", "actionType": "discover_lives", "payload": {}}
+                ]
+                if pref_suggestion is not None:
+                    no_match_actions.append(pref_suggestion)
                 return await self.append_message(
                     sid, "assistant",
                     f"Mình đã ghi nhận yêu cầu “{draft.get('productQuery')}”, nhưng chưa thấy món nào khớp trong các live hiện tại. Bạn muốn xem danh sách live & lịch sắp phát không?",
-                    actions=[{"label": "🔴 Xem live & lịch phát", "style": "primary", "actionType": "discover_lives", "payload": {}}],
+                    actions=no_match_actions,
                 )
 
-        return await self._reply_draft_summary(sid, draft, grant, prefix="Mình đã cập nhật yêu cầu săn deal của bạn:")
+        return await self._reply_draft_summary(
+            sid, draft, grant,
+            prefix="Mình đã cập nhật yêu cầu săn deal của bạn:",
+            prefs=prefs,
+        )
 
     async def _reply_draft_summary(
         self,
@@ -1362,16 +2613,22 @@ class ChatOrchestrator:
         grant: Grant,
         *,
         prefix: str,
+        prefs: BuyerPreferences | None = None,
     ) -> dict[str, Any]:
         budget = draft.get("maxTotalVnd")
         item_price = int(draft.get("itemPrice") or 0)
         actions: list[dict[str, Any]] = []
+        pref_suggestion = _build_profile_suggestion_action(prefs, draft, grant) if prefs is not None else None
 
         if not budget:
+            if pref_suggestion is not None:
+                actions.append(pref_suggestion)
             presets = [500_000, 1_000_000, 1_500_000, 2_000_000]
             if item_price > 0:
                 presets = sorted({max(100_000, item_price - 100_000), item_price + 20_000, item_price + 100_000})
             for p in presets[:3]:
+                if prefs and prefs.default_max_total_vnd == p and pref_suggestion is not None:
+                    continue
                 actions.append({"label": f"≤ {money(p)}", "style": "ghost", "actionType": "set_budget", "payload": {"maxTotalVnd": p}})
             return await self.append_message(
                 session_id, "assistant",
@@ -1390,6 +2647,18 @@ class ChatOrchestrator:
             {"label": start_label, "style": "primary", "actionType": "start_hunt", "payload": {}},
             {"label": alt_label, "style": "ghost", "actionType": "set_close_mode", "payload": {"closeMode": alt_mode}},
         ]
+        if pref_suggestion is not None:
+            actions.append(pref_suggestion)
+        if prefs and prefs.default_max_total_vnd and prefs.default_max_total_vnd != budget:
+            cap = grant.limits.get("maxOrderTotalVnd") if isinstance(grant.limits, dict) else None
+            pref_b = min(prefs.default_max_total_vnd, int(cap)) if cap else prefs.default_max_total_vnd
+            if pref_b > 0 and pref_b != budget:
+                actions.append({
+                    "label": f"Dùng ngân sách quen thuộc ≤ {money(pref_b)}",
+                    "style": "ghost",
+                    "actionType": "set_budget",
+                    "payload": {"maxTotalVnd": pref_b},
+                })
         if item_price > 0 and budget != item_price - 100_000 and item_price > 200_000:
             lower = item_price - 100_000
             actions.append({"label": f"Săn rẻ hơn ≤ {money(lower)}", "style": "ghost", "actionType": "set_budget", "payload": {"maxTotalVnd": lower}})
@@ -1408,6 +2677,8 @@ class ChatOrchestrator:
         draft: dict[str, Any],
         grant: Grant,
         client: Any,
+        *,
+        acknowledge_custom_notes: bool = False,
     ) -> dict[str, Any]:
         sid = session_row.session_id
         live_id = draft.get("liveId") or (session_row.context or {}).get("liveId")
@@ -1428,6 +2699,31 @@ class ChatOrchestrator:
                 f"Giá tối đa {money(max_total)} vượt giới hạn kết nối ({money(int(grant_cap))}). Bạn giảm ngân sách xuống ≤ {money(int(grant_cap))} nhé.",
             )
 
+        custom_notes = [str(n).strip() for n in (draft.get("customNotes") or []) if str(n).strip()]
+        if custom_notes and not acknowledge_custom_notes and not draft.get("customNotesAcknowledged"):
+            notes_str = ", ".join(custom_notes)
+            return await self.append_message(
+                sid,
+                "assistant",
+                f"Lưu ý: Agent hiện chưa hỗ trợ tự động kiểm chứng điều kiện **{notes_str}** "
+                "(chỉ tự kiểm được: dung tích, bảo hành, công suất, màu sắc, size, dung lượng lưu trữ, cân nặng). "
+                "Bạn có muốn mình tiếp tục săn theo các tiêu chí còn lại và **luôn hỏi xác nhận trước khi đặt** để bạn tự kiểm tra phần này không?",
+                actions=[
+                    {
+                        "label": "Vẫn săn (hỏi xác nhận trước khi đặt)",
+                        "style": "primary",
+                        "actionType": "start_hunt",
+                        "payload": {"acknowledgeCustomNotes": True},
+                    },
+                    {
+                        "label": "Đổi yêu cầu",
+                        "style": "ghost",
+                        "actionType": "reset_draft",
+                        "payload": {},
+                    },
+                ],
+            )
+
         live = await client.get_live(live_id)
         if live.status == "ended":
             return await self.append_message(
@@ -1443,7 +2739,8 @@ class ChatOrchestrator:
             place_order="order" in grant.scopes,
             claim_voucher="voucher.claim" in grant.scopes,
         )
-        if close_mode == "auto_order" and not perms.place_order:
+        # Never allow auto_order when unverified customNotes exist or place_order is missing
+        if close_mode == "auto_order" and (not perms.place_order or custom_notes):
             close_mode = "confirm_first"
 
         specs = [SpecConstraint.model_validate(s) for s in (draft.get("specs") or [])]
@@ -1469,6 +2766,7 @@ class ChatOrchestrator:
         )
         stored = task.model_dump(mode="json", by_alias=True) | {
             "clarifications": [],
+            "customNotes": custom_notes,
             "liveUrl": f"/live/{live.live_id}",
             "text": draft.get("text") or query,
         }
@@ -1507,6 +2805,15 @@ class ChatOrchestrator:
             return await self.append_message(sid, "assistant", f"Chưa thể bắt đầu săn deal: {err.message}")
 
         await self._save_draft(sid, draft, active_task_id=task.task_id)
+        try:
+            await self.learn_from_hunt(
+                grant.account_id,
+                category=draft.get("category"),
+                query=query,
+                budget_vnd=max_total,
+            )
+        except Exception:
+            log.debug("learn_from_hunt failed for task %s", task.task_id, exc_info=True)
         target_label = draft.get("targetProductName") or query
         if live.status == "scheduled":
             when = _fmt_time_vn(live.scheduled_start_time) or "khi lên sóng"
