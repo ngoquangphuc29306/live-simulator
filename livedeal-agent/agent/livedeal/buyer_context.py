@@ -108,6 +108,8 @@ def product_requirements(items: list[str], request: str, query: str = "") -> lis
         if (not content or _NOT_PRODUCT.search(plain) or extract_money_amounts_vnd(item)
                 or set(content) <= identity):
             continue
+        if not request_plain and re.search(rf"\b{_USAGE}\b", plain) and not _MANDATORY.search(plain):
+            continue
         if request_plain:
             clause = max(clauses, key=lambda c: len(set(c.split()) & set(content)), default="")
             if not set(clause.split()) & set(content):
