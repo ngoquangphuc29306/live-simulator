@@ -34,6 +34,8 @@ services:
       - AGENT_PUBLIC_URL=${AGENT_PUBLIC_URL:-http://localhost:8100}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - LLM_MODEL=${LLM_MODEL:-gpt-5.4-mini}
+      - DIALOGUE_MODE=${DIALOGUE_MODE:-adaptive}
+      - DELEGATED_MOMO_DEMO_PAID=${DELEGATED_MOMO_DEMO_PAID:-false}
       - STT_MODEL=${STT_MODEL:-gpt-transcribe}
       - SPEECH_NEEDS_CONFIRM=${SPEECH_NEEDS_CONFIRM:-false}
       - ALLOW_SPEECH_INJECTION=${ALLOW_SPEECH_INJECTION:-false}

@@ -62,6 +62,8 @@
         <input id="quantity" type="number" min="1" max="99" value="1" required>
         <label for="max_total_vnd">Giá tối đa, gồm phí ship (đ)</label>
         <input id="max_total_vnd" type="number" min="1000" step="1000" value="1700000" required>
+        <label for="public_statement">Câu bạn cho phép Agent chia sẻ với shop (tuỳ chọn)</label>
+        <input id="public_statement" maxlength="150" autocomplete="off">
         <label for="close_mode">Cách chốt</label>
         <select id="close_mode">
           <option value="confirm_first">Hỏi tôi trước khi đặt</option>
@@ -89,6 +91,7 @@
       <div id="task" hidden>
         <p id="summary"></p>
         <ul id="clarifications"></ul>
+        <details id="disclosures" hidden><summary>Thông tin được chia sẻ với shop</summary><ul id="fact-list"></ul></details>
         <div class="row">
           <button id="start">Bắt đầu</button>
           <a id="open-live" target="_blank" rel="noopener noreferrer">Mở live</a>
@@ -108,6 +111,7 @@
         </div>
         <div id="question" class="notice" hidden>
           <p id="question-text"></p>
+          <label id="public-reply-label" hidden>Câu trả lời cho phép gửi đến shop<input id="public-reply" maxlength="150" autocomplete="off"></label>
           <div class="row">
             <button id="allow">Cho phép</button>
             <button id="deny" class="ghost">Không</button>

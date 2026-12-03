@@ -6,7 +6,7 @@ import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, Protocol
 from urllib.parse import urlencode
@@ -17,13 +17,15 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from typing import Annotated
 from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import select, update
 
 from livedeal.config import Settings
 from livedeal.db import Database, Grant, Task, Trace, TraceLogger
 from livedeal.gateway import ATTRIBUTE_LABEL
-from livedeal.models import HardConstraints, Permissions, ProductQuery, ShoppingTask, SpecConstraint
+from livedeal.buyer_context import buyer_statement, task_facts
+from livedeal.models import BuyerFact, Limits, PaymentDelegation, HardConstraints, Permissions, ProductQuery, ShoppingTask, SpecConstraint
 from livedeal.platform_client import AgentApiClient, PlatformError
 
 STATIC = Path(__file__).parent / "static"
@@ -244,6 +246,8 @@ def present(task: dict, state: dict) -> dict:
 
 class RequestDraft(BaseModel):
     """What the model may extract from the free text (B4); everything else comes from the form."""
+    buyer_facts: list[BuyerFact] = Field(default_factory=list)
+    unresolved_requirements: list[str] = Field(default_factory=list)
     product_query: str
     category: str
     specs: list[SpecConstraint] = []
@@ -277,6 +281,10 @@ class ApiError(Exception):
 
 
 class DraftBody(BaseModel):
+    max_mission_questions: int = Field(default=6, ge=0, le=32)
+    payment_delegation: PaymentDelegation | None = None
+    public_statements: list[Annotated[str, Field(min_length=1, max_length=150, pattern=r"\S")]] = Field(default_factory=list, max_length=8)
+    shared_household_size: int | None = Field(default=None, ge=1, le=99, strict=True)
     text: str = Field(min_length=1, max_length=500)
     live_url: str = Field(max_length=500)
     shop_url: str | None = Field(default=None, max_length=500)
@@ -295,7 +303,12 @@ class CardBody(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class DisclosureChange(BaseModel):
+    public_text: str | None = Field(default=None, min_length=1, max_length=150, pattern=r"\S")
+
+
 class AnswerBody(BaseModel):
+    public_reply: str | None = Field(default=None, min_length=1, max_length=150, pattern=r"\S")
     question_id: str
     answer: str = Field(max_length=500)
     grant_permission: str | None = None
@@ -508,6 +521,12 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
     async def draft_task(body: DraftBody, grant: Grant = Depends(current_grant)):
         check_grant(body.permissions, body.max_total_vnd, body.close_mode, grant)
 
+        delegation = body.payment_delegation
+        if delegation:
+            supported = getattr(runtime, "supported_payment_methods", lambda limits: ["COD"])(grant.limits)
+            if (body.close_mode != "auto_order" or delegation.max_amount_vnd > body.max_total_vnd
+                    or delegation.method not in supported or not delegation.permits(delegation.method, 1, datetime.now(UTC))):
+                raise ApiError(400, "INVALID_PAYMENT_DELEGATION")
         client = client_for(grant)
         available_categories: list = []
         try:
@@ -561,7 +580,12 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             task_id=f"task_{uuid.uuid4().hex}", live_id=live.live_id, shop_id=live.shop_id,
             product=ProductQuery(query=parsed.product_query, category=parsed.category),
             hard=HardConstraints(max_total_vnd=body.max_total_vnd, specs=parsed.specs), soft=parsed.soft,
-            quantity=body.quantity, close_mode=body.close_mode, permissions=perms)
+            quantity=body.quantity, close_mode=body.close_mode, permissions=perms,
+            limits=Limits(max_mission_questions=body.max_mission_questions),
+            payment_delegation=body.payment_delegation, deadline_at=body.deadline_at,
+            shared_household_size=body.shared_household_size,
+            unresolved_requirements=parsed.unresolved_requirements,
+            buyer_facts=[*parsed.buyer_facts, *(buyer_statement(v) for v in body.public_statements)])
         stored = task.model_dump(mode="json", by_alias=True) | {
             "deadlineAt": body.deadline_at.isoformat() if body.deadline_at else None,
             "clarifications": parsed.clarifications, "liveUrl": body.live_url, "text": body.text}
@@ -625,6 +649,26 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         # Only queued here; the result shows up in the timeline.
         await runtime.submit_user_action(task_id, payload)
         return {"taskId": task_id}
+
+    @app.put("/api/tasks/{task_id}/buyer-facts/{fact_id}")
+    async def set_disclosure(task_id: str, fact_id: str, body: DisclosureChange, grant: Grant = Depends(current_grant)):
+        async with start_lock:
+            row = await own_task(task_id, grant)
+            if row.status == "DRAFT":
+                owned = task_facts(ShoppingTask.model_validate(row.task))
+                if fact_id not in owned:
+                    raise ApiError(404, "UNKNOWN_FACT")
+                owned[fact_id] = owned[fact_id].model_copy(update={"public_text": body.public_text})
+                async with db.session.begin() as session:
+                    stored = await session.get(Task, task_id)
+                    stored.task = {**stored.task, "buyerFacts": [f.model_dump(by_alias=True) for f in owned.values()]}
+                return {"taskId": task_id}
+            return await act(task_id, grant, {"type": "BUYER_DISCLOSURE_CHANGED", "fact_id": fact_id,
+                                             "public_text": body.public_text})
+
+    @app.delete("/api/tasks/{task_id}/payment-delegation", status_code=202)
+    async def revoke_payment(task_id: str, grant: Grant = Depends(current_grant)):
+        return await act(task_id, grant, {"type": "REVOKE_PAYMENT_DELEGATION"})
 
     @app.post("/api/tasks/{task_id}/stop", status_code=202)
     async def stop_task(task_id: str, grant: Grant = Depends(current_grant)):
@@ -719,7 +763,11 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         view = present(task.task, view)
         if not state and status == "ENDED":
             view["notes"] = [LOST]
-        return view | {"task": task.task}
+        if state.get("buyer_facts") is not None:
+            owned = state["buyer_facts"]
+        else:
+            owned = [f.model_dump(by_alias=True) for f in task_facts(ShoppingTask.model_validate(task.task)).values()] if task.task.get("product") and task.task.get("taskId") else task.task.get("buyerFacts", [])
+        return view | {"task": {**task.task, "buyerFacts": owned}}
 
     @app.get("/api/tasks/{task_id}/timeline")
     async def timeline(task_id: str, request: Request, grant: Grant = Depends(current_grant)):

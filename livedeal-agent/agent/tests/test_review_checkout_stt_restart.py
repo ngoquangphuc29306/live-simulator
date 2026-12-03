@@ -873,15 +873,17 @@ async def _connect_app_client(app, *, code: str = "ok") -> str:
         return cb.text[idx : cb.text.index('"', idx)]
 
 
-async def test_widget_api_entrypoint_cod_and_momo_demo_end_to_end_and_reload():
+from tests.test_console_api import db as payment_database
+
+
+async def test_widget_api_entrypoint_cod_and_momo_demo_end_to_end_and_reload(payment_database):
     """End-to-end through the real FastAPI /api/v1/* entry points used by widget.js:
     - Verifies supportedPaymentMethods mirrors grant limits.
     - Exercises COD checkout -> Pending/unpaid order.
     - Exercises MoMo demo checkout -> PENDING -> complete(paid) -> Paid order with tx id, and reload consistency.
     """
     clock = MutableClock(T0)
-    db = InMemoryTestDatabase()
-    await db.init()
+    db = payment_database
 
     fp_cod = _prepare_platform_with_af500(clock, allowed_methods={"COD"})
     fp_momo = _prepare_platform_with_af500(clock, allowed_methods={"COD", "MoMo"})
@@ -943,7 +945,7 @@ async def test_widget_api_entrypoint_cod_and_momo_demo_end_to_end_and_reload():
                 },
             }
         })
-        await c1.post(f"/api/v1/chat/sessions/{sid}/messages", json={"action": {"type": "start_hunt", "payload": {}}})
+        await c1.post(f"/api/v1/chat/sessions/{sid}/messages", json={"action": {"type": "start_hunt", "payload": {"permissions": {"placeOrder": True, "addToCart": True}}}})
         # Wait until confirm card is ready
         card_id = None
         tid_cod = None
@@ -995,7 +997,7 @@ async def test_widget_api_entrypoint_cod_and_momo_demo_end_to_end_and_reload():
                 },
             }
         })
-        await c2.post(f"/api/v1/chat/sessions/{sid2}/messages", json={"action": {"type": "start_hunt", "payload": {}}})
+        await c2.post(f"/api/v1/chat/sessions/{sid2}/messages", json={"action": {"type": "start_hunt", "payload": {"permissions": {"placeOrder": True, "addToCart": True}}}})
         card_id2 = None
         tid_momo = None
         for _ in range(80):
@@ -1109,7 +1111,7 @@ async def test_cancel_order_checks_existence_blocks_repeat_cancel_and_updates_pe
                 },
             }
         })
-        await c.post(f"/api/v1/chat/sessions/{sid}/messages", json={"action": {"type": "start_hunt", "payload": {}}})
+        await c.post(f"/api/v1/chat/sessions/{sid}/messages", json={"action": {"type": "start_hunt", "payload": {"permissions": {"placeOrder": True, "addToCart": True}}}})
         card_id = None
         tid = None
         for _ in range(80):
@@ -1169,7 +1171,7 @@ async def test_cancel_order_checks_existence_blocks_repeat_cancel_and_updates_pe
 
         # External platform cancellation / shipped status detection on reload + cancel attempt:
         # Place a second order, then mark it Shipped on platform -> reload & cancel_order MUST refuse without calling POST /cancel!
-        await c.post(f"/api/v1/chat/sessions/{sid}/messages", json={"action": {"type": "start_hunt", "payload": {}}})
+        await c.post(f"/api/v1/chat/sessions/{sid}/messages", json={"action": {"type": "start_hunt", "payload": {"permissions": {"placeOrder": True, "addToCart": True}}}})
         card_id2 = None
         tid2 = None
         for _ in range(80):
@@ -1338,7 +1340,7 @@ async def test_me_cart_and_me_orders_endpoints_sync_live_cart_and_cancel_state()
                 },
             }
         })
-        await c.post(f"/api/v1/chat/sessions/{sid}/messages", json={"action": {"type": "start_hunt", "payload": {}}})
+        await c.post(f"/api/v1/chat/sessions/{sid}/messages", json={"action": {"type": "start_hunt", "payload": {"permissions": {"placeOrder": True, "addToCart": True}}}})
         card_id = None
         tid = None
         for _ in range(80):

@@ -8,6 +8,7 @@ Run manually once OPENAI_API_KEY is placed in livedeal-agent/.env:
 from __future__ import annotations
 
 import os
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -16,7 +17,7 @@ from livedeal.config import Settings
 from livedeal.gateway import compose_question, question_allowed
 from livedeal.llm import LlmGateway, make_chat_model, parse_request
 from livedeal.models import CartItem, SellerSpeech, TaskState
-from livedeal.perception import extract_seller_facts
+from livedeal.perception import extract_seller_facts, understand_seller_turn
 from livedeal.stt import OpenAiSpeechToText
 from tests.test_scenarios_real_agent import _SCENARIOS_BY_ID, _run_yaml_scenario_on_real_agent
 
@@ -27,6 +28,44 @@ pytestmark = [
         reason="Set RUN_LIVE_OPENAI=1 to call real OpenAI APIs",
     ),
 ]
+
+
+@pytest.mark.parametrize("trial", range(3))
+@pytest.mark.parametrize("category,product,public,utterance", [
+    ("reliure", "Presse de reliure", "Je relie des carnets à dos cousu.",
+     "Ana, quelle couleur as-tu choisie ? LiveDeal, pour ta part, quel genre de reliure pratiques-tu ?"),
+    ("grabado", "Tórculo portátil", "Uso papel de algodón.",
+     "Luisa, ¿cuántas copias quieres? Y tú, LiveDeal, ¿con qué papel trabajas?"),
+])
+async def test_live_mixed_audience_to_grounded_reply(category, product, public, utterance, trial):
+    from livedeal.buyer_context import buyer_statement
+    from livedeal.graph import GraphDeps, build_graph
+    from livedeal.models import InboxItem
+    from tests.fakes import FakePlatform
+    from tests.test_gateway import AF500_ID, make_state, make_task
+
+    platform = FakePlatform()
+    item = platform.items[AF500_ID].model_copy(update={"category": category, "name": product})
+    platform.items[AF500_ID] = item
+    platform.pin(AF500_ID)
+    task = make_task(max_questions=0)
+    task = task.model_copy(update={"product": task.product.model_copy(update={"query": product, "category": category,
+                                 "target_live_product_id": AF500_ID}), "buyer_facts": [buyer_statement(public)]})
+    state = make_state(platform, task)
+    graph = build_graph(GraphDeps(client=platform, llm=_real_gateway(), dialogue_mode="adaptive", now=lambda: T0))
+    start = time.monotonic()
+    for i, text in enumerate(("Bonjour !", utterance)):
+        at = T0 - timedelta(seconds=4 - i * 3)
+        speech = SellerSpeech(speech_id=f"held-{i}", epoch="evaluation", seq=i+1, text=text, started_at=at, ended_at=at)
+        state = await graph.ainvoke({**state, "item": InboxItem(kind="speech", payload=speech, received_at=T0)})
+    rows = state.get("seller_requests") or []
+    comments = platform.comments
+    decision = state.get("decision")
+    print(f"HELD {category} trial={trial} latency={time.monotonic()-start:.2f} requests={len(rows)} "
+          f"comments={len(comments)} decision={decision.reason_code if decision else None} "
+          f"outcomes={[o.get('code') for o in state.get('last_outcomes', [])]}")
+    assert len(rows) == 1 and rows[0]["quote"] in utterance and rows[0]["speech_ids"] == ["held-1"], "attribution/grounding"
+    assert len(comments) == 1 and public in comments[0]["text"], "planning/composition/delivery"
 
 T0 = datetime(2026, 11, 29, 10, 0, 0, tzinfo=UTC)
 
@@ -154,3 +193,50 @@ async def test_live_yaml_scenarios_s01_to_s08_with_real_llm(scenario_id: str):
         evals = state["evaluations"]
         assert any(ev["specs"].get("capacity_liter") == "FAIL" for ev in evals.values())
         assert len(fp.comments) == 1
+
+async def test_live_seller_counter_question_refers_to_agent():
+    turn = await understand_seller_turn(
+        _real_gateway(),
+        "Agent vừa hỏi: Shop cho mình hỏi riêng mẫu AF-500 ạ. "
+        "Tên agent là LiveDeal, tên sản phẩm trong giỏ là AF-500.",
+        _speech("Bạn LiveDeal ơi, ý bạn là chiếc đang trên tay chị đấy hả?"),
+    )
+    assert turn is not None
+    assert turn.addressee == "agent"
+    assert any(act.kind == "question_back" for act in turn.acts)
+
+
+@pytest.mark.parametrize("category,product,fact,question", [
+    ("musique", "Pédale de sustain", "Je joue debout sur un sol en bois.",
+     "LiveDeal, sur quel genre de sol allez-vous utiliser cette pédale ?"),
+    ("papeterie", "Carnet à dessin", "Mình vẽ bằng mực cồn.",
+     "LiveDeal ơi, em định dùng chất liệu gì để đi nét trên giấy?"),
+])
+async def test_live_unseen_seller_information_request(category, product, fact, question):
+    from livedeal.buyer_context import buyer_statement
+    from livedeal.context import build_dialogue_context, plan_dialogue
+    from livedeal.dialogue_memory import render_disclosure
+    from livedeal.policy import guard, validate_dialogue_action
+    from tests.test_gateway import AF500_ID, make_state, make_task
+    from tests.fakes import FakePlatform
+    from livedeal.perception import dialogue_quote_sources
+
+    llm = _real_gateway()
+    fp = FakePlatform()
+    approved = buyer_statement(fact)
+    task = make_task().model_copy(update={"buyer_facts": [approved]})
+    state = make_state(fp, task)
+    state["world"].cart[AF500_ID] = fp.items[AF500_ID].model_copy(update={"category": category, "name": product})
+    speech = _speech(question)
+    ctx = build_dialogue_context(state, space=guard(state, now=T0), now=T0, current_speech=speech)
+    understood = await understand_seller_turn(llm, ctx, speech)
+    assert understood is not None and understood.addressee == "agent"
+    quote = understood.information_requests[0].quote if understood.information_requests else understood.seller_question
+    assert dialogue_quote_sources([{"text": question, "speech_id": speech.speech_id}], quote) == [speech.speech_id]
+    state["seller_requests"] = [{"id": "heldout/0", "speech_id": speech.speech_id, "at": T0.isoformat(),
+                                 "quote": quote, "meaning": quote, "product": AF500_ID, "fact_ids": []}]
+    space = guard(state, now=T0)
+    planned = await plan_dialogue(llm, build_dialogue_context(state, space=space, now=T0))
+    decision, rejection = validate_dialogue_action(space, planned, state, now=T0)
+    assert rejection is None and decision.action == "ANSWER_SELLER"
+    assert render_disclosure({approved.fact_id: fact}, decision.data["fact_ids"], decision.data["message"])

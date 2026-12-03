@@ -11,6 +11,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
+from sqlalchemy import text
+from livedeal.db import Database, DemoPayment
+
 PaymentOutcome = Literal["pending", "paid", "failed", "expired", "cancelled"]
 PaymentState = Literal["PENDING", "PAID", "FAILED", "EXPIRED", "CANCELLED"]
 
@@ -65,13 +68,41 @@ class MoMoDemoPaymentProvider:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         auto_outcome: PaymentOutcome = "pending",
         ttl_seconds: int = 180,
+        delegated_demo_paid: bool = False,
+        db: Database | None = None,
     ) -> None:
         self._now = now
+        self._db = db
         self.auto_outcome: PaymentOutcome = auto_outcome
+        self.delegated_demo_paid = delegated_demo_paid
         self.ttl_seconds = max(5, int(ttl_seconds))
         self._records: dict[str, _PaymentRecord] = {}
         self.initiate_calls: int = 0
         self.charge_count: int = 0
+
+    async def _stored(self, operation_id: str, transition: str, **kwargs):
+        # The simulated charge is the receipt transition itself, committed under one DB lock.
+        async with self._db.session.begin() as session:
+            await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:op, 0))"), {"op": operation_id})
+            row = await session.get(DemoPayment, operation_id)
+            local = MoMoDemoPaymentProvider(now=self._now, auto_outcome=self.auto_outcome, ttl_seconds=self.ttl_seconds)
+            if row:
+                fields = {k: v for k, v in row.receipt.items() if k in _PaymentRecord.__dataclass_fields__}
+                for key in ("created_at", "expires_at", "paid_at"):
+                    if fields.get(key):
+                        fields[key] = datetime.fromisoformat(fields[key])
+                local._records[operation_id] = _PaymentRecord(**fields)
+            elif transition != "initiate":
+                return None
+            result = await getattr(local, transition)(operation_id=operation_id, **kwargs)
+            if result:
+                if row:
+                    row.receipt = result
+                else:
+                    session.add(DemoPayment(operation_id=operation_id, receipt=result))
+        self.charge_count += local.charge_count
+        self.initiate_calls += local.initiate_calls
+        return result
 
     def _refresh_expiry(self, rec: _PaymentRecord) -> None:
         if rec.status == "PENDING" and _utc(self._now()) >= _utc(rec.expires_at):
@@ -86,8 +117,11 @@ class MoMoDemoPaymentProvider:
         amount: int,
         card_id: str | None = None,
         description: str = "",
+        can_charge: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         del description
+        if self._db is not None:
+            return await self._stored(operation_id, "initiate", amount=amount, card_id=card_id, can_charge=can_charge)
         self.initiate_calls += 1
         existing = self._records.get(operation_id)
         if existing is not None:
@@ -107,8 +141,15 @@ class MoMoDemoPaymentProvider:
         )
         self._records[operation_id] = rec
         if self.auto_outcome != "pending":
-            return await self.complete(operation_id, self.auto_outcome)
+            return await self.complete(operation_id, self.auto_outcome, can_charge=can_charge)
         return rec.to_dict()
+
+    async def initiate_delegated(self, *, operation_id: str, amount: int, card_id: str | None = None,
+                                 can_charge: Callable[[], bool] | None = None) -> dict[str, Any]:
+        result = await self.initiate(operation_id=operation_id, amount=amount, card_id=card_id, can_charge=can_charge)
+        if self.delegated_demo_paid and result["status"] == "PENDING":
+            return await self.complete(operation_id, "paid", can_charge=can_charge)
+        return result
 
     async def complete(
         self,
@@ -118,7 +159,14 @@ class MoMoDemoPaymentProvider:
         reason: str | None = None,
         amount: int | None = None,
         card_id: str | None = None,
+        can_charge: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
+        if self._db is not None:
+            result = await self._stored(operation_id, "complete", outcome=outcome, reason=reason, amount=amount,
+                                        card_id=card_id, can_charge=can_charge)
+            if result is None:
+                raise ValueError("Unknown payment operation")
+            return result
         rec = self._records.get(operation_id)
         if rec is None:
             ts = _utc(self._now())
@@ -142,6 +190,9 @@ class MoMoDemoPaymentProvider:
 
         ts = _utc(self._now())
         if outcome == "paid":
+            # With PostgreSQL this check runs after acquiring the operation lock.
+            if can_charge is not None and not can_charge():
+                return rec.to_dict()
             rec.status = "PAID"
             rec.transaction_id = f"MOMO-{ts.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
             rec.paid_at = ts
@@ -163,6 +214,8 @@ class MoMoDemoPaymentProvider:
         return rec.to_dict()
 
     async def get_status(self, operation_id: str) -> dict[str, Any] | None:
+        if self._db is not None:
+            return await self._stored(operation_id, "get_status")
         rec = self._records.get(operation_id)
         if rec is None:
             return None

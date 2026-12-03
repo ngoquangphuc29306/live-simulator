@@ -16,10 +16,12 @@ from typing import Any, Literal, TypedDict
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 
+from livedeal.dialogue_memory import outgoing, pending_requests, public_facts
+from livedeal.buyer_context import buyer_statement, task_facts
 from livedeal.config import Settings
 from livedeal.constraints import evaluate as evaluate_constraints
 from livedeal.context import build_dialogue_context, plan_dialogue
-from livedeal.gateway import MAX_LLM_CALLS_PER_TURN, ToolGateway
+from livedeal.gateway import MAX_LLM_CALLS_PER_TURN, ToolGateway, payment_authorized, verified_receipt
 from livedeal.llm import LlmCallMeter, budget_refill, new_budget as create_llm_budget
 from livedeal.models import (
     CartItem,
@@ -37,6 +39,7 @@ from livedeal.models import (
     WorldModel,
 )
 from livedeal.perception import (
+    _named_items_in_text,
     apply_event,
     apply_snapshot,
     extract_seller_observations,
@@ -45,6 +48,8 @@ from livedeal.perception import (
     merge_fact,
     resolve_product,
     should_understand,
+    transcript_turn,
+    dialogue_quote_sources,
     switched_pin_with_open_question,
     understand_seller_turn,
     verify_understanding,
@@ -86,6 +91,8 @@ ALLOWED_MSGPACK_MODULES = [
     for name in (
         "ApproxObservation",
         "BuyerPreferences",
+        "BuyerFact",
+        "PaymentDelegation",
         "CartItem",
         "ConfirmCard",
         "Creator",
@@ -128,10 +135,16 @@ def make_serde() -> JsonPlusSerializer:
 
 
 class AgentState(TypedDict, total=False):
+    adaptive_mission: bool
     task: ShoppingTask
     status: TaskState
     world: WorldModel
     facts: list[Fact]
+    seller_requests: list[dict[str, Any]]
+    seller_commitments: list[dict[str, Any]]
+    agent_comments: list[dict[str, Any]]
+    open_question_count: int
+    last_seller_reply: dict[str, str] | None
     questions: list[Question]
     card: ConfirmCard | None
     user_question: dict[str, Any] | None
@@ -200,6 +213,8 @@ class GraphDeps:
     audio_watermark: Callable[[dict[str, Any]], datetime | None] = lambda _s: None
     audio_mode: Literal["off", "on"] = "off"
     dialogue_mode: Literal["legacy", "shadow", "adaptive"] = "legacy"
+    transcript_pending: Callable[[dict[str, Any]], bool] = lambda _s: False
+    audio_pending: Callable[[dict[str, Any]], bool] = lambda _s: False
     inbox_pending: Callable[[], int] = lambda: 0
     llm_budget_capacity: int = 30
     llm_budget_refill_per_min: float = 4.0
@@ -218,12 +233,16 @@ def gate_check(state: dict[str, Any], deps: GraphDeps, now: datetime) -> str | N
         return None
     watermark = deps.audio_watermark(state)
     if watermark is None:
-        return None
+        target = (state.get("decision") or Decision(action="WAIT", reason_code="WATCHING")).live_product_id
+        depends_on_audio = any(f.source in ("seller_speech", "user_confirmed_speech") and f.status == "verified"
+                               and (not target or f.live_product_id == target) for f in state.get("facts", []))
+        if not depends_on_audio:
+            return None
     now_utc = _ensure_utc(now)
-    w_utc = _ensure_utc(watermark)
+    w_utc = _ensure_utc(watermark) if watermark else None
     raw_since = state.get("gate_since")
     t0 = _ensure_utc(datetime.fromisoformat(raw_since)) if raw_since else now_utc
-    if w_utc >= t0:
+    if w_utc is not None and w_utc >= t0:
         return None
     if (now_utc - t0).total_seconds() >= AUDIO_CATCHUP_MAX_S:
         return "AUDIO_NOT_CAUGHT_UP"
@@ -381,6 +400,11 @@ def _all_non_budget_pass(ev_dict: dict[str, Any]) -> bool:
     )
 
 
+def _offer_economics(quote):
+    lines = [(line.live_product_id, line.quantity, line.unit_price) for line in quote.lines]
+    return lines, quote.subtotal, quote.discount, quote.shipping_fee, quote.voucher_applied, quote.total
+
+
 async def _revalidate_confirm_card(
     *,
     deps: GraphDeps,
@@ -429,8 +453,10 @@ async def _revalidate_confirm_card(
         fresh_quote.voucher_applied != card.offer.voucher_code
         or any(r.startswith("VOUCHER_INVALID:") for r in fresh_quote.reasons)
     )
+    authorized = card.offer.quote
     if (
         voucher_broken
+        or _offer_economics(fresh_quote) != _offer_economics(authorized)
         or _ensure_utc(now) >= _ensure_utc(fresh_quote.expires_at)
         or fresh_quote.total != card.total
         or fresh_quote.total > task.hard.max_total_vnd
@@ -488,7 +514,14 @@ def build_graph(deps: GraphDeps, checkpointer=None):
             "proposed_action": None,
             "replans_this_turn": 0,
             "turn_llm_calls": 0,
+            "adaptive_mission": deps.dialogue_mode == "adaptive",
         }
+        if deps.grant_scopes is not None:
+            restrictions = {name: False for name, scope in PERMISSION_TO_SCOPE.items()
+                            if getattr(task.permissions, name) and scope not in deps.grant_scopes}
+            if restrictions:
+                task = task.model_copy(update={"permissions": task.permissions.model_copy(update=restrictions)})
+                patch["task"] = task
         prev_blocked = dict(state.get("blocked_actions") or {})
         if prev_blocked:
             refreshed = refresh_blocked(prev_blocked, state, now=now)
@@ -509,6 +542,10 @@ def build_graph(deps: GraphDeps, checkpointer=None):
         if item.kind == "snapshot":
             snap = item.payload if isinstance(item.payload, Snapshot) else Snapshot.model_validate(item.payload)
             apply_snapshot(world, snap, item.received_at)
+            if deps.dialogue_mode == "adaptive" and task.deadline_at is None:
+                start = max(now, snap.live.scheduled_start_time or now)
+                task = task.model_copy(update={"deadline_at": start + timedelta(minutes=task.limits.max_listen_minutes)})
+                patch["task"] = task
             patch["world"] = world
             patch["sse_cursor"] = snap.cursor
             patch["touched_ids"] = list(world.cart.keys())
@@ -706,6 +743,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 "gap": speech.gap,
                 "gap_reason": speech.gap_reason,
             }
+            log_entry["turn_segments"] = transcript_turn(prev_speech_log, log_entry)
             speech_log = [*prev_speech_log, log_entry][-SPEECH_LOG_MAX:]
             patch["speech_log"] = speech_log
             if not prev_speech_log and state.get("recent_speech") and not speech.gap:
@@ -716,6 +754,8 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 ][-5:]
 
             if speech.gap:
+                patch["seller_requests"] = []
+                patch["seller_commitments"] = []
                 gap_end = _ensure_utc(speech.ended_at)
                 voided = 0
                 voided_lps: set[str] = set()
@@ -833,10 +873,11 @@ def build_graph(deps: GraphDeps, checkpointer=None):
 
                 def _apply_unread_correction_fallback() -> None:
                     nonlocal facts
+                    patch["seller_requests"] = []
                     # When a ConfirmCard depends on seller speech, ANY unread or unparseable seller turn
                     # could be a retraction/correction phrased outside regex heuristics -> invalidate
                     # the card's spoken evidence conservatively so stale evidence can never place an order.
-                    if not (has_speech_backed_card or may_change_a_spec(speech.text)):
+                    if not any(f.source == "seller_speech" and f.status in ("verified", "observed") for f in facts) and not state.get("pending_approx"):
                         return
                     lp_id = resolve_product(world, speech, questions)
                     target_lps: set[str] | None
@@ -854,16 +895,16 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     ]
                     patch["facts"] = facts
                     patch["pending_approx"] = [
-                        o for o in list(state.get("pending_approx") or [])
+                        o for o in patch.get("pending_approx", state.get("pending_approx") or [])
                         if target_lps is not None
                         and (o.get("live_product_id") or o.get("liveProductId")) not in target_lps
                     ]
-                    patch["touched_ids"] = sorted(target_lps) if target_lps is not None else list(world.cart.keys())
+                    patch["touched_ids"] = sorted(set(patch.get("touched_ids") or []) | (target_lps if target_lps is not None else set(world.cart)))
 
                 if priority is None:
                     reason_code = "SPEECH_IGNORED"
                 else:
-                    speech_log[-1] = {**speech_log[-1], "understood_class": priority}
+                    speech_log[-1] = {**speech_log[-1], "understood_class": priority, "turn_state": "unread"}
                     patch["speech_log"] = speech_log
                     llm_calls = int(state.get("llm_calls") or 0)
                     turn_llm_calls = int(patch.get("turn_llm_calls", 0))
@@ -917,12 +958,85 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                             reason_code = "SPEECH_LLM_SKIPPED"
                             _apply_unread_correction_fallback()
                         else:
+                            segments = speech_log[-len(log_entry["turn_segments"]):]
+                            question_ids = dialogue_quote_sources(segments, understanding.seller_question)
+                            commitment_ids = dialogue_quote_sources(segments, understanding.seller_commitment)
+                            speech_log[-1].update({
+                                "seller_question": understanding.seller_question if question_ids else None,
+                                "seller_question_speech_ids": question_ids,
+                                "seller_commitment": understanding.seller_commitment if commitment_ids else None,
+                                "seller_commitment_speech_ids": commitment_ids,
+                                "requested_buyer_info": understanding.requested_buyer_info,
+                                "referenced_products": [lp for lp in understanding.referenced_product_ids if lp in world.cart],
+                                "related_questions": [q.question_id for q in questions if q.question_id in understanding.related_question_ids],
+                                "relevance": understanding.relevance,
+                                "ambiguity": [reason[:100] for reason in understanding.ambiguity],
+                                "addressee": understanding.addressee,
+                                "turn_state": understanding.turn_state,
+                                "intents": sorted({a.kind for a in understanding.acts}),
+                            })
+                            comments = list(state.get("agent_comments", []))
+                            for answer in understanding.inquiry_answers:
+                                ids = dialogue_quote_sources(segments, answer.quote)
+                                if not ids or ids != answer.speech_ids or answer.addressee != "agent":
+                                    continue
+                                for i, comment in enumerate(comments):
+                                    until = comment.get("awaiting_until")
+                                    lp = comment["product"]
+                                    at = datetime.fromisoformat(comment["at"])
+                                    if (comment.get("comment_id") != answer.comment_id or not until
+                                            or speech.started_at > datetime.fromisoformat(until) or speech.ended_at < at
+                                            or (lp and (answer.live_product_id != lp or lp not in world.cart
+                                                or any(switch > at for switch, _ in world.pinned_history)))):
+                                        continue
+                                    comments[i] = {**comment, "progress": answer.progress, "answer_quote": answer.quote,
+                                                   "answer_speech_ids": ids, "awaiting_until": None}
+                            if understanding.inquiry_answers:
+                                patch["agent_comments"] = comments
+                            rows = pending_requests(state, now)
+                            refs = understanding.referenced_product_ids or [speech_pin]
+                            known_lp = refs[0] if len(refs) == 1 and refs[0] in world.cart else None
+                            incoming = []
+                            if understanding.turn_state == "complete" or any(r.complete for r in understanding.information_requests):
+                                for idx, req in enumerate(understanding.information_requests):
+                                    if understanding.turn_state != "complete" and not req.complete:
+                                        continue
+                                    if (req.addressee or understanding.addressee) != "agent":
+                                        continue
+                                    ids = dialogue_quote_sources(segments, req.quote)
+                                    lp = req.live_product_id or known_lp
+                                    if (not ids or ids != req.speech_ids or lp not in world.cart or (refs and lp not in refs)
+                                            or _named_items_in_text(world, req.quote) - {lp}):
+                                        continue
+                                    rows = [row for row in rows if row["product"] != lp or row["id"] not in req.supersedes]
+                                    incoming.append({"id": f"{speech.speech_id}/{idx}", "speech_id": speech.speech_id,
+                                        "speech_ids": ids, "epoch": speech.epoch, "at": speech.ended_at.isoformat(), "product": lp,
+                                        "quote": req.quote, "meaning": req.meaning, "fact_ids": req.fact_ids,
+                                        "uncertain_fact_ids": req.uncertain_fact_ids, "semantic_request": True})
+                                if (not understanding.information_requests and question_ids and known_lp
+                                        and understanding.addressee == "agent"
+                                        and all(a.addressee in (None, "agent") for a in understanding.acts if a.kind == "question_back")):
+                                    suggested_ids = [understanding.requested_buyer_info] if understanding.requested_buyer_info else []
+                                    incoming.append({"id": speech.speech_id, "speech_id": speech.speech_id,
+                                        "speech_ids": question_ids, "epoch": speech.epoch, "at": speech.ended_at.isoformat(), "product": known_lp,
+                                        "quote": understanding.seller_question, "meaning": understanding.seller_question,
+                                        "fact_ids": suggested_ids})
+                            if understanding.relevance != "irrelevant" and known_lp and understanding.referenced_product_ids:
+                                rows = [row for row in rows if row["product"] == known_lp]
+                            patch["seller_requests"] = [*rows, *incoming][-16:]
+                            if commitment_ids and known_lp:
+                                commitment = {"quote": understanding.seller_commitment, "speech_ids": commitment_ids,
+                                              "product": known_lp, "at": speech.ended_at.isoformat()}
+                                patch["seller_commitments"] = [*state.get("seller_commitments", []), commitment][-8:]
+                            if understanding.turn_state != "complete":
+                                _apply_unread_correction_fallback()
+                                patch["seller_requests"] = [*rows, *incoming][-16:]
                             eff_needs_confirm = (
                                 Settings().speech_needs_confirm
                                 if deps.speech_needs_confirm is None
                                 else deps.speech_needs_confirm
                             )
-                            existing_approx = list(state.get("pending_approx") or [])
+                            existing_approx = patch.get("pending_approx", state.get("pending_approx") or [])
                             verified = verify_understanding(
                                 understanding,
                                 current=speech,
@@ -953,6 +1067,10 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                                 },
                                 t0,
                             )
+                            if verified.rejected or verified.vetoed:
+                                speech_log[-1]["disputed"] = True
+                                if any(a.kind in ("negate", "correction", "deny", "past") for a in understanding.acts):
+                                    _apply_unread_correction_fallback()
                             if verified.vetoed:
                                 await _log_trace(
                                     deps,
@@ -964,7 +1082,15 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                                     t0,
                                 )
 
-                            touched_set: set[str] = set()
+                            if understanding.turn_state != "complete":
+                                speech_log[-1]["complete_observations"] = [
+                                    {"product": fact.live_product_id, "attribute": fact.attribute, "quote": fact.evidence_text}
+                                    for fact in verified.facts]
+                                verified.facts.clear()
+                                verified.answered.clear()
+                                verified.confirm_quotes.clear()
+                            existing_approx = patch.get("pending_approx", existing_approx)
+                            touched_set = set(patch.get("touched_ids") or [])
                             # 1. Safe invalidations (negate / past)
                             if verified.invalidate:
                                 inv_pairs = set(verified.invalidate)
@@ -1018,13 +1144,20 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                             patch["pending_approx"] = updated_approx
 
                             # 4. Questions: answered or extended once (+WAIT_EXTENSION_S)
-                            if verified.answered or verified.extend:
+                            if verified.answered or verified.extend or verified.invalidate:
                                 ans_set = set(verified.answered)
                                 ext_set = set(verified.extend)
                                 updated_qs: list[Question] = []
                                 for q in questions:
+                                    withdrawn = {attr for lp, attr in verified.invalidate if lp == q.live_product_id and (lp, attr) not in extracted_lp_attrs}
+                                    previous_answers = set(q.answered_attributes or ((q.attributes or [q.attribute]) if q.status == "answered" else []))
+                                    if q.status != "timeout" and withdrawn & previous_answers:
+                                        q = q.model_copy(update={"answered_attributes": sorted(previous_answers - withdrawn), "status": "waiting"})
                                     if q.question_id in ans_set and q.status == "waiting":
-                                        updated_qs.append(q.model_copy(update={"status": "answered"}))
+                                        slots = {attr for lp, attr in extracted_lp_attrs if lp == q.live_product_id}
+                                        if not slots and len(q.attributes) <= 1:
+                                            slots.add(q.attribute)
+                                        updated_qs.append(q.record_answers(slots))
                                         touched_set.add(q.live_product_id)
                                     elif q.question_id in ext_set and q.status == "waiting" and not q.extended:
                                         new_dl = q.deadline(task.limits.reply_timeout_s) + timedelta(seconds=WAIT_EXTENSION_S)
@@ -1034,7 +1167,13 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                                 patch["questions"] = updated_qs
 
                             # 5. Carry single-turn proposed_action from understand into dialogue_node
-                            if understanding.next_action is not None:
+                            if understanding.turn_state == "partial":
+                                patch["proposed_action"] = {"type": "ignore"}
+                            elif not incoming and (understanding.addressee == "other_viewer" or understanding.turn_state == "partial" or understanding.relevance == "irrelevant"):
+                                patch["proposed_action"] = {"type": "ignore"}
+                            elif incoming:
+                                patch["needs_replan"] = True
+                            elif understanding.next_action is not None:
                                 patch["proposed_action"] = understanding.next_action.model_dump(mode="json")
 
                             patch["touched_ids"] = sorted(touched_set)
@@ -1140,7 +1279,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                             q_attrs = set(matched_q.attributes) if matched_q.attributes else {matched_q.attribute}
                             if q_attrs & extracted_attrs:
                                 questions = [
-                                    q.model_copy(update={"status": "answered"}) if q.question_id == matched_q.question_id else q
+                                    q.record_answers(extracted_attrs) if q.question_id == matched_q.question_id else q
                                     for q in questions
                                 ]
                                 patch["questions"] = questions
@@ -1197,6 +1336,12 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 else:
                     reason_code = "STALE_QUESTION_TIMEOUT"
                     patch["skip_turn"] = True
+            elif t_type == "BUYER_REPLY_TIMEOUT":
+                uq = state.get("user_question") or {}
+                if uq.get("question_id") == payload.get("question_id") and uq.get("expires_at") and now >= datetime.fromisoformat(uq["expires_at"]):
+                    patch["user_question"] = None
+                    if state.get("status") == TaskState.ASKING_USER:
+                        patch["status"] = TaskState.WATCHING
             elif t_type == "CONFIRM_TIMEOUT":
                 card = state.get("card")
                 cid = payload.get("card_id")
@@ -1285,7 +1430,14 @@ def build_graph(deps: GraphDeps, checkpointer=None):
             u_type = payload.get("type")
             reason_code = u_type or "USER_ACTION"
 
-            if u_type == "USER_STOPPED":
+            if u_type == "BUYER_DISCLOSURE_CHANGED":
+                owned = task_facts(task)
+                fact = owned.get(payload.get("fact_id"))
+                if fact:
+                    owned[fact.fact_id] = fact.model_copy(update={"public_text": payload.get("public_text")})
+                    patch["task"] = task.model_copy(update={"buyer_facts": list(owned.values())})
+                    patch["needs_replan"] = True
+            elif u_type == "USER_STOPPED":
                 patch["stopped"] = True
                 patch["gate_since"] = None
                 patch["gated_confirm"] = None
@@ -1311,8 +1463,8 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     elif state.get("status") == TaskState.AWAITING_CONFIRMATION:
                         patch["status"] = TaskState.WATCHING
 
-            elif u_type == "USER_ANSWERED" and payload.get("question_id") != (
-                    state.get("user_question") or {}).get("question_id"):
+            elif u_type == "USER_ANSWERED" and (not payload.get("question_id") or payload["question_id"] != (
+                    state.get("user_question") or {}).get("question_id")):
                 # An answer to an older or already answered question must not change this one.
                 reason_code = "STALE_ANSWER"
 
@@ -1324,7 +1476,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 grant_perm = payload.get("grant_permission")
                 asked_perm = uq_data.get("permission")
                 declined = asked_perm is not None and not grant_perm
-                if grant_perm and hasattr(task.permissions, grant_perm):
+                if grant_perm and grant_perm == asked_perm and grant_perm in PERMISSION_TO_SCOPE:
                     required_scope = PERMISSION_TO_SCOPE.get(grant_perm)
                     allowed_by_grant = (
                         deps.grant_scopes is None
@@ -1392,7 +1544,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                             patch["facts"] = [*facts, confirmed_fact]
                             # Close any waiting question for this attribute so agent proceeds immediately
                             patch["questions"] = [
-                                q.model_copy(update={"status": "answered"})
+                                q.record_answers({obs_attr})
                                 if q.status == "waiting" and q.live_product_id == obs_lp
                                 and obs_attr in (q.attributes or [q.attribute])
                                 else q
@@ -1411,6 +1563,15 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                             ]
                             patch["touched_ids"] = [obs_lp]
                             reason_code = "APPROX_FACT_REASK"
+                elif uq_reason == "SELLER_NEEDS_CONTEXT" and payload.get("public_reply"):
+                    fact = buyer_statement(payload["public_reply"])
+                    owned = task_facts(task)
+                    if len(owned) < 32 or fact.fact_id in owned:
+                        owned[fact.fact_id] = fact
+                        patch["task"] = task.model_copy(update={"buyer_facts": list(owned.values())})
+                        patch["seller_requests"] = [{**r, "fact_ids": [fact.fact_id], "uncertain_fact_ids": []} if r["id"] == uq_data.get("request_id") else r
+                                                    for r in pending_requests(state, now)]
+                        patch["needs_replan"] = True
                 elif uq_reason == "OVER_BUDGET_OPTIONS":
                     new_budget = payload.get("max_total_vnd")
                     if isinstance(new_budget, int) and new_budget > 0:
@@ -1480,6 +1641,12 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 if oid:
                     patch["cancel_order_id"] = oid
 
+            elif u_type == "REVOKE_PAYMENT_DELEGATION" and task.payment_delegation:
+                patch["task"] = task.model_copy(update={
+                    "payment_delegation": task.payment_delegation.model_copy(update={"revoked": True})})
+                if state.get("pending_order"):
+                    patch.update(stopped=True, reconcile_started_at=now.isoformat())
+                reason_code = "PAYMENT_DELEGATION_REVOKED"
             elif u_type == "USER_CONFIRMED":
                 if state.get("pending_order") is not None or state.get("order") is not None:
                     patch["skip_turn"] = True
@@ -1492,7 +1659,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     fail_reason: str | None = None
                     keep_card_on_fail = False
 
-                    if card is None or (cid is not None and card.card_id != cid):
+                    if card is None or card.card_id != cid:
                         fail_reason = "CARD_NOT_FOUND"
                     elif (
                         payment_method not in ("COD", "MoMo")
@@ -1535,12 +1702,23 @@ def build_graph(deps: GraphDeps, checkpointer=None):
             elif u_type == "USER_PAYMENT_RESULT":
                 pending = state.get("pending_order")
                 op_id = payload.get("operation_id") or payload.get("operationId")
-                pay = dict(payload.get("payment") or {})
+                pay = {}
+                if pending and op_id == pending.get("operation_id") and gateway.momo_provider is not None:
+                    pay = await gateway.momo_provider.get_status(op_id) or {}
+                    outcome = payload.get("demo_outcome")
+                    req = pending["request"]
+                    if (pay.get("status") == "PENDING" and outcome in ("paid", "failed", "cancelled", "expired")
+                            and pay.get("amount") == req["expected_total"] and pay.get("card_id") == pending.get("card_id")
+                            and not deps.inbox_pending() and not state.get("stopped") and world.live_status == "live" and task.permissions.place_order
+                            and (not task.deadline_at or deps.now() < task.deadline_at)
+                            and payment_authorized(task, "MoMo", pending["request"]["expected_total"], deps.now())):
+                        patch["pending_order"] = {**pending, "demo_outcome": outcome}
+                        patch["needs_resend"] = True
                 pay_status = str(pay.get("status") or "").upper()
                 if (
                     not pending
                     or pending.get("payment_method") != "MoMo"
-                    or (op_id and pending.get("operation_id") != op_id)
+                    or not pay or pending.get("operation_id") != op_id
                 ):
                     patch["skip_turn"] = True
                     reasons.append("STALE_PAYMENT_UPDATE")
@@ -1564,7 +1742,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                         patch["card"] = None
                     reasons.append(f"MOMO_{pay_status}")
                     reason_code = f"MOMO_{pay_status}"
-                else:
+                elif not patch.get("needs_resend"):
                     patch["pending_order"] = {**pending, "payment": pay} if pay else pending
                     patch["skip_turn"] = True
                     reason_code = "MOMO_PENDING"
@@ -1782,7 +1960,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
             ):
                 return "send_order"
             if item.kind == "timer" and (item.payload or {}).get("type") == "ORDER_RETRY":
-                if pending.get("payment_method") == "MoMo" and (pending.get("payment") or {}).get("status") == "PENDING":
+                if not state.get("stopped") and pending.get("payment_method") == "MoMo" and (pending.get("payment") or {}).get("status") == "PENDING":
                     return "send_order"
                 return "reconcile_order"
         if state.get("needs_dialogue"):
@@ -2105,11 +2283,25 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     or any(v != "PASS" for v in check.specs.values())
                 ):
                     fail_reason = "CONSTRAINT_NO_LONGER_MET"
+        if fail_reason is None and decision.reason_code == "AUTO_ORDER_MATCH":
+            offer = decision.offer
+            try:
+                fresh_quote = await deps.client.quote(task.live_id, [
+                    {"liveProductId": decision.live_product_id, "quantity": task.quantity}], voucher_code=offer.voucher_code)
+            except PlatformError as exc:
+                fail_reason = f"RECHECK_ERROR:{exc.code}"
+                revoked = exc.status == 401
+            else:
+                if (fresh_quote.total != offer.quote.total or fresh_quote.total > task.hard.max_total_vnd
+                        or fresh_quote.voucher_applied != offer.voucher_code
+                        or deps.now() >= fresh_quote.expires_at):
+                    fail_reason = "AUTO_QUOTE_CHANGED"
         # Checked last: reading the cart takes time, and an overdue timer may still be waiting in the inbox.
         if decision.reason_code == "USER_CONFIRMED" and fail_reason is None:
             cur_card = state.get("card")
             expected_cid = (state.get("confirmed_order") or {}).get("card_id")
-            if cur_card is None or (expected_cid is not None and cur_card.card_id != expected_cid):
+            if (cur_card is None or cur_card.card_id != expected_cid or cur_card.live_product_id != decision.live_product_id
+                    or cur_card.total != decision.offer.quote.total or cur_card.offer.voucher_code != decision.offer.voucher_code):
                 fail_reason = "CARD_NOT_FOUND"
             elif _ensure_utc(deps.now()) >= _ensure_utc(cur_card.expires_at):
                 fail_reason = "CARD_EXPIRED"
@@ -2131,6 +2323,8 @@ def build_graph(deps: GraphDeps, checkpointer=None):
             }
             if revoked:
                 patch["stopped"] = True
+            if fail_reason == "AUTO_QUOTE_CHANGED":
+                patch["quote_cache"] = {}
             # After a failed read the card stays, so the buyer can press confirm again.
             if fail_reason in ("ITEM_REMOVED", "CONSTRAINT_NO_LONGER_MET", "TASK_DEADLINE", "CARD_EXPIRED"):
                 patch["card"] = None
@@ -2201,6 +2395,15 @@ def build_graph(deps: GraphDeps, checkpointer=None):
         if stopped and not reconcile_start_iso:
             reconcile_start_iso = now.isoformat()
 
+        if (pending.get("payment_method") == "MoMo" and gateway.momo_provider is not None
+                and not pending["request"].get("payment_transaction_id")):
+            proof = await gateway.momo_provider.get_status(op_id)
+            if (proof and proof.get("status") == "PAID" and proof.get("operation_id") == op_id
+                    and proof.get("amount") == pending["request"]["expected_total"] and proof.get("transaction_id")
+                    and proof.get("card_id") == pending.get("card_id")):
+                pending = {**pending, "payment": proof,
+                           "request": {**pending["request"], "payment_transaction_id": proof["transaction_id"]}}
+
         try:
             existing_order = await deps.client.get_order_by_operation(op_id)
         except PlatformError as exc:
@@ -2211,6 +2414,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     "status": TaskState.ENDED,
                     "stopped": True,
                     "needs_resend": False,
+                    "last_payment_outcome": pending.get("payment"),
                     "reasons": ["ORDER_RESULT_UNKNOWN", exc.code],
                     "item": None,
                 }
@@ -2223,20 +2427,23 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                         "pending_order": None,
                         "status": TaskState.ENDED,
                         "needs_resend": False,
+                        "last_payment_outcome": pending.get("payment"),
                         "reasons": ["ORDER_RESULT_UNKNOWN"],
                         "item": None,
                     }
             await _log_trace(deps, task.task_id, "reconcile_order", "RECONCILE_ERROR", [], {"code": exc.code}, t0)
             return {"reconcile_started_at": reconcile_start_iso, "needs_resend": False, "item": None}
 
+        if existing_order is not None and not verified_receipt(existing_order, pending):
+            since = reconcile_start_iso or now.isoformat()
+            if (now - datetime.fromisoformat(since)).total_seconds() >= RECONCILE_STOPPED_MAX_S:
+                return {"pending_order": None, "stopped": True, "status": TaskState.ENDED,
+                        "last_payment_outcome": pending.get("payment"), "needs_resend": False,
+                        "reasons": ["ORDER_RECEIPT_UNVERIFIED", "ORDER_RESULT_UNKNOWN"], "item": None}
+            return {"stopped": True, "status": TaskState.ORDERING, "reconcile_started_at": since,
+                    "needs_resend": False, "reasons": ["ORDER_RECEIPT_UNVERIFIED"], "item": None}
         if existing_order is not None:
             order_dict = existing_order.model_dump(by_alias=True, mode="json")
-            if not order_dict.get("paymentMethod"):
-                order_dict["paymentMethod"] = pending.get("payment_method") or "COD"
-            if order_dict.get("paymentTransactionId") is None:
-                pay_tx = (pending.get("payment") or {}).get("transaction_id") or (pending.get("request") or {}).get("payment_transaction_id")
-                if pay_tx:
-                    order_dict["paymentTransactionId"] = pay_tx
             await _log_trace(
                 deps,
                 task.task_id,
@@ -2266,6 +2473,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     "pending_order": None,
                     "status": TaskState.ENDED,
                     "needs_resend": False,
+                    "last_payment_outcome": pending.get("payment"),
                     "reasons": ["ORDER_RESULT_UNKNOWN"],
                     "item": None,
                 }
@@ -2274,7 +2482,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
 
         # Still active and not found on server -> safe to resend the exact saved pending_order request!
         await _log_trace(deps, task.task_id, "reconcile_order", "RECONCILE_RESEND", [], {"operation_id": op_id}, t0)
-        return {"needs_resend": True}
+        return {"needs_resend": True, "pending_order": pending}
 
     def route_after_reconcile(state: AgentState) -> str:
         return "send_order" if state.get("needs_resend") else END
@@ -2282,7 +2490,31 @@ def build_graph(deps: GraphDeps, checkpointer=None):
     async def send_order_node(state: AgentState) -> dict[str, Any]:
         t0 = time.monotonic()
         task: ShoppingTask = state["task"]
-        res, patch = await gateway.send_order(state)
+        pending = state.get("pending_order") or {}
+        req = pending.get("request") or {}
+        lines = req.get("items") or []
+        lp = lines[0].get("liveProductId") if len(lines) == 1 else None
+        if lp and (state.get("needs_resend") or (pending.get("payment") or {}).get("status") in ("PAID", "PENDING")):
+            try:
+                item = next((item for item in await deps.client.get_cart(task.live_id) if item.live_product_id == lp), None)
+                quote = await deps.client.quote(task.live_id, lines, voucher_code=req.get("voucher_code")) if item else None
+            except PlatformError as exc:
+                return {"needs_resend": False, "item": None, "reasons": [f"RECHECK_ERROR:{exc.code}"]}
+            check = evaluate_constraints(task, item, state.get("facts") or [], quote) if item else None
+            card = state.get("card")
+            card_changed = pending.get("card_id") and (not card or card.card_id != pending["card_id"]
+                            or deps.now() >= card.expires_at or not quote
+                            or _offer_economics(quote) != _offer_economics(card.offer.quote))
+            if (not check or check.category != "PASS" or check.stock != "PASS" or check.budget != "PASS"
+                    or card_changed or any(v != "PASS" for v in check.specs.values()) or quote.total != req["expected_total"]
+                    or quote.voucher_applied != req.get("voucher_code") or deps.now() >= quote.expires_at):
+                return {"stopped": True, "status": TaskState.ORDERING, "needs_resend": False, "item": None,
+                        "reasons": ["CHECKOUT_CONTEXT_CHANGED"], "reconcile_started_at": deps.now().isoformat()}
+        coverage = {**state, "gate_since": pending.get("audio_cutoff") or pending.get("created_at")}
+        res, patch = await gateway.send_order(state, context_changed=lambda: bool(
+            deps.inbox_pending() or (deps.audio_mode == "on" and gate_check(coverage, deps, deps.now()))))
+        if task.close_mode == "auto_order" and res.status == "REJECTED" and (patch.get("last_payment_outcome") or {}).get("status") in ("FAILED", "EXPIRED", "CANCELLED"):
+            patch.update(status=TaskState.ENDED, stopped=True)
         patch["needs_resend"] = False
         patch["item"] = None
         if res.status == "REJECTED" and res.code:
@@ -2353,6 +2585,42 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 }
             return {"next_dialogue_at": None}
 
+        if decision.action == "DISCUSS_PRODUCT" or (decision.action == "ANSWER_SELLER" and decision.live_product_id):
+            ref = decision.data["request_id"]
+            if decision.action == "ANSWER_SELLER":
+                row = next((q for q in pending_requests(working_state, now) if q["id"] == ref), {})
+                # A literal buyer disclosure is stable during a new VAD segment. A follow-up
+                # question or a response to an older turn depends on the current conversation.
+                latest = (working_state.get("speech_log") or [{}])[-1]
+                approved = public_facts(working_state)
+                disclosures = [approved[key] for key in (decision.data["fact_ids"] or row.get("fact_ids", []))
+                               if key in approved]
+                needs_current_turn = (bool(decision.data.get("inquiry"))
+                                      or latest.get("speech_id") != row.get("speech_id")
+                                      or any(_named_items_in_text(world, text) or "?" in text for text in disclosures))
+                pending = deps.audio_pending if needs_current_turn else deps.transcript_pending
+                result, reply_patch = await gateway.answer_seller(
+                    working_state, decision.live_product_id, ref, fact_ids=decision.data["fact_ids"],
+                    message=decision.data.get("message"), inquiry=decision.data.get("inquiry"),
+                    context_pending=lambda: bool(deps.inbox_pending() or pending(working_state)),
+                )
+            else:
+                result, reply_patch = await gateway.discuss_product(
+                    working_state, decision.live_product_id, decision.data,
+                    context_pending=lambda: bool(deps.inbox_pending() or deps.audio_pending(working_state)),
+                )
+            patch.update(reply_patch)
+            if result.status != "SUCCESS":
+                key = decision.data["action_key"]
+                outcome = make_outcome(key, "gateway", result.code or "UNKNOWN", state=working_state,
+                                       now=now, retry_after_s=result.retry_after_s)
+                patch["blocked_actions"] = {**(working_state.get("blocked_actions") or {}), key: outcome}
+                patch["last_outcomes"] = _append_outcome(list(working_state.get("last_outcomes") or []), outcome)
+            await _log_trace(deps, task.task_id, "act", f"{decision.action}_{result.status}",
+                             [ref], {"code": result.code}, t0)
+            patch.update(_post_dialogue_meta({**working_state, **patch}))
+            return patch
+
         if decision.action == "ASK_SELLER" and decision.live_product_id and (decision.attributes or decision.attribute):
             ci = world.cart.get(decision.live_product_id)
             if ci is not None:
@@ -2366,6 +2634,8 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     intent=intent,
                     source_observation_id=src_obs_id,
                     budget_cls="P1",
+                    context_pending=(lambda: deps.inbox_pending() or deps.audio_pending(working_state))
+                    if deps.dialogue_mode == "adaptive" else None,
                 )
                 patch.update(apatch)
                 working_state.update(apatch)
@@ -2471,6 +2741,9 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 return patch
 
         elif decision.action == "ASK_USER":
+            if decision.reason_code == "SELLER_NEEDS_CONTEXT":
+                patch["seller_requests"] = [{**r, "asked_buyer": True} if r["id"] == decision.data["request_id"] else r
+                                            for r in pending_requests(working_state, now)]
             patch["user_question"] = {
                 "question_id": f"uq_{uuid.uuid4().hex[:8]}",
                 "reason_code": decision.reason_code,
@@ -2479,6 +2752,8 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 "data": decision.data,
                 "asked_at": now.isoformat(),
             }
+            if decision.reason_code in ("SELLER_NEEDS_CONTEXT", "PICK_TARGET_PRODUCT", "OVER_BUDGET_OPTIONS", "OUT_OF_QUESTIONS_OPTIONS"):
+                patch["user_question"]["expires_at"] = (now + timedelta(seconds=task.limits.reply_timeout_s)).isoformat()
             if decision.reason_code == "PICK_TARGET_PRODUCT" and decision.data.get("signature"):
                 patch["asked_pick_signature"] = decision.data["signature"]
             elif decision.reason_code == "OVER_BUDGET_OPTIONS" and decision.live_product_id and decision.data.get("total"):
@@ -2504,15 +2779,21 @@ def build_graph(deps: GraphDeps, checkpointer=None):
             current = state.get("status", TaskState.WATCHING)
             next_status = current if current in (TaskState.ORDERED, TaskState.CANCELLED) else TaskState.ENDED
             patch["status"] = next_status
+            if decision.reason_code == "TASK_DEADLINE":
+                patch.update(stopped=True, card=None, user_question=None)
             patch["next_dialogue_at"] = None
             if next_status == TaskState.ENDED and not state.get("order"):
                 # Spec 8.6: summarize why each item was rejected when live ends without an order
-                summary = list(state.get("reasons") or [])
+                summary = [*list(state.get("reasons") or []), decision.reason_code]
                 for lp_id, ev_dict in (state.get("evaluations") or {}).items():
                     ev_reasons = ev_dict.get("reasons") or []
                     if ev_reasons:
                         summary.append(f"{lp_id}:{','.join(ev_reasons)}")
-                patch["reasons"] = summary
+                summary.extend(task.unresolved_requirements)
+                if not state.get("evaluations"):
+                    summary.extend(f"UNVERIFIED:{spec.key}" for spec in task.hard.specs)
+                    summary.append("NO_VERIFIED_OFFER")
+                patch["reasons"] = list(dict.fromkeys(summary))
             await _log_trace(deps, task.task_id, "act", decision.reason_code, [], {"status": str(next_status)}, t0)
             return patch
 
@@ -2524,6 +2805,9 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     for q in (state.get("questions") or [])
                 ]
                 patch["questions"] = updated_qs
+            if state.get("pending_order"):
+                patch["status"] = TaskState.ORDERING
+                return patch
             eff_questions = patch["questions"] if "questions" in patch else (state.get("questions") or [])
             if decision.reason_code == "WAITING_LIVE_START":
                 patch["status"] = TaskState.SCHEDULED

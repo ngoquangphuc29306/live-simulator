@@ -589,6 +589,16 @@ class TaskWorker:
         self.last_speech_at: datetime | None = None
         self.last_speech_text: str | None = None
 
+    def audio_pending(self, state: dict[str, Any], *, include_open_segment: bool = True) -> bool:
+        if self._listener is None:
+            return False
+        progress = self._listener.progress()
+        if (include_open_segment and progress.vad_open_since is not None) or progress.pending:
+            return True
+        applied = state.get("speech_applied") or {}
+        seq = int(applied.get("seq") or 0) if applied.get("epoch") == progress.epoch else 0
+        return any(emitted > seq for emitted in progress.emitted)
+
     def audio_watermark(self, state: dict[str, Any]) -> datetime | None:
         if self._listener is None:
             return None
@@ -727,6 +737,14 @@ class TaskWorker:
         else:
             self._cancel_timer("deadline")
 
+        buyer_q = state.get("user_question") or {}
+        if buyer_q.get("expires_at"):
+            due = datetime.fromisoformat(buyer_q["expires_at"])
+            self._schedule_timer("buyer_reply", max(0, (due - now).total_seconds()),
+                                 {"type": "BUYER_REPLY_TIMEOUT", "question_id": buyer_q["question_id"]}, due_at=due)
+        else:
+            self._cancel_timer("buyer_reply")
+
         # 2. Question timeout timers (uses Question.deadline so wait_request extensions reschedule cleanly)
         active_q_keys: set[str] = set()
         for q in state.get("questions") or []:
@@ -758,6 +776,7 @@ class TaskWorker:
             payment_info = (pending_order or {}).get("payment") if isinstance(pending_order, dict) else None
             if (
                 isinstance(pending_order, dict)
+                and not state.get("stopped")
                 and pending_order.get("payment_method") == "MoMo"
                 and isinstance(payment_info, dict)
                 and payment_info.get("status") == "PENDING"
@@ -1225,6 +1244,8 @@ class Supervisor:
             dialogue_mode=self.dialogue_mode,
             now=self._now,
         )
+        deps.transcript_pending = lambda state: worker.audio_pending(state, include_open_segment=False)
+        deps.audio_pending = worker.audio_pending
         deps.audio_watermark = worker.audio_watermark
         deps.inbox_pending = worker.inbox.pending
         self._workers[task.task_id] = worker

@@ -246,7 +246,14 @@ class AgentApiClient:
             retry=False,
             json=body,
         )
-        return Order.model_validate(data)
+        return self._receipt(data)
+
+    @staticmethod
+    def _receipt(data: dict) -> Order:
+        try:
+            return Order.model_validate(data)
+        except ValueError as exc:
+            raise PlatformError("ORDER_RECEIPT_UNVERIFIED", 502) from exc
 
     async def get_order_by_operation(self, operation_id: str) -> Order | None:
         try:
@@ -256,7 +263,7 @@ class AgentApiClient:
             if e.status == 404 and e.code == "NOT_FOUND":
                 return None
             raise
-        return Order.model_validate(data)
+        return self._receipt(data)
 
     async def get_order(self, order_id: str) -> Order:
         return Order.model_validate(await self._request("GET", f"/orders/{order_id}"))

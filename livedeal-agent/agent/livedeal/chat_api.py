@@ -542,7 +542,7 @@ def register_chat_routes(
                     .where(Task.task_id == task_id)
                 )
             ).first()
-        if row is None or row[1] != grant.account_id:
+        if row is None or row[0].grant_id != grant.id or "order" not in grant.scopes:
             raise ApiError(404, "TASK_NOT_FOUND", "Không tìm thấy task của tài khoản này")
         task_row = row[0]
 
@@ -726,6 +726,8 @@ def register_chat_routes(
                 if task_id:
                     async with db.session() as s:
                         task_row = await s.get(Task, task_id)
+                        if task_row is None or task_row.grant_id != grant.id:
+                            return
                         traces = (
                             await s.scalars(
                                 select(Trace)

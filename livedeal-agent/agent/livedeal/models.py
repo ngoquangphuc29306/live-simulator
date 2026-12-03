@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictFloat, StrictStr
 from pydantic.alias_generators import to_camel
 
 
@@ -14,7 +14,7 @@ class Wire(BaseModel):
 class SpecConstraint(Wire):
     key: str
     op: Literal[">=", "<=", ">", "<", "==", "in"]
-    value: float | str | list[str]
+    value: StrictFloat | StrictStr | list[StrictStr]
 
 
 class ProductQuery(Wire):
@@ -39,7 +39,10 @@ class Permissions(Wire):
 
 
 class Limits(Wire):
-    max_questions: int = 3
+    reply_cooldown_s: int = Field(default=3, ge=0)
+    max_questions: int = Field(default=3, ge=0)
+    max_mission_questions: int | None = Field(default=None, ge=0, le=32)
+    max_objective_attempts: int = Field(default=2, ge=1, le=4)
     question_cooldown_s: int = 30
     question_cooldown_after_answer_s: int = 5
     reply_timeout_s: int = 60
@@ -49,7 +52,34 @@ class Limits(Wire):
     over_budget_ask_margin_pct: float = 0.20
 
 
+class CandidateBuyerFact(Wire):
+    content: str = Field(min_length=1, max_length=180)
+    quote: str = Field(min_length=1, max_length=240)
+    kind: Literal["explicit", "inferred"] = "explicit"
+
+
+class BuyerFact(CandidateBuyerFact):
+    fact_id: str
+    provenance: Literal["request", "buyer", "legacy"]
+    public_text: str | None = Field(default=None, max_length=150)
+
+
+class PaymentDelegation(Wire):
+    method: Literal["COD", "MoMo"]
+    max_amount_vnd: int = Field(gt=0)
+    expires_at: AwareDatetime
+    revoked: bool = False
+
+    def permits(self, method: str, total: int, now: datetime) -> bool:
+        return not self.revoked and self.method == method and 0 < total <= self.max_amount_vnd and now < self.expires_at
+
+
 class ShoppingTask(Wire):
+    payment_delegation: PaymentDelegation | None = None
+    buyer_facts: list[BuyerFact] = Field(default_factory=list, max_length=32)
+    unresolved_requirements: list[str] = Field(default_factory=list)
+
+    shared_household_size: int | None = Field(default=None, ge=1, le=99, strict=True)
     task_id: str
     live_id: str
     shop_id: str | None = None
@@ -223,19 +253,32 @@ class Quote(Wire):
     lines: list[QuoteLine] = Field(default_factory=list)
 
 
+QuestionIntent = Literal["ask", "clarify", "reask_with_name", "answer_seller", "resolve_reference", "follow_up", "request_recommendation"]
+
+
 class Question(Wire):
     question_id: str
     live_product_id: str
     attribute: str
     attributes: list[str] = Field(default_factory=list)
     text: str
+    reply_to_speech_id: str | None = None
+    answered_attributes: list[str] = Field(default_factory=list)
     comment_id: str | None = None
     asked_at: datetime
     status: Literal["waiting", "answered", "timeout"] = "waiting"
-    kind: Literal["ask", "clarify", "reask_with_name"] = "ask"
+    kind: QuestionIntent = "ask"
     source_observation_id: str | None = None
     reply_deadline: datetime | None = None
     extended: bool = False
+
+    def record_answers(self, attributes: set[str]) -> "Question":
+        requested = set(self.attributes or [self.attribute])
+        answered = set(self.answered_attributes) | (requested & attributes)
+        return self.model_copy(update={
+            "answered_attributes": sorted(answered),
+            "status": "answered" if requested <= answered else "waiting",
+        })
 
     def deadline(self, reply_timeout_s: int) -> datetime:
         if self.reply_deadline is not None:
@@ -320,7 +363,7 @@ class InboxItem(Wire):
 
 
 class Decision(Wire):
-    action: Literal["STOP", "WAIT", "ASK_SELLER", "ASK_USER", "PROPOSE", "PLACE_ORDER", "NOTIFY"]
+    action: Literal["STOP", "WAIT", "ASK_SELLER", "ANSWER_SELLER", "DISCUSS_PRODUCT", "ASK_USER", "PROPOSE", "PLACE_ORDER", "NOTIFY"]
     live_product_id: str | None = None
     attribute: str | None = None
     attributes: list[str] = Field(default_factory=list)
