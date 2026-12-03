@@ -34,7 +34,7 @@ from livedeal.constraints import _words
 from livedeal.db import BuyerPreference, ChatMessage, ChatSession, Database, Grant, LearnedOrder, Task, account_task
 from livedeal.llm import KNOWN_SPEC_KEYS, LlmProtocol, _format_categories_hint, parse_request_flexible
 from livedeal.money import clean_price_artifacts, extract_money_amounts_vnd, parse_price_bounds, price_limits
-from livedeal.buyer_context import grounded_candidates
+from livedeal.buyer_context import authorize_context, grounded_candidates
 from livedeal.models import (
     CandidateBuyerFact,
     BuyerPreferences,
@@ -113,7 +113,11 @@ def _draft_signature(draft: dict) -> str:
 
 
 class ChatTurnIntent(BaseModel):
-    buyer_facts: list[CandidateBuyerFact] = Field(default_factory=list, max_length=16)
+    buyer_facts: list[CandidateBuyerFact] = Field(default_factory=list, max_length=16, description=(
+        "Extract short, independently meaningful verbatim shopping preferences and uses from the current "
+        "buyer message only, including free-form requirements. Mark safe explicit fragments shopping_context=true. "
+        "Exclude amounts, identity, personal circumstances and contact information; do not copy the full request."
+    ))
     unresolved_requirements: list[str] = Field(default_factory=list, max_length=16)
     intent: Literal[
         "discover_lives",
@@ -1783,7 +1787,12 @@ class ChatOrchestrator:
             label = "Tự động đặt COD khi đạt" if mode == "auto_order" else "Hỏi bạn xác nhận trước khi đặt"
             return await self._reply_draft_summary(sid, draft, grant, prefix=f"Đã đổi cách chốt sang: **{label}**.")
 
+        if action_type == "review_hunt":
+            return await self._reply_draft_summary(sid, draft, grant, prefix="Xem lại quyền cho nhiệm vụ này.")
+
         if action_type == "start_hunt":
+            if payload.get("draftSignature") and payload["draftSignature"] != _draft_signature(draft):
+                return await self._reply_draft_summary(sid, draft, grant, prefix="Xác nhận lại bản nháp hiện tại.")
             if (draft.get("closeMode") == "auto_order" and (payload.get("permissions") or {}).get("placeOrder") is True
                     and payload.get("draftSignature") != _draft_signature(draft)):
                 return await self._reply_draft_summary(sid, draft, grant, prefix="Xác nhận lại ủy quyền cho bản nháp hiện tại.")
@@ -2179,9 +2188,12 @@ class ChatOrchestrator:
         uq = (active_state or {}).get("question_for_user") or {}
         if (uq.get("reason_code") == "SELLER_NEEDS_CONTEXT" and 0 < len(text.strip()) <= 150
                 and intent.intent in ("configure_or_hunt", "help")):
-            return await self.append_message(sid, "assistant", f"Cho phép gửi nguyên văn câu này cho shop? «{text.strip()}»",
-                actions=[{"label": "Cho phép chia sẻ", "style": "primary", "actionType": "answer_prompt",
-                          "payload": {"taskId": active_tid, "questionId": uq["question_id"], "publicReply": text.strip()}}])
+            fragments = [f.quote for f in grounded_candidates(text, intent.buyer_facts) if f.shopping_context]
+            reply = fragments[0] if fragments and "live.comment" in grant.scopes else ""
+            return await self._handle_action(
+                session_row, grant, client, "answer_prompt",
+                {"taskId": active_tid, "questionId": uq["question_id"], "publicReply": reply},
+            )
         if intent.intent == "update_running_task":
             return await self._handle_action(
                 session_row, grant, client, "update_budget",
@@ -2189,7 +2201,7 @@ class ChatOrchestrator:
             )
 
         if intent.intent == "start_hunt":
-            return await self._start_hunt_from_draft(session_row, draft, grant, client)
+            return await self._reply_draft_summary(sid, draft, grant, prefix="Xem lại quyền cho nhiệm vụ này.")
 
         if intent.intent == "discover_lives":
             return await self._do_discover_lives(
@@ -2575,7 +2587,7 @@ class ChatOrchestrator:
             if len(set(parsed.product_objectives)) > 1:
                 return await self.append_message(sid, "assistant", "Bạn muốn săn món nào trước: "
                                                  + ", ".join(parsed.product_objectives) + "?")
-            buyer_facts = parsed.buyer_facts
+            buyer_facts = [*grounded_candidates(text, intent.buyer_facts), *parsed.buyer_facts]
             unresolved = parsed.unresolved_requirements
             parsed_query = parsed.product_query
             parsed_category = parsed.category
@@ -2661,7 +2673,7 @@ class ChatOrchestrator:
                     actions.append({
                         "label": "🚀 Săn theo tiêu chí trong live này",
                         "style": "ghost",
-                        "actionType": "start_hunt",
+                        "actionType": "review_hunt",
                         "payload": {},
                     })
                 budget_part = f" (ngân sách ≤ {money(draft['maxTotalVnd'])})" if draft.get("maxTotalVnd") else ""
@@ -2762,7 +2774,8 @@ class ChatOrchestrator:
         return await self.append_message(
             session_id, "assistant",
             f"{prefix} {plan}Bạn có thể nhắn thêm điều kiện trước khi bắt đầu. "
-            f"Khi bắt đầu, bạn cho phép Agent hỏi shop và đặt đơn theo chế độ đã chọn, tối đa {money(budget)} trong 60 phút.",
+            f"Khi bắt đầu, Mo:Live có thể chia sẻ nhu cầu dùng và sở thích sản phẩm bạn đã nêu với shop "
+            f"trong nhiệm vụ này. Ngân sách được giữ riêng. Quyền đặt đơn theo chế độ đã chọn, tối đa {money(budget)} trong 60 phút.",
             cards=[_draft_card(draft)],
             actions=actions,
         )
@@ -2811,7 +2824,8 @@ class ChatOrchestrator:
                         "label": "Vẫn săn (hỏi xác nhận trước khi đặt)",
                         "style": "primary",
                         "actionType": "start_hunt",
-                        "payload": {"acknowledgeCustomNotes": True},
+                        "payload": {"acknowledgeCustomNotes": True, "permissions": consent or {},
+                                    "paymentMethod": payment_method, "draftSignature": _draft_signature(draft)},
                     },
                     {
                         "label": "Đổi yêu cầu",
@@ -2877,6 +2891,7 @@ class ChatOrchestrator:
             permissions=perms,
             interactive_mode=True,
         )
+        authorize_context(task)
         stored = task.model_dump(mode="json", by_alias=True) | {
             "clarifications": [],
             "customNotes": custom_notes,

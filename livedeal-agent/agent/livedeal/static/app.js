@@ -67,18 +67,15 @@ function render() {
   })
   $('conditions').textContent = [view.candidate && `Ứng viên: ${view.candidate}`, conditions.join(' · ')].filter(Boolean).join(' — ')
 
-  const facts = view.task?.buyerFacts || []
+  const facts = (view.task?.buyerFacts || []).filter(fact => fact.publicText)
   $('disclosures').hidden = !facts.length || FINISHED.includes(view.status)
   $('fact-list').replaceChildren(...facts.map(fact => {
-    const shared = fact.publicText
-    const row = listItem(shared || fact.content)
+    const row = listItem(fact.publicText)
     const button = Object.assign(document.createElement('button'), {
-      type: 'button', className: 'ghost', textContent: shared ? 'Thu hồi chia sẻ' : 'Duyệt câu chia sẻ',
+      type: 'button', className: 'ghost', textContent: 'Thu hồi chia sẻ',
     })
     button.onclick = () => {
-      const text = shared ? null : window.prompt('Shop sẽ nhận đúng nội dung bạn duyệt', fact.content)
-      if (!shared && !text?.trim()) return
-      run(button, () => api(`/tasks/${taskId}/buyer-facts/${encodeURIComponent(fact.factId)}`, {public_text: text}, 'PUT'))
+      run(button, () => api(`/tasks/${taskId}/buyer-facts/${encodeURIComponent(fact.factId)}`, {public_text: null}, 'PUT'))
     }
     row.append(button)
     return row

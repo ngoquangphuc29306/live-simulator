@@ -24,7 +24,7 @@ from sqlalchemy import select
 from livedeal.config import Settings
 from livedeal.db import Database, Grant, Task, Trace, TraceLogger, account_task
 from livedeal.gateway import ATTRIBUTE_LABEL
-from livedeal.buyer_context import buyer_statement, task_facts
+from livedeal.buyer_context import authorize_context, buyer_statement, task_facts
 from livedeal.models import BuyerFact, Limits, PaymentDelegation, HardConstraints, Permissions, ProductQuery, ShoppingTask, SpecConstraint
 from livedeal.platform_client import AgentApiClient, PlatformError
 
@@ -814,6 +814,7 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
 
             shopping = ShoppingTask.model_validate(task.task)
             check_grant(shopping.permissions, shopping.hard.max_total_vnd, shopping.close_mode, grant)
+            authorize_context(shopping)
             deadline = task.task.get("deadlineAt")
             opts = task.task.get("scenarioOptions") or {}
             deadline_dt = datetime.fromisoformat(deadline) if deadline else None
@@ -831,7 +832,9 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             else:
                 await runtime.start(shopping, grant.id, deadline_dt)
             async with db.session.begin() as s:
-                (await s.get(Task, task_id)).status = "WATCHING"
+                started = await s.get(Task, task_id)
+                started.task = {**started.task, "buyerFacts": shopping.model_dump(mode="json", by_alias=True)["buyerFacts"]}
+                started.status = "WATCHING"
         return {"taskId": task_id}
 
     async def act(task_id: str, grant: Grant, payload: dict):

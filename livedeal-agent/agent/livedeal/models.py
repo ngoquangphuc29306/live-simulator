@@ -54,6 +54,11 @@ class Limits(Wire):
 
 
 class CandidateBuyerFact(Wire):
+    shopping_context: bool = Field(default=False, description=(
+        "True only for a minimal verbatim phrase explicitly stating a non-sensitive product preference, "
+        "purpose, quantity or requirement. Preserve negation. False for inferred facts, private details, "
+        "financial limits, identity, credentials, health, addresses, employers or contact details."
+    ))
     content: str = Field(min_length=1, max_length=180)
     quote: str = Field(min_length=1, max_length=240)
     kind: Literal["explicit", "inferred"] = "explicit"

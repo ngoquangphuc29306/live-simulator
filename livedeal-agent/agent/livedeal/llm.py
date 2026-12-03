@@ -70,6 +70,8 @@ def _build_parse_system(available_categories: list[Any] | None, *, include_budge
     cat_rule = _format_categories_hint(available_categories) + (
         "\nTrích buyer_facts về hoàn cảnh hoặc nhu cầu, có quote nguyên văn từ yêu cầu. "
         "Phân biệt explicit với inferred. Không đưa giá, tài khoản, liên hệ hay địa chỉ vào fact. "
+        "Đánh dấu shopping_context cho cụm nguyên văn ngắn về cách dùng, sở thích hoặc yêu cầu mua sắm "
+        "không nhạy cảm mà người mua nói rõ. Giữ từ phủ định. Không chép toàn bộ yêu cầu. "
         "Đưa điều kiện bắt buộc chưa thể kiểm tra bằng spec chuẩn vào unresolved_requirements."
     )
     cat_rule += (

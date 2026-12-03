@@ -7,7 +7,11 @@ from sqlalchemy import select
 
 from livedeal.chat_orchestrator import ChatOrchestrator, ChatTurnIntent
 from livedeal.db import ChatSession, Grant, Task
-from livedeal.models import SpecConstraint
+from livedeal.models import CandidateBuyerFact, SpecConstraint
+from livedeal.gateway import ToolGateway
+from livedeal.dialogue_memory import public_facts
+from tests.fakes import FakeLlm
+from tests.test_gateway import T0, make_state
 from tests.test_console_api import db
 from tests.test_recommender_and_chat import FakeChatRuntime, LIVE1, _seeded_platform
 
@@ -66,6 +70,38 @@ async def test_two_objectives_need_a_choice_before_start(shopping):
         intent="configure_or_hunt", product_objectives=["thước kẹp", "áo mưa"]))
     assert "món nào trước" in result["messages"][-1]["text"] and not result["draft"]
     assert not shopping[0].runtime.started
+
+
+async def test_mission_consent_enables_grounded_shop_reply(shopping):
+    orch, grant, platform = shopping
+    grant.scopes = ["live.read", "live.comment"]
+    for lp, item in platform.items.items():
+        platform.items[lp] = item.model_copy(update={"name": "Wide shoulder tote bag", "price": 150000})
+    request = "I need a wide shoulder tote bag for work, with a total budget of 330,000 VND."
+    result = await say(shopping, request, ChatTurnIntent(
+        intent="discover_products", query="tote bag", category="Bags", budget_vnd=330000,
+        buyer_facts=[CandidateBuyerFact(content="intended use", quote="for work", shopping_context=True)],
+    ))
+    product = next(c for c in result["messages"][-1]["cards"] if c["type"] == "product_card")
+    action = product["actions"][0]
+    summary = await orch.handle_turn("s", grant, platform, action={"type": action["actionType"], "payload": action["payload"]})
+    message = summary["messages"][-1]
+    assert "chia sẻ" in message["text"]
+    start = next(a for a in message["actions"] if a["actionType"] == "start_hunt")
+    await orch.handle_turn("s", grant, platform, action={"type": "start_hunt", "payload": start["payload"]})
+    task, = orch.runtime.started
+    assert task.permissions.ask_seller and not task.permissions.place_order
+    state = make_state(platform, task)
+    lp = task.product.target_live_product_id
+    fact_id, = public_facts(state)
+    state["seller_requests"] = [{"id": "turn/0", "speech_id": "turn", "at": T0.isoformat(),
+                                 "quote": "Is it for work or leisure?", "fact_ids": [fact_id], "product": lp,
+                                 "semantic_request": True}]
+    reviewer = FakeLlm({"review_public_dialogue_v1": {"relevant_ids": [fact_id], "inquiry_allowed": False}})
+    result, _ = await ToolGateway(platform, llm=reviewer, now=lambda: T0).answer_seller(
+        state, lp, "turn/0", context_pending=lambda: False, fact_ids=[fact_id])
+    assert result.status == "SUCCESS"
+    assert platform.comments[-1]["text"] == "for work"
 
 
 async def test_concurrent_confirm_first_starts_admit_one_task(shopping):

@@ -1564,7 +1564,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                             ]
                             patch["touched_ids"] = [obs_lp]
                             reason_code = "APPROX_FACT_REASK"
-                elif uq_reason == "SELLER_NEEDS_CONTEXT" and payload.get("public_reply"):
+                elif uq_reason == "SELLER_NEEDS_CONTEXT" and task.permissions.ask_seller and payload.get("public_reply"):
                     fact = buyer_statement(payload["public_reply"])
                     owned = task_facts(task)
                     if len(owned) < 32 or fact.fact_id in owned:
