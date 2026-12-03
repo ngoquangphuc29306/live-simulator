@@ -16,6 +16,8 @@ from typing import Any, Literal, TypedDict
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 
+from livedeal.dialogue_memory import outgoing, pending_requests, public_facts
+from livedeal.buyer_context import buyer_statement, task_facts
 from livedeal.config import Settings
 from livedeal.constraints import evaluate as evaluate_constraints
 from livedeal.context import build_dialogue_context, plan_dialogue
@@ -37,6 +39,7 @@ from livedeal.models import (
     WorldModel,
 )
 from livedeal.perception import (
+    _named_items_in_text,
     apply_event,
     apply_snapshot,
     extract_seller_observations,
@@ -45,6 +48,8 @@ from livedeal.perception import (
     merge_fact,
     resolve_product,
     should_understand,
+    transcript_turn,
+    dialogue_quote_sources,
     switched_pin_with_open_question,
     understand_seller_turn,
     verify_understanding,
@@ -86,6 +91,7 @@ ALLOWED_MSGPACK_MODULES = [
     for name in (
         "ApproxObservation",
         "BuyerPreferences",
+        "BuyerFact",
         "CartItem",
         "ConfirmCard",
         "Creator",
@@ -132,6 +138,11 @@ class AgentState(TypedDict, total=False):
     status: TaskState
     world: WorldModel
     facts: list[Fact]
+    seller_requests: list[dict[str, Any]]
+    seller_commitments: list[dict[str, Any]]
+    agent_comments: list[dict[str, Any]]
+    open_question_count: int
+    last_seller_reply: dict[str, str] | None
     questions: list[Question]
     card: ConfirmCard | None
     user_question: dict[str, Any] | None
@@ -200,6 +211,8 @@ class GraphDeps:
     audio_watermark: Callable[[dict[str, Any]], datetime | None] = lambda _s: None
     audio_mode: Literal["off", "on"] = "off"
     dialogue_mode: Literal["legacy", "shadow", "adaptive"] = "legacy"
+    transcript_pending: Callable[[dict[str, Any]], bool] = lambda _s: False
+    audio_pending: Callable[[dict[str, Any]], bool] = lambda _s: False
     inbox_pending: Callable[[], int] = lambda: 0
     llm_budget_capacity: int = 30
     llm_budget_refill_per_min: float = 4.0
@@ -706,6 +719,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 "gap": speech.gap,
                 "gap_reason": speech.gap_reason,
             }
+            log_entry["turn_segments"] = transcript_turn(prev_speech_log, log_entry)
             speech_log = [*prev_speech_log, log_entry][-SPEECH_LOG_MAX:]
             patch["speech_log"] = speech_log
             if not prev_speech_log and state.get("recent_speech") and not speech.gap:
@@ -716,6 +730,8 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 ][-5:]
 
             if speech.gap:
+                patch["seller_requests"] = []
+                patch["seller_commitments"] = []
                 gap_end = _ensure_utc(speech.ended_at)
                 voided = 0
                 voided_lps: set[str] = set()
@@ -833,10 +849,11 @@ def build_graph(deps: GraphDeps, checkpointer=None):
 
                 def _apply_unread_correction_fallback() -> None:
                     nonlocal facts
+                    patch["seller_requests"] = []
                     # When a ConfirmCard depends on seller speech, ANY unread or unparseable seller turn
                     # could be a retraction/correction phrased outside regex heuristics -> invalidate
                     # the card's spoken evidence conservatively so stale evidence can never place an order.
-                    if not (has_speech_backed_card or may_change_a_spec(speech.text)):
+                    if not any(f.source == "seller_speech" and f.status in ("verified", "observed") for f in facts) and not state.get("pending_approx"):
                         return
                     lp_id = resolve_product(world, speech, questions)
                     target_lps: set[str] | None
@@ -854,16 +871,16 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     ]
                     patch["facts"] = facts
                     patch["pending_approx"] = [
-                        o for o in list(state.get("pending_approx") or [])
+                        o for o in patch.get("pending_approx", state.get("pending_approx") or [])
                         if target_lps is not None
                         and (o.get("live_product_id") or o.get("liveProductId")) not in target_lps
                     ]
-                    patch["touched_ids"] = sorted(target_lps) if target_lps is not None else list(world.cart.keys())
+                    patch["touched_ids"] = sorted(set(patch.get("touched_ids") or []) | (target_lps if target_lps is not None else set(world.cart)))
 
                 if priority is None:
                     reason_code = "SPEECH_IGNORED"
                 else:
-                    speech_log[-1] = {**speech_log[-1], "understood_class": priority}
+                    speech_log[-1] = {**speech_log[-1], "understood_class": priority, "turn_state": "unread"}
                     patch["speech_log"] = speech_log
                     llm_calls = int(state.get("llm_calls") or 0)
                     turn_llm_calls = int(patch.get("turn_llm_calls", 0))
@@ -917,12 +934,64 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                             reason_code = "SPEECH_LLM_SKIPPED"
                             _apply_unread_correction_fallback()
                         else:
+                            segments = speech_log[-len(log_entry["turn_segments"]):]
+                            question_ids = dialogue_quote_sources(segments, understanding.seller_question)
+                            commitment_ids = dialogue_quote_sources(segments, understanding.seller_commitment)
+                            speech_log[-1].update({
+                                "seller_question": understanding.seller_question if question_ids else None,
+                                "seller_question_speech_ids": question_ids,
+                                "seller_commitment": understanding.seller_commitment if commitment_ids else None,
+                                "seller_commitment_speech_ids": commitment_ids,
+                                "requested_buyer_info": understanding.requested_buyer_info,
+                                "referenced_products": [lp for lp in understanding.referenced_product_ids if lp in world.cart],
+                                "related_questions": [q.question_id for q in questions if q.question_id in understanding.related_question_ids],
+                                "relevance": understanding.relevance,
+                                "ambiguity": [reason[:100] for reason in understanding.ambiguity],
+                                "addressee": understanding.addressee,
+                                "turn_state": understanding.turn_state,
+                                "intents": sorted({a.kind for a in understanding.acts}),
+                            })
+                            rows = pending_requests(state, now)
+                            refs = understanding.referenced_product_ids or [speech_pin]
+                            known_lp = refs[0] if len(refs) == 1 and refs[0] in world.cart else None
+                            incoming = []
+                            if understanding.turn_state == "complete":
+                                for idx, req in enumerate(understanding.information_requests):
+                                    if (req.addressee or understanding.addressee) != "agent":
+                                        continue
+                                    ids = dialogue_quote_sources(segments, req.quote)
+                                    lp = req.live_product_id or known_lp
+                                    if (not ids or ids != req.speech_ids or lp not in world.cart or (refs and lp not in refs)
+                                            or _named_items_in_text(world, req.quote) - {lp}):
+                                        continue
+                                    rows = [row for row in rows if row["product"] != lp or row["id"] not in req.supersedes]
+                                    incoming.append({"id": f"{speech.speech_id}/{idx}", "speech_id": speech.speech_id,
+                                        "speech_ids": ids, "epoch": speech.epoch, "at": speech.ended_at.isoformat(), "product": lp,
+                                        "quote": req.quote, "meaning": req.meaning, "fact_ids": req.fact_ids,
+                                        "uncertain_fact_ids": req.uncertain_fact_ids, "semantic_request": True})
+                                if (not understanding.information_requests and question_ids and known_lp
+                                        and understanding.addressee == "agent"
+                                        and all(a.addressee in (None, "agent") for a in understanding.acts if a.kind == "question_back")):
+                                    suggested_ids = [understanding.requested_buyer_info] if understanding.requested_buyer_info else []
+                                    incoming.append({"id": speech.speech_id, "speech_id": speech.speech_id,
+                                        "speech_ids": question_ids, "epoch": speech.epoch, "at": speech.ended_at.isoformat(), "product": known_lp,
+                                        "quote": understanding.seller_question, "meaning": understanding.seller_question,
+                                        "fact_ids": suggested_ids})
+                            if understanding.relevance != "irrelevant" and known_lp and understanding.referenced_product_ids:
+                                rows = [row for row in rows if row["product"] == known_lp]
+                            patch["seller_requests"] = [*rows, *incoming][-16:]
+                            if commitment_ids and known_lp:
+                                commitment = {"quote": understanding.seller_commitment, "speech_ids": commitment_ids,
+                                              "product": known_lp, "at": speech.ended_at.isoformat()}
+                                patch["seller_commitments"] = [*state.get("seller_commitments", []), commitment][-8:]
+                            if understanding.turn_state != "complete":
+                                _apply_unread_correction_fallback()
                             eff_needs_confirm = (
                                 Settings().speech_needs_confirm
                                 if deps.speech_needs_confirm is None
                                 else deps.speech_needs_confirm
                             )
-                            existing_approx = list(state.get("pending_approx") or [])
+                            existing_approx = patch.get("pending_approx", state.get("pending_approx") or [])
                             verified = verify_understanding(
                                 understanding,
                                 current=speech,
@@ -953,6 +1022,10 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                                 },
                                 t0,
                             )
+                            if verified.rejected or verified.vetoed:
+                                speech_log[-1]["disputed"] = True
+                                if any(a.kind in ("negate", "correction", "deny", "past") for a in understanding.acts):
+                                    _apply_unread_correction_fallback()
                             if verified.vetoed:
                                 await _log_trace(
                                     deps,
@@ -964,7 +1037,8 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                                     t0,
                                 )
 
-                            touched_set: set[str] = set()
+                            existing_approx = patch.get("pending_approx", existing_approx)
+                            touched_set = set(patch.get("touched_ids") or [])
                             # 1. Safe invalidations (negate / past)
                             if verified.invalidate:
                                 inv_pairs = set(verified.invalidate)
@@ -1018,13 +1092,20 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                             patch["pending_approx"] = updated_approx
 
                             # 4. Questions: answered or extended once (+WAIT_EXTENSION_S)
-                            if verified.answered or verified.extend:
+                            if verified.answered or verified.extend or verified.invalidate:
                                 ans_set = set(verified.answered)
                                 ext_set = set(verified.extend)
                                 updated_qs: list[Question] = []
                                 for q in questions:
+                                    withdrawn = {attr for lp, attr in verified.invalidate if lp == q.live_product_id and (lp, attr) not in extracted_lp_attrs}
+                                    previous_answers = set(q.answered_attributes or ((q.attributes or [q.attribute]) if q.status == "answered" else []))
+                                    if q.status != "timeout" and withdrawn & previous_answers:
+                                        q = q.model_copy(update={"answered_attributes": sorted(previous_answers - withdrawn), "status": "waiting"})
                                     if q.question_id in ans_set and q.status == "waiting":
-                                        updated_qs.append(q.model_copy(update={"status": "answered"}))
+                                        slots = {attr for lp, attr in extracted_lp_attrs if lp == q.live_product_id}
+                                        if not slots and len(q.attributes) <= 1:
+                                            slots.add(q.attribute)
+                                        updated_qs.append(q.record_answers(slots))
                                         touched_set.add(q.live_product_id)
                                     elif q.question_id in ext_set and q.status == "waiting" and not q.extended:
                                         new_dl = q.deadline(task.limits.reply_timeout_s) + timedelta(seconds=WAIT_EXTENSION_S)
@@ -1034,7 +1115,11 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                                 patch["questions"] = updated_qs
 
                             # 5. Carry single-turn proposed_action from understand into dialogue_node
-                            if understanding.next_action is not None:
+                            if not incoming and (understanding.addressee == "other_viewer" or understanding.turn_state == "partial" or understanding.relevance == "irrelevant"):
+                                patch["proposed_action"] = {"type": "ignore"}
+                            elif incoming:
+                                patch["needs_replan"] = True
+                            elif understanding.next_action is not None:
                                 patch["proposed_action"] = understanding.next_action.model_dump(mode="json")
 
                             patch["touched_ids"] = sorted(touched_set)
@@ -1140,7 +1225,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                             q_attrs = set(matched_q.attributes) if matched_q.attributes else {matched_q.attribute}
                             if q_attrs & extracted_attrs:
                                 questions = [
-                                    q.model_copy(update={"status": "answered"}) if q.question_id == matched_q.question_id else q
+                                    q.record_answers(extracted_attrs) if q.question_id == matched_q.question_id else q
                                     for q in questions
                                 ]
                                 patch["questions"] = questions
@@ -1285,7 +1370,14 @@ def build_graph(deps: GraphDeps, checkpointer=None):
             u_type = payload.get("type")
             reason_code = u_type or "USER_ACTION"
 
-            if u_type == "USER_STOPPED":
+            if u_type == "BUYER_DISCLOSURE_CHANGED":
+                owned = task_facts(task)
+                fact = owned.get(payload.get("fact_id"))
+                if fact:
+                    owned[fact.fact_id] = fact.model_copy(update={"public_text": payload.get("public_text")})
+                    patch["task"] = task.model_copy(update={"buyer_facts": list(owned.values())})
+                    patch["needs_replan"] = True
+            elif u_type == "USER_STOPPED":
                 patch["stopped"] = True
                 patch["gate_since"] = None
                 patch["gated_confirm"] = None
@@ -1392,7 +1484,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                             patch["facts"] = [*facts, confirmed_fact]
                             # Close any waiting question for this attribute so agent proceeds immediately
                             patch["questions"] = [
-                                q.model_copy(update={"status": "answered"})
+                                q.record_answers({obs_attr})
                                 if q.status == "waiting" and q.live_product_id == obs_lp
                                 and obs_attr in (q.attributes or [q.attribute])
                                 else q
@@ -1411,6 +1503,15 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                             ]
                             patch["touched_ids"] = [obs_lp]
                             reason_code = "APPROX_FACT_REASK"
+                elif uq_reason == "SELLER_NEEDS_CONTEXT" and payload.get("public_reply"):
+                    fact = buyer_statement(payload["public_reply"])
+                    owned = task_facts(task)
+                    if len(owned) < 32 or fact.fact_id in owned:
+                        owned[fact.fact_id] = fact
+                        patch["task"] = task.model_copy(update={"buyer_facts": list(owned.values())})
+                        patch["seller_requests"] = [{**r, "fact_ids": [fact.fact_id], "uncertain_fact_ids": []} if r["id"] == uq_data.get("request_id") else r
+                                                    for r in pending_requests(state, now)]
+                        patch["needs_replan"] = True
                 elif uq_reason == "OVER_BUDGET_OPTIONS":
                     new_budget = payload.get("max_total_vnd")
                     if isinstance(new_budget, int) and new_budget > 0:
@@ -2353,6 +2454,42 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 }
             return {"next_dialogue_at": None}
 
+        if decision.action in ("ANSWER_SELLER", "DISCUSS_PRODUCT") and decision.live_product_id:
+            ref = decision.data["request_id"]
+            if decision.action == "ANSWER_SELLER":
+                row = next((q for q in pending_requests(working_state, now) if q["id"] == ref), {})
+                # A literal buyer disclosure is stable during a new VAD segment. A follow-up
+                # question or a response to an older turn depends on the current conversation.
+                latest = (working_state.get("speech_log") or [{}])[-1]
+                approved = public_facts(working_state)
+                disclosures = [approved[key] for key in (decision.data["fact_ids"] or row.get("fact_ids", []))
+                               if key in approved]
+                needs_current_turn = (bool(decision.data.get("inquiry"))
+                                      or latest.get("speech_id") != row.get("speech_id")
+                                      or any(_named_items_in_text(world, text) or "?" in text for text in disclosures))
+                pending = deps.audio_pending if needs_current_turn else deps.transcript_pending
+                result, reply_patch = await gateway.answer_seller(
+                    working_state, decision.live_product_id, ref, fact_ids=decision.data["fact_ids"],
+                    message=decision.data.get("message"), inquiry=decision.data.get("inquiry"),
+                    context_pending=lambda: bool(deps.inbox_pending() or pending(working_state)),
+                )
+            else:
+                result, reply_patch = await gateway.discuss_product(
+                    working_state, decision.live_product_id, decision.data,
+                    context_pending=lambda: bool(deps.inbox_pending() or deps.audio_pending(working_state)),
+                )
+            patch.update(reply_patch)
+            if result.status != "SUCCESS":
+                key = decision.data["action_key"]
+                outcome = make_outcome(key, "gateway", result.code or "UNKNOWN", state=working_state,
+                                       now=now, retry_after_s=result.retry_after_s)
+                patch["blocked_actions"] = {**(working_state.get("blocked_actions") or {}), key: outcome}
+                patch["last_outcomes"] = _append_outcome(list(working_state.get("last_outcomes") or []), outcome)
+            await _log_trace(deps, task.task_id, "act", f"{decision.action}_{result.status}",
+                             [ref], {"code": result.code}, t0)
+            patch.update(_post_dialogue_meta({**working_state, **patch}))
+            return patch
+
         if decision.action == "ASK_SELLER" and decision.live_product_id and (decision.attributes or decision.attribute):
             ci = world.cart.get(decision.live_product_id)
             if ci is not None:
@@ -2366,6 +2503,8 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     intent=intent,
                     source_observation_id=src_obs_id,
                     budget_cls="P1",
+                    context_pending=(lambda: deps.inbox_pending() or deps.audio_pending(working_state))
+                    if deps.dialogue_mode == "adaptive" else None,
                 )
                 patch.update(apatch)
                 working_state.update(apatch)
@@ -2471,6 +2610,9 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 return patch
 
         elif decision.action == "ASK_USER":
+            if decision.reason_code == "SELLER_NEEDS_CONTEXT":
+                patch["seller_requests"] = [{**r, "asked_buyer": True} if r["id"] == decision.data["request_id"] else r
+                                            for r in pending_requests(working_state, now)]
             patch["user_question"] = {
                 "question_id": f"uq_{uuid.uuid4().hex[:8]}",
                 "reason_code": decision.reason_code,

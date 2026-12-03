@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from livedeal.attribute_registry import ATTRIBUTES
 from livedeal.models import CartItem, Fact, Quote, ShoppingTask, SpecConstraint
 
 Verdict = Literal["PASS", "FAIL", "UNKNOWN"]
@@ -50,6 +51,9 @@ def _comparable(value) -> float | str:
 
 def _known_value(key: str, item: CartItem, facts: list[Fact]) -> tuple[float | str | None, bool]:
     """(value, conflict). Verified sources that disagree give no value."""
+    definition = ATTRIBUTES.get(key)
+    if definition is None:
+        return None, False
     values = {_comparable(f.value) for f in facts
               if f.live_product_id == item.live_product_id and f.attribute == key
               and f.status == "verified" and f.source in TRUSTED_SOURCES}
@@ -57,7 +61,10 @@ def _known_value(key: str, item: CartItem, facts: list[Fact]) -> tuple[float | s
         values.add(_comparable(item.attributes[key]))
     if len(values) > 1:
         return None, True
-    return (values.pop() if values else None), False
+    value = values.pop() if values else None
+    if definition.value_type == "number" and not isinstance(value, float):
+        return None, False
+    return value, False
 
 
 def _check(constraint: SpecConstraint, actual: float | str) -> Verdict:
@@ -184,6 +191,10 @@ def evaluate(task: ShoppingTask, item: CartItem, facts: list[Fact], quote: Quote
         specs[constraint.key] = max(verdict, specs.get(constraint.key, "PASS"), key=WORST.__getitem__)
     reasons += [f"SPEC_{v}:{k}" for k, v in specs.items() if v != "PASS"]
 
+    if task.unresolved_requirements:
+        specs["unverified_requirement"] = "UNKNOWN"
+        reasons.append("UNVERIFIED_REQUIREMENT")
+
     stock: Verdict = "PASS" if item.stock >= task.quantity else "FAIL"
     if stock == "FAIL":
         reasons.append("OUT_OF_STOCK")
@@ -200,4 +211,4 @@ def evaluate(task: ShoppingTask, item: CartItem, facts: list[Fact], quote: Quote
         soft_met += value is not None and _check(constraint, value) == "PASS"
 
     return Evaluation(category=category, specs=specs, stock=stock, budget=budget, soft_met=soft_met,
-                      missing=[k for k, v in specs.items() if v == "UNKNOWN"], reasons=reasons)
+                      missing=[k for k, v in specs.items() if v == "UNKNOWN" and k != "unverified_requirement"], reasons=reasons)

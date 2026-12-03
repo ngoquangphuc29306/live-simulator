@@ -16,7 +16,7 @@ from livedeal.config import Settings
 from livedeal.gateway import compose_question, question_allowed
 from livedeal.llm import LlmGateway, make_chat_model, parse_request
 from livedeal.models import CartItem, SellerSpeech, TaskState
-from livedeal.perception import extract_seller_facts
+from livedeal.perception import extract_seller_facts, understand_seller_turn
 from livedeal.stt import OpenAiSpeechToText
 from tests.test_scenarios_real_agent import _SCENARIOS_BY_ID, _run_yaml_scenario_on_real_agent
 
@@ -154,3 +154,50 @@ async def test_live_yaml_scenarios_s01_to_s08_with_real_llm(scenario_id: str):
         evals = state["evaluations"]
         assert any(ev["specs"].get("capacity_liter") == "FAIL" for ev in evals.values())
         assert len(fp.comments) == 1
+
+async def test_live_seller_counter_question_refers_to_agent():
+    turn = await understand_seller_turn(
+        _real_gateway(),
+        "Agent vừa hỏi: Shop cho mình hỏi riêng mẫu AF-500 ạ. "
+        "Tên agent là LiveDeal, tên sản phẩm trong giỏ là AF-500.",
+        _speech("Bạn LiveDeal ơi, ý bạn là chiếc đang trên tay chị đấy hả?"),
+    )
+    assert turn is not None
+    assert turn.addressee == "agent"
+    assert any(act.kind == "question_back" for act in turn.acts)
+
+
+@pytest.mark.parametrize("category,product,fact,question", [
+    ("musique", "Pédale de sustain", "Je joue debout sur un sol en bois.",
+     "LiveDeal, sur quel genre de sol allez-vous utiliser cette pédale ?"),
+    ("papeterie", "Carnet à dessin", "Mình vẽ bằng mực cồn.",
+     "LiveDeal ơi, em định dùng chất liệu gì để đi nét trên giấy?"),
+])
+async def test_live_unseen_seller_information_request(category, product, fact, question):
+    from livedeal.buyer_context import buyer_statement
+    from livedeal.context import build_dialogue_context, plan_dialogue
+    from livedeal.dialogue_memory import render_disclosure
+    from livedeal.policy import guard, validate_dialogue_action
+    from tests.test_gateway import AF500_ID, make_state, make_task
+    from tests.fakes import FakePlatform
+    from livedeal.perception import dialogue_quote_sources
+
+    llm = _real_gateway()
+    fp = FakePlatform()
+    approved = buyer_statement(fact)
+    task = make_task().model_copy(update={"buyer_facts": [approved]})
+    state = make_state(fp, task)
+    state["world"].cart[AF500_ID] = fp.items[AF500_ID].model_copy(update={"category": category, "name": product})
+    speech = _speech(question)
+    ctx = build_dialogue_context(state, space=guard(state, now=T0), now=T0, current_speech=speech)
+    understood = await understand_seller_turn(llm, ctx, speech)
+    assert understood is not None and understood.addressee == "agent"
+    quote = understood.information_requests[0].quote if understood.information_requests else understood.seller_question
+    assert dialogue_quote_sources([{"text": question, "speech_id": speech.speech_id}], quote) == [speech.speech_id]
+    state["seller_requests"] = [{"id": "heldout/0", "speech_id": speech.speech_id, "at": T0.isoformat(),
+                                 "quote": quote, "meaning": quote, "product": AF500_ID, "fact_ids": []}]
+    space = guard(state, now=T0)
+    planned = await plan_dialogue(llm, build_dialogue_context(state, space=space, now=T0))
+    decision, rejection = validate_dialogue_action(space, planned, state, now=T0)
+    assert rejection is None and decision.action == "ANSWER_SELLER"
+    assert render_disclosure({approved.fact_id: fact}, decision.data["fact_ids"], decision.data["message"])

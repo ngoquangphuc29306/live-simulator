@@ -30,7 +30,9 @@ from livedeal.console_api import (
 from livedeal.constraints import _words
 from livedeal.db import BuyerPreference, ChatMessage, ChatSession, Database, Grant, LearnedOrder, Task
 from livedeal.llm import KNOWN_SPEC_KEYS, LlmProtocol, _format_categories_hint, extract_money_amounts_vnd, parse_request_flexible
+from livedeal.buyer_context import grounded_candidates
 from livedeal.models import (
+    CandidateBuyerFact,
     BuyerPreferences,
     CartItem,
     Creator,
@@ -71,7 +73,7 @@ Các hành động (intent) hợp lệ:
 - "help": chào hỏi, hỏi cách dùng, hoặc câu chưa rõ ý.
 
 Quy tắc:
-- Với discover_products / configure_or_hunt: trích luôn query (tên món ngắn gọn, giữ mã model nếu có), category (mở, chấp nhận mọi loại sản phẩm), specs/soft (chỉ dùng key thuộc {", ".join(sorted(KNOWN_SPEC_KEYS))} với op thuộc ">=", "<=", ">", "<", "==", "in"), custom_notes (yêu cầu ngoài các key trên), quantity, budget_vnd (số nguyên VND), close_mode.
+- Với discover_products / configure_or_hunt: trích buyer_facts có quote nguyên văn, phân biệt explicit/inferred, điều kiện cứng chưa hỗ trợ vào unresolved_requirements. Trích query (tên món ngắn gọn, giữ mã model nếu có), category (mở, chấp nhận mọi loại sản phẩm), specs/soft (chỉ dùng key thuộc {", ".join(sorted(KNOWN_SPEC_KEYS))} với op thuộc ">=", "<=", ">", "<", "==", "in"), custom_notes (yêu cầu ngoài các key trên), quantity, budget_vnd (số nguyên VND), close_mode.
 - Đặt favorite_only=true nếu người dùng chỉ hỏi về KOL/KOC yêu thích / đang theo dõi của họ.
 - Đặt status_filter="scheduled" nếu chỉ hỏi lịch sắp tới; "live" nếu chỉ hỏi đang phát; "live,scheduled" nếu hỏi chung."""
 
@@ -81,6 +83,8 @@ def _build_chat_intent_system(available_categories: list[Any] | None = None) -> 
 
 
 class ChatTurnIntent(BaseModel):
+    buyer_facts: list[CandidateBuyerFact] = Field(default_factory=list, max_length=16)
+    unresolved_requirements: list[str] = Field(default_factory=list, max_length=16)
     intent: Literal[
         "discover_lives",
         "discover_creators",
@@ -170,6 +174,7 @@ def validate_chat_action(
                 "category": (proposal.category or "").strip() or None,
                 "specs": valid_specs,
                 "soft": valid_soft,
+                "unresolved_requirements": [*proposal.unresolved_requirements, *(s.key for s in proposal.specs if s.key not in KNOWN_SPEC_KEYS)],
                 "custom_notes": list(dict.fromkeys(notes)),
                 "quantity": qty,
                 "budget_vnd": budget,
@@ -2490,6 +2495,8 @@ class ChatOrchestrator:
         # only invoke parse_request_flexible when the proposal came from the offline fallback or lacked specs/category.
         has_structured = bool(intent.specs or intent.soft or intent.category or intent.custom_notes or intent.quantity)
         if has_structured:
+            buyer_facts = grounded_candidates(text, intent.buyer_facts)
+            unresolved = intent.unresolved_requirements
             parsed_query = (intent.query or text).strip()
             parsed_category = intent.category
             parsed_specs = intent.specs
@@ -2504,6 +2511,8 @@ class ChatOrchestrator:
                 intent.budget_vnd,
                 available_categories=available_categories,
             )
+            buyer_facts = parsed.buyer_facts
+            unresolved = parsed.unresolved_requirements
             parsed_query = parsed.product_query
             parsed_category = parsed.category
             parsed_specs = parsed.specs
@@ -2512,6 +2521,10 @@ class ChatOrchestrator:
             parsed_budget = parsed.max_total_vnd
             parsed_qty = parsed.quantity
 
+        facts = {f["fact_id"]: f for f in draft.get("buyerFacts", [])}
+        facts.update({f.fact_id: f.model_dump() for f in buyer_facts})
+        draft["buyerFacts"] = list(facts.values())[-32:]
+        draft["unresolvedRequirements"] = list(dict.fromkeys([*draft.get("unresolvedRequirements", []), *unresolved]))
         # Merge new info into ongoing draft
         if parsed_query and not draft.get("targetLiveProductId"):
             draft["productQuery"] = parsed_query
@@ -2752,6 +2765,8 @@ class ChatOrchestrator:
                 target_live_product_id=draft.get("targetLiveProductId"),
                 target_product_id=draft.get("targetProductId"),
             ),
+            buyer_facts=draft.get("buyerFacts", []),
+            unresolved_requirements=draft.get("unresolvedRequirements", []),
             hard=HardConstraints(max_total_vnd=max_total, specs=specs),
             soft=soft,
             quantity=int(draft.get("quantity") or 1),

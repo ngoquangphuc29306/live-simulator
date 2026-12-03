@@ -8,7 +8,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+from pydantic.json_schema import SkipJsonSchema
 
+from livedeal.attribute_registry import ATTRIBUTES
 from livedeal.config import Settings
 from livedeal.constraints import _comparable, _words
 from livedeal.llm import KNOWN_SPEC_KEYS, LlmProtocol, call_llm_json
@@ -141,6 +143,9 @@ _EXACT_UNIT_MAP: dict[str, tuple[str, float]] = {
     "gigabyte": ("storage_gb", 1.0),
     "tb": ("storage_gb", 1024.0),
     "terabyte": ("storage_gb", 1024.0),
+}
+SPEECH_SPEC_KEYS = frozenset(key for key, d in ATTRIBUTES.items() if d.value_type == "choice") | {
+    key for key, _factor in _EXACT_UNIT_MAP.values()
 }
 _ASCII_ONLY_UNIT_MAP: dict[str, tuple[str, float]] = {
     "ky": ("weight_kg", 1.0),
@@ -1206,7 +1211,7 @@ async def extract_seller_observations(
     for ef in res.facts:
         if ef.certainty == "negated":
             continue
-        if ef.attribute not in KNOWN_SPEC_KEYS:
+        if ef.attribute not in SPEECH_SPEC_KEYS:
             continue
 
         norm_quote = _norm_ws(ef.quote).strip(" .,!?;…")
@@ -1324,7 +1329,7 @@ def merge_fact(
         and f.status in ("observed", "verified")
     ]
     matching_other_utterance = any(
-        _comparable(f.value) == new_comp and f.evidence_event_id != new.evidence_event_id
+        _comparable(f.value) == new_comp and set(f.evidence_event_id.split("+")).isdisjoint(new.evidence_event_id.split("+"))
         for f in prior_same_attr
     )
     same_utterance = any(f.evidence_event_id == new.evidence_event_id for f in prior_same_attr)
@@ -1401,7 +1406,11 @@ SpeechActKind = Literal[
 ]
 
 
+Addressee = Literal["agent", "audience", "other_viewer", "unclear"]
+
+
 class SpeechAct(BaseModel):
+    addressee: Addressee | None = None
     kind: SpeechActKind
     live_product_id: str | None = None
     attribute: str | None = None
@@ -1412,7 +1421,29 @@ class SpeechAct(BaseModel):
     answers_question_id: str | None = None
 
 
+class InformationRequest(BaseModel):
+    addressee: Addressee | None = None
+    uncertain_fact_ids: list[str] = Field(default_factory=list, max_length=4)
+
+    meaning: str = Field(min_length=1, max_length=180)
+    quote: str = Field(min_length=1, max_length=240)
+    speech_ids: list[str] = Field(default_factory=list, max_length=3)
+    fact_ids: list[str] = Field(default_factory=list, max_length=4)
+    live_product_id: str | None = None
+    supersedes: list[str] = Field(default_factory=list, max_length=4)
+
+
 class SpeechUnderstanding(BaseModel):
+    information_requests: list[InformationRequest] = Field(default_factory=list, max_length=6, description="One per distinct information request, including other recipients, each with verbatim quote, segment IDs, and relevant PUBLIC fact IDs, even if no answer exists.")
+    addressee: Addressee = "unclear"
+    turn_state: Literal["complete", "partial", "ambiguous"] = "complete"
+    relevance: Literal["relevant", "possibly_relevant", "irrelevant"] = "possibly_relevant"
+    referenced_product_ids: list[str] = Field(default_factory=list, max_length=8)
+    related_question_ids: list[str] = Field(default_factory=list, max_length=8)
+    seller_question: str | None = Field(default=None, max_length=200)
+    seller_commitment: str | None = Field(default=None, max_length=200)
+    requested_buyer_info: SkipJsonSchema[str | None] = None  # Older model responses and checkpoints.
+    ambiguity: list[str] = Field(default_factory=list, max_length=4)
     acts: list[SpeechAct]
     next_action: ProposedAction | None = None
 
@@ -1432,6 +1463,8 @@ class VerifiedTurn(BaseModel):
 UNDERSTAND_SELLER_SYSTEM = f"""Bạn là bộ hiểu lời nói người bán livestream theo ngữ cảnh hội thoại và đề xuất hành động giao tiếp tiếp theo dạng JSON.
 
 Thông số kỹ thuật hợp lệ (attribute): {", ".join(sorted(KNOWN_SPEC_KEYS))}.
+Agent trong phòng là LiveDeal. Xác định riêng addressee cho từng act và information_request, theo người được gọi, sản phẩm, câu hỏi và comment LiveDeal thực sự đã gửi. Không gán cả lượt cho cùng một người khi seller chuyển đối tượng. Nếu không phân biệt được thì dùng unclear. Trường addressee cấp lượt tóm tắt đối tượng nếu nhất quán. other_viewer là một người xem khác. turn_state=partial khi câu còn dang dở, ambiguous khi chưa rõ đối tượng hay ý nghĩa. Phân biệt trả lời một phần câu hỏi nhiều thông số với câu nói dang dở.
+seller_question và seller_commitment chép nguyên văn từ câu kết thúc ở đoạn hiện tại, có thể nối các đoạn liền kề cùng lượt bằng một dấu cách. Với từng câu hỏi của seller, kể cả cho người khác, trả information_requests riêng: nghĩa, quote nguyên văn, speech_ids, mã sản phẩm và fact_ids công khai trả lời đúng phần đang hỏi; mục chưa chắc để riêng trong uncertain_fact_ids. Câu hỏi seller không cấp quyền công bố fact. Chỉ dùng supersedes khi câu mới thay thế câu hỏi cũ. Không suy đoán dữ kiện hay quyền chia sẻ.
 Các loại hành vi lời nói (kind):
 - assert: khẳng định rõ thông số kỹ thuật của sản phẩm đang nói tới.
 - approx: nêu thông số dạng ước lượng, không chắc chắn.
@@ -1497,6 +1530,38 @@ async def understand_seller_turn(
         SpeechUnderstanding,
         before_request=before_request,
     )
+
+
+def dialogue_quote_sources(segments: list[dict[str, Any]], quote: str | None) -> list[str]:
+    """Ground a quote in the shortest suffix of this turn touching the current transcript."""
+    if not quote or not segments:
+        return []
+    texts = [entry["text"].strip() for entry in segments]
+    for start in reversed(range(len(texts))):
+        span = " ".join(texts[start:])
+        offset = span.rfind(quote)
+        if offset >= 0 and offset + len(quote) > len(span) - len(texts[-1]):
+            return [entry["speech_id"] for entry in segments[start:]]
+    return []
+
+
+def transcript_turn(previous: list[dict[str, Any]], segment: dict[str, Any]) -> list[str]:
+    """Keep the identity of a partial turn across at most three adjacent transcripts."""
+    ids = [segment["speech_id"]]
+    if not previous or segment.get("gap"):
+        return ids
+    last = previous[-1]
+    if last.get("turn_state") != "partial" or last.get("gap"):
+        return ids
+    if not segment.get("epoch") or last.get("epoch") != segment["epoch"]:
+        return ids
+    if last.get("seq") is None or segment.get("seq") != last["seq"] + 1:
+        return ids
+    if last.get("pinned_live_product_id") != segment.get("pinned_live_product_id"):
+        return ids
+    gap = (_to_utc(segment["started_at"]) - _to_utc(last["ended_at"])).total_seconds()
+    prior = last.get("turn_segments") or [last["speech_id"]]
+    return [*prior, *ids] if abs(gap) <= JOIN_GAP_S and len(prior) < 3 else ids
 
 
 def _to_utc(dt: datetime | str) -> datetime:
@@ -1633,7 +1698,9 @@ def verify_understanding(
         for prev_t, next_t in zip(turns, turns[1:]):
             if prev_t["gap"] or next_t["gap"]:
                 return [], "", "", 0, 0, TURNS_NOT_ADJACENT
-            if prev_t["epoch"] is not None and next_t["epoch"] is not None and prev_t["epoch"] != next_t["epoch"]:
+            if not prev_t["epoch"] or prev_t["epoch"] != next_t["epoch"]:
+                return [], "", "", 0, 0, TURNS_NOT_ADJACENT
+            if prev_t["seq"] is None or next_t["seq"] != prev_t["seq"] + 1:
                 return [], "", "", 0, 0, TURNS_NOT_ADJACENT
             gap_s = (next_t["started_at"] - prev_t["ended_at"]).total_seconds()
             if gap_s > JOIN_GAP_S or gap_s < -JOIN_GAP_S:
@@ -1764,6 +1831,16 @@ def verify_understanding(
     candidate_facts: list[tuple[int, SpeechAct, str, str, float | str, int, int, str, Question | None]] = []
 
     for idx, act in enumerate(u.acts):
+        unresolved = (
+            (act.addressee or u.addressee) == "other_viewer"
+            or act.addressee == "unclear"
+            or u.turn_state != "complete"
+            or u.relevance == "irrelevant"
+            or (u.referenced_product_ids and act.live_product_id and act.live_product_id not in u.referenced_product_ids)
+        )
+        if unresolved and act.kind not in ("negate", "past"):
+            out.rejected.append((idx, "UNRESOLVED_DIALOGUE"))
+            continue
         if act.kind in ("question_back", "hypothetical", "unrelated"):
             continue
 
@@ -1865,7 +1942,7 @@ def verify_understanding(
 
         # --- negate (no replacement / broad retraction) / past / unmatched deny -> safe invalidation only ---
         if act.kind in ("negate", "past", "deny"):
-            if act.attribute is not None and act.attribute not in KNOWN_SPEC_KEYS:
+            if act.attribute is not None and act.attribute not in SPEECH_SPEC_KEYS:
                 out.rejected.append((idx, UNKNOWN_ATTRIBUTE))
                 continue
 
@@ -1950,7 +2027,7 @@ def verify_understanding(
             continue
 
         # Remaining acts require a valid KNOWN_SPEC_KEYS attribute and attributable product
-        if not act.attribute or act.attribute not in KNOWN_SPEC_KEYS:
+        if not act.attribute or act.attribute not in SPEECH_SPEC_KEYS:
             out.rejected.append((idx, UNKNOWN_ATTRIBUTE))
             continue
 
@@ -2106,7 +2183,7 @@ def should_understand(
     reply_timeout_s: int,
     has_speech_backed_card: bool = False,
 ) -> Literal["P0", "P1"] | None:
-    """Cheap pre-LLM relevance filter and priority classifier (Spec 4.5)."""
+    """Prioritize valid transcripts before metered semantic interpretation."""
     del now
     if speech.gap or not (speech.text or "").strip():
         return None
@@ -2127,21 +2204,11 @@ def should_understand(
     if has_open_q:
         return "P0"
 
-    # Number or correction/negation words
-    if may_change_a_spec(speech.text):
-        has_pinned_speech_fact = any(
-            f.source == "seller_speech"
-            and f.status in ("verified", "observed")
-            and (world.pinned is None or f.live_product_id == world.pinned)
-            for f in facts
-        )
-        if has_pinned_speech_fact or has_card_or_candidate:
-            return "P0"
-        return "P1"
-
-    # Mentions any item in cart by name / code / variant -> P1
-    if _named_items_in_text(world, speech.text):
-        return "P1"
+    if any(f.source == "seller_speech" and f.status in ("verified", "observed")
+           and (world.pinned is None or f.live_product_id == world.pinned) for f in facts):
+        return "P0"
+    if has_card_or_candidate and may_change_a_spec(speech.text):
+        return "P0"
 
     # Adjacent continuation of a previously understood turn (<= JOIN_GAP_S) inherits its priority class
     prev_entries = [e for e in speech_log if e.get("speech_id") != speech.speech_id]
@@ -2159,4 +2226,5 @@ def should_understand(
                 if -JOIN_GAP_S <= gap_s <= JOIN_GAP_S:
                     return prev_cls
 
-    return None
+    # The P1 budget bounds semantic classification of unfamiliar phrasing.
+    return "P1"

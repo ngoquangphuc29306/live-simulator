@@ -589,6 +589,16 @@ class TaskWorker:
         self.last_speech_at: datetime | None = None
         self.last_speech_text: str | None = None
 
+    def audio_pending(self, state: dict[str, Any], *, include_open_segment: bool = True) -> bool:
+        if self._listener is None:
+            return False
+        progress = self._listener.progress()
+        if (include_open_segment and progress.vad_open_since is not None) or progress.pending:
+            return True
+        applied = state.get("speech_applied") or {}
+        seq = int(applied.get("seq") or 0) if applied.get("epoch") == progress.epoch else 0
+        return any(emitted > seq for emitted in progress.emitted)
+
     def audio_watermark(self, state: dict[str, Any]) -> datetime | None:
         if self._listener is None:
             return None
@@ -1225,6 +1235,8 @@ class Supervisor:
             dialogue_mode=self.dialogue_mode,
             now=self._now,
         )
+        deps.transcript_pending = lambda state: worker.audio_pending(state, include_open_segment=False)
+        deps.audio_pending = worker.audio_pending
         deps.audio_watermark = worker.audio_watermark
         deps.inbox_pending = worker.inbox.pending
         self._workers[task.task_id] = worker

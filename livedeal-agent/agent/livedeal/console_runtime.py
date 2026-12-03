@@ -88,6 +88,9 @@ def adapt_state_for_console(raw: dict[str, Any] | None) -> dict[str, Any] | None
         "status": status,
         "reasons": list(raw.get("reasons") or []),
     }
+    if task is not None:
+        from livedeal.buyer_context import task_facts
+        view["buyer_facts"] = [f.model_dump(by_alias=True) for f in task_facts(task).values()]
     if candidate_name:
         view["candidate"] = candidate_name
     if eval_view:
@@ -112,6 +115,8 @@ def adapt_state_for_console(raw: dict[str, Any] | None) -> dict[str, Any] | None
         data = user_question.get("data") or {}
         if perm:
             text = _PERMISSION_PROMPT.get(perm, reason or "Cần bạn xác nhận")
+        elif reason == "SELLER_NEEDS_CONTEXT":
+            text = f"Shop hỏi: {data.get('quote', '')} Bạn muốn chia sẻ câu trả lời nào?"
         elif reason == "PICK_TARGET_PRODUCT":
             text = "Shop chưa ghim sản phẩm phù hợp. Bạn muốn săn đích danh mẫu nào trong giỏ live?"
         elif reason == "CONFIRM_APPROX_FACT":
@@ -393,6 +398,7 @@ class LiveConsoleRuntime:
             product_query=draft.product_query,
             category=draft.category,
             specs=draft.specs,
+            buyer_facts=draft.buyer_facts, unresolved_requirements=draft.unresolved_requirements,
             soft=draft.soft,
             clarifications=draft.clarifications,
         )

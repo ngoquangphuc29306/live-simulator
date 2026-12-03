@@ -26,6 +26,7 @@ from livedeal.perception import (
     SpeechUnderstanding,
     verify_understanding,
 )
+import pytest
 from tests.fakes import FakeLlm, FakePlatform
 
 T0 = datetime(2026, 12, 2, 10, 0, 0, tzinfo=UTC)
@@ -473,7 +474,8 @@ async def test_item3_user_answered_checks_live_pending_approx_by_id_even_if_ques
     assert fp.orders_by_op == {}
 
 
-async def test_item3_negation_or_correction_revokes_open_approx_question_while_valid_obs_still_accepts():
+@pytest.mark.parametrize("valid_quote", [True, False])
+async def test_item3_negation_or_correction_revokes_open_approx_question_while_valid_obs_still_accepts(valid_quote):
     clock = _Clock(T0)
     fp = FakePlatform(now=clock)
     fp.vouchers.clear()
@@ -488,7 +490,7 @@ async def test_item3_negation_or_correction_revokes_open_approx_question_while_v
                         "kind": "negate",
                         "live_product_id": AF500_ID,
                         "attribute": "capacity_liter",
-                        "quote": "không phải 5,5 lít đâu",
+                        "quote": "không phải 5,5 lít đâu" if valid_quote else "not in transcript",
                         "speech_ids": ["s2"],
                     }
                 ],

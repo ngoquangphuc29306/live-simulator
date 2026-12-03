@@ -1,0 +1,9 @@
+{
+  "capacity_liter": {"value_type":"number", "label":"dung tích bao nhiêu lít", "unit":"lít"},
+  "warranty_months": {"value_type":"number", "label":"bảo hành mấy tháng", "unit":"tháng"},
+  "power_w": {"value_type":"number", "label":"công suất bao nhiêu W", "unit":"W"},
+  "color": {"value_type":"choice", "label":"có màu gì"},
+  "size": {"value_type":"choice", "label":"có size nào"},
+  "storage_gb": {"value_type":"number", "label":"dung lượng bao nhiêu GB", "unit":"GB"},
+  "weight_kg": {"value_type":"number", "label":"nặng bao nhiêu kg", "unit":"kg"}
+}

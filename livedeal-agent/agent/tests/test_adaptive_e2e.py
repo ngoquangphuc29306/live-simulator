@@ -210,3 +210,77 @@ async def test_e2e_two_chunk_split_utterance_and_disconnect_gap():
     assert st_after["card"] is None
     assert all(f.status == "stale" for f in st_after["facts"] if f.source == "seller_speech")
     await sup.stop_all()
+
+
+@pytest.mark.parametrize("new_transcript_pending", [False, True])
+async def test_host_audio_partial_counter_question_to_authorized_comment(new_transcript_pending):
+    from unittest.mock import Mock
+    from livedeal.listener import AudioChunk, AudioProgress, Listener
+    from livedeal.stt import FakeSpeechToText
+    from tests.test_listener import FakeRoom, _pcm, no_sleep
+
+    clock = _Clock()
+    platform = FakePlatform(now=clock)
+    platform.pin(AF500_ID)
+    ask = {"type": "ask_seller", "live_product_id": AF500_ID, "attributes": ["capacity_liter"]}
+    question = "Bên em có mấy người dùng vậy?"
+    reply = {"type": "answer_seller", "live_product_id": AF500_ID}
+    llm = FakeLlm({
+        PLAN_DIALOGUE_PROMPT_ID: [ask, reply],
+        UNDERSTAND_PROMPT_ID: [
+            {"acts": [], "turn_state": "partial"},
+            {"acts": [{"kind": "question_back"}], "seller_question": question, "addressee": "agent",
+             "requested_buyer_info": "household_size", "referenced_product_ids": [AF500_ID],
+             "next_action": {"type": "wait"}},
+        ],
+    })
+    sup = Supervisor(checkpointer=MemorySaver(serde=make_serde()), llm=llm, now=clock, dialogue_mode="adaptive")
+    task = _task("audio-counter", max_questions=1).model_copy(update={"shared_household_size": 4})
+    worker = await sup.start(task, account_id="acc-audio", client=platform)
+    try:
+        await worker.wait_idle()
+        assert len(platform.comments) == 1
+        clock.advance(3)
+        chunks = []
+        for offset in (0, 1):
+            at = clock() + timedelta(seconds=offset)
+            chunks.extend([AudioChunk(_pcm(2000, 300), 16000, at),
+                           AudioChunk(_pcm(0, 700), 16000, at + timedelta(milliseconds=300))])
+        host = (await platform.get_media_token(task.live_id)).host_identity
+        stop = asyncio.Event()
+        heard = []
+        async def receive(segment):
+            heard.append(segment)
+            clock.current = max(clock(), segment.ended_at)
+            if len(heard) == 2:
+                # The next utterance is still inside VAD; no newer transcript exists.
+                worker._listener = Mock()
+                worker._listener.progress.return_value = AudioProgress(
+                    epoch=segment.epoch, listening=True, heard_until=clock(),
+                    vad_open_since=clock(), pending={3: clock()} if new_transcript_pending else {}, emitted={}, gaps=0)
+                assert worker.audio_pending({})
+            await sup.submit_speech(task.task_id, segment)
+            await worker.wait_idle()
+            if len(heard) == 1:
+                assert len(platform.comments) == 1
+            else:
+                stop.set()
+
+        listener = Listener(platform, FakeSpeechToText(["Bên em có", "mấy người dùng vậy?"]), receive,
+                            room_factory=lambda: FakeRoom({host: chunks}), now=clock, sleep=no_sleep)
+        await asyncio.wait_for(listener.run(task.live_id, stop_event=stop), 5)
+        if new_transcript_pending:
+            assert len(platform.comments) == 1
+            assert not (await sup.get_state(task.task_id)).get("last_seller_reply")
+            return
+        assert len(platform.comments) == 2
+        assert "4 người" in platform.comments[-1]["text"] and "?" not in platform.comments[-1]["text"]
+        state = await sup.get_state(task.task_id)
+        assert state["speech_log"][-1]["turn_segments"] == [s.speech_id for s in heard]
+        assert len(state["questions"]) == 1 and state["questions"][0].status == "waiting"
+        assert state["last_seller_reply"]["speech_id"] == heard[-1].speech_id
+        assert state["speech_log"][-1]["seller_question_speech_ids"] == [s.speech_id for s in heard]
+        assert "answer_seller" in [c["user"] for c in llm.calls if c["prompt_id"] == PLAN_DIALOGUE_PROMPT_ID][-1]
+    finally:
+        worker._listener = None
+        await sup.stop_all()

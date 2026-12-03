@@ -14,41 +14,27 @@ from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
 from livedeal.config import Settings
-from livedeal.models import SpecConstraint, Wire
+from livedeal.attribute_registry import ATTRIBUTES, KNOWN_SPEC_KEYS
+from livedeal.buyer_context import grounded_candidates
+from livedeal.models import BuyerFact, CandidateBuyerFact, SpecConstraint, Wire
 
 log = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
 
-KNOWN_SPEC_KEYS: frozenset[str] = frozenset({
-    "capacity_liter",
-    "warranty_months",
-    "power_w",
-    "color",
-    "size",
-    "storage_gb",
-    "weight_kg",
-})
-
 PARSE_REQUEST_PROMPT_ID = "parse_request_v1"
 PARSE_FLEXIBLE_PROMPT_ID = "parse_flexible_request_v1"
 
-_SPEC_GUIDE = f"""- Chuẩn hoá key thông số kỹ thuật vào danh sách: {", ".join(sorted(KNOWN_SPEC_KEYS))}:
-  * dung tích (lít) → capacity_liter
-  * bảo hành (tháng) → warranty_months
-  * công suất (W) → power_w
-  * màu sắc → color
-  * kích cỡ / size → size
-  * bộ nhớ (GB) → storage_gb
-  * khối lượng (kg) → weight_kg
-- Toán tử op hợp lệ: ">=", "<=", ">", "<", "==", "in"."""
+_SPEC_GUIDE = "Thông số được hỗ trợ:\n" + "\n".join(
+    f"* {d.label} → {key} ({d.value_type}, {d.unit or 'catalog'})" for key, d in ATTRIBUTES.items()
+) + '\nToán tử hợp lệ: ">=", "<=", ">", "<", "==", "in".'
 
 
 def _format_categories_hint(available_categories: list[Any] | None) -> str:
     """Builds a dynamic category hint line from live platform DB categories (never hardcoded)."""
     if not available_categories:
         return (
-            "- category: đặt slug ngắn không dấu mô tả loại sản phẩm (vd từ tên sản phẩm người mua nêu), "
+            "- category: đặt slug ngắn không dấu, phân cách từ bằng dấu gạch dưới (vd từ tên sản phẩm người mua nêu), "
             "hoặc null nếu chưa rõ. Chấp nhận mọi loại sản phẩm, KHÔNG từ chối yêu cầu vì danh mục."
         )
     entries: list[str] = []
@@ -81,7 +67,11 @@ def _format_categories_hint(available_categories: list[Any] | None) -> str:
 
 
 def _build_parse_system(available_categories: list[Any] | None, *, include_budget_and_qty: bool) -> str:
-    cat_rule = _format_categories_hint(available_categories)
+    cat_rule = _format_categories_hint(available_categories) + (
+        "\nTrích buyer_facts về hoàn cảnh hoặc nhu cầu, có quote nguyên văn từ yêu cầu. "
+        "Phân biệt explicit với inferred. Không đưa giá, tài khoản, liên hệ hay địa chỉ vào fact. "
+        "Đưa điều kiện bắt buộc chưa thể kiểm tra bằng spec chuẩn vào unresolved_requirements."
+    )
     if include_budget_and_qty:
         return (
             "Bạn là bộ phân tích yêu cầu mua hàng livestream sang JSON có cấu trúc.\n"
@@ -115,6 +105,8 @@ class LlmProtocol(Protocol):
 
 
 class RequestDraft(Wire):
+    buyer_facts: list[BuyerFact] = Field(default_factory=list, max_length=16)
+    unresolved_requirements: list[str] = Field(default_factory=list, max_length=16)
     product_query: str = ""
     category: str = ""
     specs: list[SpecConstraint] = Field(default_factory=list)
@@ -123,6 +115,8 @@ class RequestDraft(Wire):
 
 
 class FlexibleRequestDraft(Wire):
+    buyer_facts: list[BuyerFact] = Field(default_factory=list, max_length=16)
+    unresolved_requirements: list[str] = Field(default_factory=list, max_length=16)
     product_query: str = ""
     category: str | None = None
     specs: list[SpecConstraint] = Field(default_factory=list)
@@ -133,6 +127,8 @@ class FlexibleRequestDraft(Wire):
 
 
 class _RawParsedRequest(BaseModel):
+    buyer_facts: list[CandidateBuyerFact] = Field(default_factory=list, max_length=16)
+    unresolved_requirements: list[str] = Field(default_factory=list, max_length=16)
     product_query: str = ""
     category: str | None = None
     specs: list[SpecConstraint] = Field(default_factory=list)
@@ -322,6 +318,8 @@ async def parse_request(
 
     clarifications = list(parsed.clarifications)
     category = (parsed.category or "").strip()
+    if not available_categories:
+        category = category.replace("-", "_")
 
     valid_specs: list[SpecConstraint] = []
     for spec in parsed.specs:
@@ -345,6 +343,8 @@ async def parse_request(
             break
 
     return RequestDraft(
+        buyer_facts=grounded_candidates(text, parsed.buyer_facts),
+        unresolved_requirements=[*parsed.unresolved_requirements, *(s.key for s in parsed.specs if s.key not in KNOWN_SPEC_KEYS)],
         product_query=parsed.product_query.strip(),
         category=category,
         specs=valid_specs,
@@ -384,12 +384,16 @@ async def parse_request_flexible(
 
     valid_soft = [s for s in parsed.soft if s.key in KNOWN_SPEC_KEYS]
     category = (parsed.category or "").strip() or None
+    if category and not available_categories:
+        category = category.replace("-", "_")
     budget = max_total_vnd if max_total_vnd is not None else (
         extracted_money[0] if extracted_money else (parsed.max_total_vnd if (parsed.max_total_vnd or 0) > 0 else None)
     )
     qty = parsed.quantity if parsed.quantity and parsed.quantity >= 1 else None
 
     return FlexibleRequestDraft(
+        buyer_facts=grounded_candidates(text, parsed.buyer_facts),
+        unresolved_requirements=[*parsed.unresolved_requirements, *(s.key for s in parsed.specs if s.key not in KNOWN_SPEC_KEYS)],
         product_query=parsed.product_query.strip() or text.strip(),
         category=category,
         specs=valid_specs,
