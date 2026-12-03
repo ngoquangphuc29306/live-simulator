@@ -577,7 +577,7 @@ html, body {
 .panel-nav {
   height: 44px;
   flex-shrink: 0;
-  padding: 0 clamp(4px, 2vw, 20px);
+  padding: 0 4px;
   border-bottom: 1px solid var(--line);
   display: flex;
   align-items: center;
@@ -1255,17 +1255,24 @@ body.embed .workspace:not([data-drawer="closed"]) .side-pane {
 .account-group button { display:flex; align-items:center; gap:10px; width:100%; border:0; background:white; color:inherit; padding:10px 8px; text-align:left; border-radius:7px; font:inherit; cursor:pointer; }
 .account-group button:hover,.account-group button:focus-visible { background:#f6f3f6; }
 #saved-accounts button { border:1px solid var(--line); margin-bottom:6px; }
-#saved-accounts button::after { content:"→"; margin-left:auto; color:var(--muted); }
+#saved-accounts button::after { content:"â†’"; margin-left:auto; color:var(--muted); }
 .account-group #switch-account { color:var(--momo); font-weight:650; }
 #switch-account::before { content:"+"; font:20px/1 sans-serif; }
 .account-group p { margin:0 8px 10px; font-size:12px; color:#625c63; }
 .account-tools { border-top:1px solid var(--line); margin-top:14px; padding-top:6px; }
 .account-tools #sign-out { color:#9c2940; }
 .account-group #switch-error { color:#9c2940; }
-@media (max-width:640px) { .account-actions { position:fixed; top:55px; right:10px; } }
+@media (max-width:640px) {
+  .topbar { position: relative; z-index: 45; }
+  #account-menu { position: static; }
+  .account-actions { top: 100%; right: 10px; }
+  .brand-wordmark { width: 84px; }
+}
 .account-actions strong { overflow-wrap: anywhere; }
 
-.panel-nav { overflow-x: auto; }
+.panel-nav { overflow-x: auto; gap: 0; }
+.panel-nav .drawer-tab { flex: 1 0 auto; justify-content: center; padding-inline: 5px; }
+#tools-toggle[aria-expanded="true"] { color: var(--momo); background: var(--momo-soft); }
 .drawer-tab { flex: none; white-space: nowrap; }
 .integration-link { color: var(--momo); font-size: 13px; font-weight: 600; text-decoration: none; white-space: nowrap; }
 .integration-link:hover { text-decoration: underline; }

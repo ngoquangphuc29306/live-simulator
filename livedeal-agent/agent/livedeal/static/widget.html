@@ -47,19 +47,12 @@
             </div>
           </div>
         </details>
+        <button id="tools-toggle" type="button" class="icon-btn" aria-label="Bảng công cụ" title="Bảng công cụ" aria-controls="side-pane" aria-expanded="false" hidden>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg>
+        </button>
         <button id="close-embed" type="button" class="icon-btn" title="Đóng" hidden>✕</button>
       </div>
     </header>
-    <nav class="panel-nav" aria-label="Công cụ mua sắm">
-      <button id="toggle-sdk-btn" class="drawer-tab" type="button" aria-controls="sdk-panel" aria-expanded="false" hidden>Tiến trình</button>
-      <button id="toggle-orders-btn" class="drawer-tab" type="button" aria-controls="orders-panel" aria-expanded="false" hidden>
-        Giỏ &amp; Đơn <span id="orders-toggle-count" class="tab-count">0</span>
-      </button>
-      <button id="toggle-profile-btn" class="drawer-tab" type="button" aria-controls="profile-panel" aria-expanded="false" hidden>Cá nhân hóa</button>
-      <button id="toggle-koc-btn" class="drawer-tab" type="button" aria-controls="koc-panel" aria-expanded="false" hidden>
-        KOL/KOC <span id="koc-toggle-count" class="tab-count">0</span>
-      </button>
-    </nav>
 
     <!-- Connect Screen (when unauthenticated) -->
     <section id="connect-view" class="connect-view" hidden>
@@ -107,6 +100,16 @@
 
       <!-- RIGHT COLUMN (35%, separated by 1px hairline, toggleable between SDK Inspector and KOC Picker) -->
       <aside id="side-pane" class="side-pane" aria-label="Công cụ Mo:Live">
+        <nav class="panel-nav" aria-label="Công cụ mua sắm">
+          <button id="toggle-sdk-btn" class="drawer-tab" type="button" aria-controls="sdk-panel" aria-expanded="false" hidden>Tiến trình</button>
+          <button id="toggle-orders-btn" class="drawer-tab" type="button" aria-controls="orders-panel" aria-expanded="false" hidden>
+            Giỏ &amp; Đơn <span id="orders-toggle-count" class="tab-count">0</span>
+          </button>
+          <button id="toggle-profile-btn" class="drawer-tab" type="button" aria-controls="profile-panel" aria-expanded="false" hidden>Cá nhân hóa</button>
+          <button id="toggle-koc-btn" class="drawer-tab" type="button" aria-controls="koc-panel" aria-expanded="false" hidden>
+            KOL/KOC <span id="koc-toggle-count" class="tab-count">0</span>
+          </button>
+        </nav>
 
         <!-- PANEL A: SDK Context + Real-time Log Streaming -->
         <div id="sdk-panel" class="drawer-panel">

@@ -129,9 +129,14 @@
 
   const drawerPanels = ["sdk", "orders", "profile", "koc"];
 
+  let lastDrawer = "sdk";
+
   function setDrawer(mode) {
     drawerMode = drawerPanels.includes(mode) ? mode : "closed";
     $("workspace").dataset.drawer = drawerMode;
+    $("tools-toggle").setAttribute("aria-expanded", String(drawerMode !== "closed"));
+    if (drawerMode !== "closed") lastDrawer = drawerMode;
+    else if ($("side-pane").contains(document.activeElement)) $("tools-toggle").focus();
 
     for (const panel of drawerPanels) {
       const selected = drawerMode === panel;
@@ -1717,6 +1722,7 @@
       $("connect-view").hidden = false;
       $("workspace").hidden = true;
       $("reset-btn").hidden = true;
+      $("tools-toggle").hidden = true;
       $("toggle-orders-btn").hidden = true;
       $("toggle-profile-btn").hidden = true;
       $("toggle-koc-btn").hidden = true;
@@ -1752,6 +1758,7 @@
     $("connect-view").hidden = true;
     $("workspace").hidden = false;
     $("reset-btn").hidden = false;
+    $("tools-toggle").hidden = false;
     $("toggle-orders-btn").hidden = false;
     $("toggle-profile-btn").hidden = false;
     $("toggle-koc-btn").hidden = false;
@@ -1881,6 +1888,13 @@
 
   $("close-embed").onclick = () => postParent({ type: "livehunt:close" });
 
+  $("tools-toggle").onclick = () => {
+    setDrawer(drawerMode === "closed" ? lastDrawer : "closed");
+    if (drawerMode !== "closed") $("toggle-" + drawerMode + "-btn").focus();
+  };
+  $("side-pane").addEventListener("keydown", event => {
+    if (event.key === "Escape") setDrawer("closed");
+  });
   for (const panel of drawerPanels) {
     $("toggle-" + panel + "-btn").onclick = () => setDrawer(drawerMode === panel ? "closed" : panel);
   }

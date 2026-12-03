@@ -97,10 +97,15 @@ def test_workspace(browser, embed):
         expect(ui.locator(".card-row").nth(1).locator(".tag-row .tag")).to_have_text(["Đang phát trực tiếp"])
         expect(ui.locator("#messages")).to_contain_text("chờ deal đủ điều kiện")
         expect(ui.locator("#workspace")).to_contain_text("Mỗi nhiệm vụ theo dõi một mục tiêu mua sắm")
-        expect(ui.get_by_role("button", name="Cá nhân hóa", exact=False)).to_have_count(1)
-        expect(ui.get_by_role("button", name="Giỏ & Đơn", exact=False)).to_have_count(1)
         expect(ui.locator("#workspace")).to_have_attribute("data-drawer", "closed" if embed else "sdk")
+        if embed:
+            ui.locator("#tools-toggle").click()
+        expect(ui.locator("#side-pane .panel-nav button")).to_have_count(4)
+        chat = ui.locator("#chat-pane").bounding_box()
+        header = ui.locator(".topbar").bounding_box()
+        assert abs(chat["y"] - header["y"] - header["height"]) <= 1
         for mode, button, panel in [("orders", "toggle-orders-btn", "orders-panel"),
+                                    ("profile", "toggle-profile-btn", "profile-panel"),
                                     ("koc", "toggle-koc-btn", "koc-panel"),
                                     ("sdk", "toggle-sdk-btn", "sdk-panel")]:
             control = ui.locator(f"#{button}")
@@ -113,6 +118,10 @@ def test_workspace(browser, embed):
         expect(control).to_have_attribute("aria-expanded", "false")
         expect(ui.locator("#side-pane")).to_be_hidden()
         expect(ui.locator("#composer")).to_be_visible()
+        ui.locator("#tools-toggle").click()
+        expect(ui.locator("#sdk-panel")).to_be_visible()
+        ui.locator("#toggle-sdk-btn").press("Escape")
+        expect(ui.locator("#tools-toggle")).to_be_focused()
         ui.locator("#account-menu summary").click()
         if embed:
             expect(ui.locator("#switch-account")).to_have_text("Đổi tài khoản trên nền tảng")
