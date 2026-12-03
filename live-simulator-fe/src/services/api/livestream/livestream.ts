@@ -47,7 +47,7 @@ export const getLivestreamById = async (Id: string) => {
     throw error;
   }
 };
-export const getJoinLivestream = async (Id: string) => {
+export const getJoinLivestream = async (Id: string, studio = false) => {
   try {
     
     const token = localStorage.getItem("token");
@@ -55,7 +55,7 @@ export const getJoinLivestream = async (Id: string) => {
       throw new Error("Not found token.");
     }
   const response = await rootApi.get(
-    `livestreams/${Id}/join`,
+    `livestreams/${Id}/join${studio ? "?studio=true" : ""}`,
     {
       headers: {
         Authorization: `Bearer ${token}`,
@@ -144,7 +144,7 @@ export const startLivestreamById = async (Id: string) => {
     if (!token) {
       throw new Error("Not found token.");
     }
-    const response = await rootApi.post(`/livestreams/${Id}/start`, {
+    const response = await rootApi.post(`/livestreams/${Id}/start`, null, {
       headers: {
         Authorization: `Bearer ${token}`,
       },

@@ -8,6 +8,7 @@ import {
 
 // Event payload typings
 export interface LivestreamMessagePayload {
+  messageId?: string
   senderId: string
   senderName: string
   message: string
@@ -79,6 +80,11 @@ export interface LivestreamProductsLoadedPayload {
 // Singleton manager for SignalR connection to Chat Hub
 class ChatHubService {
   private connection: HubConnection | null = null
+  private reconnectListeners = new Set<() => void>()
+  onRestored(listener: () => void) {
+    this.reconnectListeners.add(listener)
+    return () => { this.reconnectListeners.delete(listener) }
+  }
   private connecting: Promise<HubConnection> | null = null
   private readonly baseUrl = process.env.NEXT_PUBLIC_SIGNALR_BASE_URL
   private readonly hubPath = '/signalrchat' // adjust to actual hub path
@@ -162,6 +168,7 @@ class ChatHubService {
         })
         this.connection.onreconnected((id) => {
           console.info('[SignalR] Reconnected', id)
+          this.reconnectListeners.forEach(listener => listener())
         })
 
         await this.connection.start()
@@ -271,18 +278,6 @@ class ChatHubService {
       `[DEBUG]  Viewer should now be in group: livestream_viewers_${livestreamId}`
     )
 
-    // Add debugging for group membership verification
-    setTimeout(async () => {
-      console.log(
-        '[DEBUG]  Checking if viewer is properly in group after 2 seconds...'
-      )
-      try {
-        await this.invokeWhenConnected('StartViewingLivestream', livestreamId)
-      } catch (error) {
-        console.log('[DEBUG]  Group membership verification failed:', error)
-      }
-    }, 2000)
-
     return result
   }
 
@@ -312,9 +307,8 @@ class ChatHubService {
   }
 
   onReceiveLivestreamMessage(cb: (payload: LivestreamMessagePayload) => void) {
-    this.connection?.off('ReceiveLivestreamMessage')
-    this.connection?.off('receivelivestreammessage' as unknown as string)
     type RawMsg = {
+      messageId?: string
       senderId: string
       senderName: string
       message: string
@@ -331,7 +325,8 @@ class ChatHubService {
     }
     const handler = (raw: RawMsg) => {
       const payload: LivestreamMessagePayload = {
-        isAgent: raw.isAgent,
+        messageId: raw.messageId,
+        isAgent: raw.isAgent || (raw.senderType ?? raw.SenderType) === "Agent",
         senderId: raw.senderId,
         senderName: raw.senderName,
         message: raw.message,
@@ -346,14 +341,9 @@ class ChatHubService {
       }
       cb(payload)
     }
-    this.connection?.on(
-      'ReceiveLivestreamMessage',
-      handler as unknown as (...args: never[]) => void
-    )
-    this.connection?.on(
-      'receivelivestreammessage' as unknown as string,
-      handler as unknown as (...args: never[]) => void
-    )
+    const conn = this.connection
+    conn?.on('ReceiveLivestreamMessage', handler)
+    return () => conn?.off('ReceiveLivestreamMessage', handler)
   }
 
   onUserJoined(cb: (payload: UserPresencePayload) => void) {

@@ -1,10 +1,6 @@
 import React from "react";
-// import { SendChatSignalR } from "@/types/livestream/chatSignalR";
-import {
-  chatHubService,
-  LivestreamMessagePayload,
-} from "@/services/signalr/chatHub";
-import { getChatLiveStream } from "@/services/api/livestream/chatsignalR";
+import { chatHubService } from "@/services/signalr/chatHub";
+import { useLiveMessages } from "@/services/signalr/useLiveMessages";
 import { Card, CardContent, CardFooter, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Send, Store, UserRound } from "lucide-react";
@@ -23,23 +19,10 @@ function ChatLive({
   const router = useRouter();
   // const { user } = useAuth();
   const [newMessage, setNewMessage] = React.useState("");
-  const [messages, setMessages] = React.useState<LivestreamMessagePayload[]>(
-    []
-  );
-
-  const [loading, setLoading] = React.useState(true);
+  const { messages, loading, error } = useLiveMessages(livestreamId);
   const listRef = React.useRef<HTMLDivElement | null>(null);
   // Track seen messages to prevent duplicates from double broadcasts or duplicate handlers
-  const seenKeysRef = React.useRef<Set<string>>(new Set());
   const [sellerId, setSellerId] = React.useState<string | null>(null);
-  // Avoid multiple navigations on repeated warnings
-  const navigatedRef = React.useRef<boolean>(false);
-
-  const makeKey = React.useCallback((m: LivestreamMessagePayload) => {
-    const ts = m.timestamp ? new Date(m.timestamp).getTime() : Date.now();
-    return `${m.senderId || ""}|${(m.message || "").trim()}|${ts}`;
-  }, []);
-
   // Always scroll to bottom when messages change
   React.useEffect(() => {
     const el = listRef.current;
@@ -47,139 +30,22 @@ function ChatLive({
     el.scrollTop = el.scrollHeight;
   }, [messages]);
 
-  // Initial fetch (REST) + join hub
   React.useEffect(() => {
-    let mounted = true;
-    (async () => {
-      try {
-        setLoading(true);
-        // Fetch sellerId to mark shop messages with store icon
-        try {
-          const live = await getLivestreamById(livestreamId);
-          if (mounted) setSellerId(live?.sellerId || live?.shopId || null);
-        } catch {}
-        // Load existing history via REST (paginated wrapper: { currentPage, items: [] })
-        interface HistoryItem {
-          id: string;
-          livestreamId: string;
-          senderId: string;
-          senderName: string;
-          senderType?: string;
-          message: string;
-          messageType?: number;
-          replyToMessageId?: string | null;
-          isModerated?: boolean;
-          sentAt?: string;
-          createdAt?: string;
-          senderAvatarUrl?: string;
-          replyToMessage?: string;
-          replyToSenderName?: string;
-          timestamp?: string;
-        }
-        interface HistoryPage {
-          currentPage: number;
-          pageSize: number;
-          totalCount: number;
-          totalPages: number;
-          hasPrevious: boolean;
-          hasNext: boolean;
-          items: HistoryItem[];
-        }
-        const historyWrapper: HistoryPage | null = await getChatLiveStream(
-          livestreamId
-        ).catch(() => null);
-        if (mounted && historyWrapper && Array.isArray(historyWrapper.items)) {
-          const mapped: LivestreamMessagePayload[] = historyWrapper.items.map(
-            (h: HistoryItem) => ({
-              senderId: h.senderId || "",
-              senderName: h.senderName || "Anonymous",
-              message: h.message || "",
-              senderType: h.senderType,
-              isAgent: h.senderType === "Agent",
-              senderAvatarUrl: h.senderAvatarUrl,
-              timestamp:
-                h.sentAt ||
-                h.createdAt ||
-                h.timestamp ||
-                new Date().toISOString(),
-            })
-          );
-          // Ensure chronological order if backend returns newest first
-          mapped.sort(
-            (a, b) =>
-              new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
-          );
-          setMessages(mapped);
-          // seed dedupe set so live events matching history won't duplicate
-          const seen = seenKeysRef.current;
-          for (const m of mapped) {
-            try {
-              seen.add(makeKey(m));
-            } catch {
-              /* ignore */
-            }
-          }
+    let active = true;
+    getLivestreamById(livestreamId).then(live => { if (active) setSellerId(live.sellerId || live.shopId); }).catch(() => {});
+    return () => { active = false; };
+  }, [livestreamId]);
 
-          // Scroll xuống cuối sau khi load lịch sử
-          requestAnimationFrame(() => {
-            if (listRef.current) {
-              listRef.current.scrollTop = listRef.current.scrollHeight;
-            }
-          });
-        }
-
-        await chatHubService.ensureStarted();
-        // Seller should not be counted as a viewer
-        await chatHubService.joinLivestream(livestreamId);
-
-        chatHubService.onReceiveLivestreamMessage(async (payload) => {
-          // de-dupe: skip if already seen
-          try {
-            const key = makeKey(payload);
-            if (seenKeysRef.current.has(key)) return;
-            seenKeysRef.current.add(key);
-          } catch {
-            /* ignore */
-          }
-          setMessages((prev) => [...prev, payload]);
-          // Auto scroll
-          requestAnimationFrame(() => {
-            if (listRef.current) {
-              listRef.current.scrollTop = listRef.current.scrollHeight;
-            }
-          });
-
-          // Detect zero-GUID system sender and redirect if livestream ended
-          try {
-            const isZeroGuid =
-              (payload.senderId || "").toLowerCase() ===
-              "00000000-0000-0000-0000-000000000000";
-            if (isZeroGuid && !navigatedRef.current) {
-              // Re-check livestream status from server
-              const live = await getLivestreamById(livestreamId);
-              const status = (live as unknown as { status?: boolean })?.status;
-              if (status === false) {
-                navigatedRef.current = true;
-                router.push(
-                  `/shop/livestream/${livestreamId}/review-livestream`
-                );
-              }
-            }
-          } catch {
-            // ignore
-          }
-        });
-      } catch (e) {
-        console.error("Chat init error", e);
-      } finally {
-        if (mounted) setLoading(false);
-      }
-    })();
-    return () => {
-      mounted = false;
-      chatHubService.leaveLivestream(livestreamId);
-    };
-  }, [livestreamId, makeKey, router]);
+  const latest = messages.at(-1);
+  React.useEffect(() => {
+    let active = true;
+    if (latest?.senderId === "00000000-0000-0000-0000-000000000000") {
+      getLivestreamById(livestreamId).then(live => {
+        if (active && live.actualEndTime) router.push(`/shop/livestream/${livestreamId}/review-livestream`);
+      }).catch(() => {});
+    }
+    return () => { active = false; };
+  }, [latest, livestreamId, router]);
 
   const handleMessageSend = async () => {
     if (disabledInput) return;
@@ -216,6 +82,7 @@ function ChatLive({
                 Chưa có tin nhắn
               </div>
             )}
+            {error && <p role="alert">{error}</p>}
             {messages.map((m, idx) => (
               <div key={idx} className={`flex items-start gap-2 ${m.isAgent ? "rounded-lg bg-sky-50 p-1" : ""}`}>
                 {/* Avatar / Icon */}
@@ -246,7 +113,7 @@ function ChatLive({
                 {/* Message */}
                 <div className="flex-1 text-[13px] leading-snug break-words whitespace-pre-line">
                   <span className="text-slate-500 font-semibold mr-1">
-                    {m.senderName}:
+                    {m.isAgent ? "LiveHunt · " : ""}{m.senderName}:
                   </span>
                   {m.message}
                 </div>
