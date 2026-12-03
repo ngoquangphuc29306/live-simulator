@@ -195,6 +195,25 @@ def _category_matches(task: ShoppingTask, item: CartItem) -> bool:
     return False
 
 
+def unit_price_failure(task: ShoppingTask, live_product_id: str, quote: Quote) -> str | None:
+    unit_limit = task.hard.max_unit_price_vnd
+    if unit_limit is not None:
+        if len(quote.lines) != 1:
+            return "UNIT_PRICE_UNVERIFIED"
+        line = quote.lines[0]
+        if line.live_product_id != live_product_id or line.quantity != task.quantity or line.unit_price < 0:
+            return "UNIT_PRICE_UNVERIFIED"
+        if line.unit_price > unit_limit:
+            return "OVER_UNIT_PRICE"
+    return None
+
+
+def quote_budget_failure(task: ShoppingTask, live_product_id: str, quote: Quote) -> str | None:
+    return unit_price_failure(task, live_product_id, quote) or (
+        "OVER_BUDGET" if quote.total > task.hard.max_total_vnd else None
+    )
+
+
 def evaluate(task: ShoppingTask, item: CartItem, facts: list[Fact], quote: Quote | None) -> Evaluation:
     reasons: list[str] = []
 
@@ -221,9 +240,10 @@ def evaluate(task: ShoppingTask, item: CartItem, facts: list[Fact], quote: Quote
 
     budget: Verdict = "UNKNOWN"
     if quote is not None:
-        budget = "PASS" if quote.total <= task.hard.max_total_vnd else "FAIL"
-        if budget == "FAIL":
-            reasons.append("OVER_BUDGET")
+        failure = quote_budget_failure(task, item.live_product_id, quote)
+        budget = "FAIL" if failure else "PASS"
+        if failure:
+            reasons.append(failure)
 
     soft_met = 0
     for constraint in task.soft:

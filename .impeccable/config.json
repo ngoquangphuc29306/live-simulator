@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "files": [
+          "livedeal-agent/agent/livedeal/static/widget.html"
+        ],
+        "createdAt": "2026-12-03T12:21:21.951Z",
+        "reason": "Design review: preserve the existing body and display faces declared in the LiveHunt widget on origin/main for this scoped functional polish."
+      },
+      {
+        "rule": "overused-font",
+        "value": "plus jakarta sans",
+        "files": [
+          "livedeal-agent/agent/livedeal/static/widget.html"
+        ],
+        "createdAt": "2026-12-03T12:21:21.996Z",
+        "reason": "Design review: preserve the existing body and display faces declared in the LiveHunt widget on origin/main for this scoped functional polish."
+      }
+    ]
+  }
+}

@@ -27,7 +27,6 @@ export const loginApi = async (request: LoginRequest) => {
       localStorage.setItem("refreshToken", data.refreshToken);
       localStorage.setItem("userData", JSON.stringify(userData));
     }
-      console.log(`Fetching sucsses`,response.data)
 
     return response;
   } catch (error) {
@@ -89,14 +88,15 @@ export const register = async (request: RegisterUser) => {
 //Refresh-token
 
 export const refreshToken = async () => {
+  const refresh = localStorage.getItem("refreshToken");
   try {
-    const refresh = localStorage.getItem("refreshToken"); 
 
     if (!refresh) throw new Error("No refresh token");
     
     const response = await rootApi.post("auth/refresh-token", {
       refreshToken: refresh,
     });
+    if (localStorage.getItem("refreshToken") !== refresh) throw new Error("Phiên đăng nhập đã thay đổi");
 
     const data = response.data?.data;
  
@@ -119,10 +119,9 @@ export const refreshToken = async () => {
       localStorage.setItem("userData", JSON.stringify(userData));
     }
     
-    console.log(`Refresh token success`, response.data);
     return response;
   } catch (error) {
-    console.error(`Error refreshing token`, error);
+    if (localStorage.getItem("refreshToken") !== refresh) throw error;
     localStorage.removeItem("token");
     localStorage.removeItem("refreshToken");
     localStorage.removeItem("userData");

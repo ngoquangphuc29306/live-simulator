@@ -4,7 +4,7 @@
  */
 :root {
   --momo: #A50064;
-  --momo-accent: #D82D8B;
+  --momo-accent: #D02A85;
   --momo-deep: #8A0054;
   --momo-soft: #FDF2F8;
   --momo-line: #F5C2DE;
@@ -83,17 +83,9 @@ html, body {
 .brand-mark {
   width: 30px;
   height: 30px;
-  border-radius: var(--r);
-  background: var(--momo);
-  color: #FFFFFF;
-  font: 800 15px/1 var(--font-display);
-  letter-spacing: -0.02em;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   flex-shrink: 0;
 }
-.brand-mark.sm { width: 26px; height: 26px; font-size: 13px; }
+.brand-mark.sm { width: 26px; height: 26px; }
 
 .brand-title {
   font: 700 15.5px/1.2 var(--font-display);
@@ -328,13 +320,6 @@ html, body {
 .msg-avatar {
   width: 22px;
   height: 22px;
-  border-radius: var(--r);
-  background: var(--momo);
-  color: #FFFFFF;
-  font: 800 11px/1 var(--font-display);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   flex-shrink: 0;
 }
 .msg-label {
@@ -598,15 +583,21 @@ html, body {
   overflow: hidden;
 }
 
-.drawer-bar {
+.panel-nav {
   height: 44px;
   flex-shrink: 0;
-  padding: 0 12px 0 16px;
+  padding: 0 clamp(4px, 2vw, 20px);
   border-bottom: 1px solid var(--line);
   display: flex;
   align-items: center;
   gap: 4px;
   background: var(--surface);
+}
+.panel-nav:not(:has(button:not([hidden]))) { display: none; }
+.mission-help {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
 }
 .drawer-tab {
   height: 44px;
@@ -622,7 +613,7 @@ html, body {
   gap: 6px;
 }
 .drawer-tab:hover { color: var(--ink); }
-.drawer-tab.active {
+.drawer-tab[aria-expanded="true"] {
   color: var(--momo);
   border-bottom-color: var(--momo);
 }
@@ -633,23 +624,7 @@ html, body {
   background: var(--line-soft);
   color: var(--ink-2);
 }
-.drawer-tab.active .tab-count { background: var(--momo-soft); color: var(--momo); }
-
-.drawer-close {
-  margin-left: auto;
-  width: 28px;
-  height: 28px;
-  border: 0;
-  border-radius: var(--r);
-  background: transparent;
-  color: var(--muted);
-  font-size: 13px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.drawer-close:hover { background: var(--line-soft); color: var(--ink); }
+.drawer-tab[aria-expanded="true"] .tab-count { background: var(--momo-soft); color: var(--momo); }
 
 .drawer-panel {
   flex: 1;
@@ -751,7 +726,7 @@ html, body {
   padding: 9px 18px;
   border-bottom: 1px solid var(--line);
   display: grid;
-  grid-template-columns: 58px 56px minmax(0, 1fr);
+  grid-template-columns: 58px 72px minmax(0, 1fr);
   gap: 8px;
   align-items: baseline;
 }
@@ -1014,7 +989,7 @@ html, body {
 }
 .modal-brand { display: flex; align-items: center; gap: 10px; }
 .modal-kicker {
-  font: 700 10.5px/1 var(--font-mono);
+  font: 700 12px/1.2 var(--font-mono);
   letter-spacing: 0.04em;
   color: var(--momo);
   margin-bottom: 4px;
@@ -1240,7 +1215,9 @@ html, body {
 
 /* ---- Responsive (< 960px) & Embed Mode ---- */
 @media (max-width: 960px) {
-  .conn-indicator { display: none; }
+  .topbar { padding-inline: 10px; gap: 6px; }
+  .topbar-right, .brand { gap: 4px; }
+  .drawer-tab { padding-inline: 8px; }
   .workspace { grid-template-columns: minmax(0, 100%); position: relative; }
   .workspace:not([data-drawer="closed"]) .side-pane {
     position: absolute;
@@ -1251,9 +1228,10 @@ html, body {
   }
   .messages-scroll { padding: 16px; }
   .composer-dock { padding: 10px 16px 12px; }
+  #koc-panel { overflow-y: auto; }
+  #koc-panel .koc-list { flex-shrink: 0; }
 }
 
-body.embed .conn-indicator,
 body.embed .brand-tag { display: none; }
 body.embed .workspace { grid-template-columns: minmax(0, 100%); position: relative; }
 body.embed .workspace:not([data-drawer="closed"]) .side-pane {
@@ -1262,3 +1240,10 @@ body.embed .workspace:not([data-drawer="closed"]) .side-pane {
   width: 100%;
   z-index: 40;
 }
+
+#conn-text { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+#conn-text:enabled { text-decoration: underline; }
+#account-menu { position: relative; z-index: 45; font-size: .8rem; }
+#account-menu summary, .account-actions button { cursor: pointer; }
+.account-actions { position: absolute; top: 100%; right: 0; z-index: 10; min-width: 12rem; display: grid; gap: .5rem; padding: .75rem; background: white; color: #26232c; box-shadow: 0 4px 18px #0002; border-radius: .5rem; }
+.account-actions strong { overflow-wrap: anywhere; }

@@ -25,6 +25,7 @@ class ProductQuery(Wire):
 
 
 class HardConstraints(Wire):
+    max_unit_price_vnd: int | None = Field(default=None, gt=0)
     max_total_vnd: int = Field(gt=0)
     operator: Literal["lte"] = "lte"
     include_shipping: Literal[True] = True

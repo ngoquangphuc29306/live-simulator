@@ -20,6 +20,7 @@ from livedeal.dialogue_memory import outgoing, pending_requests, public_facts
 from livedeal.buyer_context import buyer_statement, task_facts
 from livedeal.config import Settings
 from livedeal.constraints import evaluate as evaluate_constraints
+from livedeal.constraints import quote_budget_failure
 from livedeal.context import build_dialogue_context, plan_dialogue
 from livedeal.gateway import MAX_LLM_CALLS_PER_TURN, ToolGateway, payment_authorized, verified_receipt
 from livedeal.llm import LlmCallMeter, budget_refill, new_budget as create_llm_budget
@@ -459,7 +460,7 @@ async def _revalidate_confirm_card(
         or _offer_economics(fresh_quote) != _offer_economics(authorized)
         or _ensure_utc(now) >= _ensure_utc(fresh_quote.expires_at)
         or fresh_quote.total != card.total
-        or fresh_quote.total > task.hard.max_total_vnd
+        or quote_budget_failure(task, ci.live_product_id, fresh_quote)
     ):
         if card.offer.voucher_code:
             drop_voucher(quote_cache, card.offer.voucher_code)
@@ -2292,7 +2293,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                 fail_reason = f"RECHECK_ERROR:{exc.code}"
                 revoked = exc.status == 401
             else:
-                if (fresh_quote.total != offer.quote.total or fresh_quote.total > task.hard.max_total_vnd
+                if (fresh_quote.total != offer.quote.total or quote_budget_failure(task, decision.live_product_id, fresh_quote)
                         or fresh_quote.voucher_applied != offer.voucher_code
                         or deps.now() >= fresh_quote.expires_at):
                     fail_reason = "AUTO_QUOTE_CHANGED"

@@ -19,10 +19,10 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from typing import Annotated
 from pydantic import AwareDatetime, BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from livedeal.config import Settings
-from livedeal.db import Database, Grant, Task, Trace, TraceLogger
+from livedeal.db import Database, Grant, Task, Trace, TraceLogger, account_task
 from livedeal.gateway import ATTRIBUTE_LABEL
 from livedeal.buyer_context import buyer_statement, task_facts
 from livedeal.models import BuyerFact, Limits, PaymentDelegation, HardConstraints, Permissions, ProductQuery, ShoppingTask, SpecConstraint
@@ -329,14 +329,13 @@ class CancelBody(BaseModel):
 def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exchange=None, platform=None,
                web_url: str | None = None) -> FastAPI:
     """`web_url` is where the platform's /connect-agent page lives; it equals the API host once deployed."""
-    exchange = exchange or (lambda code: AgentApiClient.exchange_code(
-        settings.platform_base_url, settings.agent_client_id, settings.agent_client_secret, code))
     platform = platform or (lambda token: AgentApiClient(settings.platform_base_url, settings.agent_client_id, token))
     web_url = (web_url or settings.platform_base_url).rstrip("/")
     cipher = Fernet(settings.token_enc_key)
     trace = TraceLogger(db)
     # shortcut: one Console process; the one-task-per-account check needs a database lock to run several.
-    start_lock = asyncio.Lock()
+    if hasattr(db, "session") and not hasattr(db, "start_lock"):
+        db.start_lock = asyncio.Lock()
     # shortcut: kept in memory like start_lock; a restart forgets the counts.
     recent_drafts: dict[str, list[float]] = {}
     drafting: set[str] = set()  # accounts with an analysis running: one each
@@ -390,34 +389,113 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
 
     # ---- session -------------------------------------------------------
 
-    async def current_grant(request: Request) -> Grant:
-        try:
-            grant_id = cipher.decrypt(request.cookies.get("session", "").encode(), ttl=SESSION_SECONDS).decode()
-        except InvalidToken:
-            raise ApiError(401, "NOT_CONNECTED", "Chưa kết nối với nền tảng") from None
+    def session_key(grant: Grant) -> str:
+        return f"{grant.id}:{grant.session_version or 0}"
+
+    async def grant_from_key(key: str) -> Grant:
+        # Sessions issued before versioning contain only the grant ID (version zero).
+        grant_id, _, version = key.partition(":")
         async with db.session() as s:
             grant = await s.get(Grant, grant_id)
-        if grant is None:
+        if grant is None or (version or "0") != str(grant.session_version or 0):
             raise ApiError(401, "NOT_CONNECTED", "Phiên kết nối đã hết hạn")
         expires_at = grant.expires_at if grant.expires_at.tzinfo else grant.expires_at.replace(tzinfo=UTC)
         if expires_at <= datetime.now(UTC):
             raise ApiError(401, "NOT_CONNECTED", "Phiên kết nối đã hết hạn")
         return grant
 
+    async def local_grant(request: Request) -> Grant:
+        auth = request.headers.get("authorization", "")
+        raw = request.cookies.get("session", "")
+        if auth.lower().startswith("bearer "):
+            raw = auth[7:].strip()
+        elif request.url.path.endswith("/stream"):
+            raw = request.query_params.get("token") or raw
+        try:
+            key = cipher.decrypt(raw.encode(), ttl=SESSION_SECONDS).decode()
+        except InvalidToken:
+            raise ApiError(401, "NOT_CONNECTED", "Chưa kết nối với nền tảng") from None
+        return await grant_from_key(key)
+
     def client_for(grant: Grant):
         return platform(cipher.decrypt(grant.token_enc.encode()).decode())
+
+    async def current_grant(request: Request) -> Grant:
+        grant = await local_grant(request)
+        # Each request verifies platform revocation; an open SSE connection rechecks periodically.
+        if time.monotonic() >= getattr(request.state, "next_grant_check", 0):
+            client = client_for(grant)
+            try:
+                verify = getattr(client, "get_me", None)
+                if verify is not None:
+                    await verify()
+            except PlatformError as error:
+                if error.status == 401:
+                    raise ApiError(401, "NOT_CONNECTED", "Quyền kết nối với nền tảng đã hết hiệu lực") from None
+                raise
+            finally:
+                await client.aclose()
+            request.state.next_grant_check = time.monotonic() + 10
+        return grant
 
     def cookie(response, name: str, value: str, max_age: int):
         response.set_cookie(name, value, max_age=max_age, httponly=True, secure=True, samesite="lax")
 
+    @app.post("/api/v1/auth/logout")
+    async def logout(request: Request):
+        async with db.start_lock:
+            try:
+                grant = await local_grant(request)
+            except ApiError:
+                pass  # Idempotent logout also clears the cookie after expiry.
+            else:
+                async with db.session.begin() as s:
+                    stored = await s.get(Grant, grant.id)
+                    stored.session_version = (stored.session_version or 0) + 1
+        response = JSONResponse({"connected": False})
+        for name in ("session", "connect_state", "connect_mode"):
+            response.delete_cookie(name, secure=True, httponly=True, samesite="lax")
+        return response
+
+    async def ensure_idle(account_id: str):
+        async with db.session() as s:
+            rows = (await s.scalars(select(Task).join(Grant, Grant.id == Task.grant_id)
+                                    .where(Grant.account_id == account_id, Task.status.not_in(NOT_RUNNING)))).all()
+        for row in rows:
+            if (await status_of(row))[0] not in NOT_RUNNING:
+                raise ApiError(409, "TASK_RUNNING", "Hãy dừng nhiệm vụ đang chạy trước khi đổi quyền")
+
+    def reauth_key(ticket: str) -> str:
+        try:
+            value = cipher.decrypt(ticket.encode(), ttl=600).decode()
+        except InvalidToken:
+            value = ""
+        if not value.startswith("reauthorize:"):
+            raise ApiError(400, "BAD_STATE", "Yêu cầu đổi quyền đã hết hạn")
+        return value.removeprefix("reauthorize:")
+
+    @app.post("/api/v1/auth/reauthorize")
+    async def reauthorize(request: Request):
+        async with db.start_lock:
+            grant = await current_grant(request)
+            await ensure_idle(grant.account_id)
+            ticket = cipher.encrypt(f"reauthorize:{session_key(grant)}".encode()).decode()
+        return {"connectUrl": "/api/connect/start?" + urlencode({"mode": "popup", "reauthorize": ticket})}
+
     @app.get("/api/connect/start")
-    async def connect_start(mode: str = ""):
-        state = secrets.token_urlsafe(24)
-        query = urlencode({"app": settings.agent_client_id, "state": state})
+    async def connect_start(mode: str = "", reauthorize: str = ""):
+        state = ("r." if reauthorize else "") + secrets.token_urlsafe(24)
+        params = {"app": settings.agent_client_id, "state": state}
+        if reauthorize:
+            grant = await grant_from_key(reauth_key(reauthorize))
+            await ensure_idle(grant.account_id)
+            params.update(accountId=grant.account_id, scopes=",".join(grant.scopes),
+                          limits=json.dumps(grant.limits, separators=(",", ":")))
+        query = urlencode(params)
         response = RedirectResponse(f"{web_url}/connect-agent?{query}", status_code=303)
         cookie(response, "connect_state", state, 600)
         if mode == "popup":
-            cookie(response, "connect_mode", "popup", 600)
+            cookie(response, "connect_mode", reauthorize or "popup", 600)
         else:
             response.delete_cookie("connect_mode")
         return response
@@ -427,25 +505,39 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         expected = request.cookies.get("connect_state", "")
         if not expected or not secrets.compare_digest(expected.encode(), state.encode()):
             raise ApiError(400, "BAD_STATE", "Yêu cầu kết nối không hợp lệ, hãy thử lại")
-        is_popup = request.cookies.get("connect_mode") == "popup"
+        mode = request.cookies.get("connect_mode", "")
+        is_popup = bool(mode)
         # This is a page the user lands on: send a refusal or a bad code back to the Console, not as raw JSON.
         failed = RedirectResponse("/?error=connect", status_code=303)
         if not code:
             return failed
-        try:
-            info = await exchange(code)
-        except PlatformError:
-            return failed
-        grant = Grant(id=uuid.uuid4().hex, account_id=info.account_id,
-                      token_enc=cipher.encrypt(info.grant_token.encode()).decode(),
-                      scopes=info.scopes, limits=info.limits, expires_at=info.expires_at)
-        async with db.session.begin() as s:
-            s.add(grant)
-            await s.flush()
-            # A new connection of the same account takes over its tasks, or a running one could never be stopped.
-            older = select(Grant.id).where(Grant.account_id == info.account_id, Grant.id != grant.id)
-            await s.execute(update(Task).where(Task.grant_id.in_(older)).values(grant_id=grant.id))
-        session_token = cipher.encrypt(grant.id.encode()).decode()
+        async with db.start_lock:
+            previous = None
+            if state.startswith("r."):
+                previous = await grant_from_key(reauth_key(mode))
+                await ensure_idle(previous.account_id)
+            try:
+                if exchange is not None:
+                    info = await exchange(code)
+                else:
+                    info = await AgentApiClient.exchange_code(
+                        settings.platform_base_url, settings.agent_client_id, settings.agent_client_secret, code,
+                        previous_token=cipher.decrypt(previous.token_enc.encode()).decode() if previous else None)
+            except PlatformError:
+                return failed
+            if previous and info.account_id != previous.account_id:
+                raise ApiError(403, "ACCOUNT_MISMATCH", "Hãy đăng nhập đúng tài khoản để đổi quyền")
+            async with db.session.begin() as s:
+                if previous:
+                    grant = await s.get(Grant, previous.id)
+                    grant.session_version = (grant.session_version or 0) + 1
+                else:
+                    grant = Grant(id=uuid.uuid4().hex, account_id=info.account_id, session_version=0)
+                    s.add(grant)
+                grant.token_enc = cipher.encrypt(info.grant_token.encode()).decode()
+                grant.scopes, grant.limits, grant.expires_at = info.scopes, info.limits, info.expires_at
+                await s.flush()
+        session_token = cipher.encrypt(session_key(grant).encode()).decode()
         if is_popup:
             # Same-origin postMessage back to the LiveHunt iframe opener; host platform never sees sessionToken.
             payload_json = json.dumps({"type": "livehunt:connected", "sessionToken": session_token})
@@ -494,10 +586,10 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         if close_mode == "auto_order" and not permissions.place_order:
             raise ApiError(400, "AUTO_ORDER_NEEDS_PERMISSION", "Tự đặt đơn cần quyền đặt đơn")
 
-    async def own_task(task_id: str, grant: Grant) -> Task:
+    async def own_task(task_id: str, grant: Grant, *, account_access: bool = False) -> Task:
         async with db.session() as s:
-            task = await s.get(Task, task_id)
-        if task is None or task.grant_id != grant.id:
+            task = await account_task(s, task_id, grant.account_id)
+        if task is None or (task.grant_id != grant.id and not account_access):
             raise ApiError(404, "NOT_FOUND", "Không có task này")
         return task
 
@@ -576,10 +668,12 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             drafting.discard(grant.account_id)
         opts = body.scenario_options or {}
         perms = body.permissions.model_copy(update={"ask_seller": False}) if opts.get("no_ask") else body.permissions
+        from livedeal.llm import price_limits
+        text_total, unit_price = price_limits(body.text)
         task = ShoppingTask(
             task_id=f"task_{uuid.uuid4().hex}", live_id=live.live_id, shop_id=live.shop_id,
             product=ProductQuery(query=parsed.product_query, category=parsed.category),
-            hard=HardConstraints(max_total_vnd=body.max_total_vnd, specs=parsed.specs), soft=parsed.soft,
+            hard=HardConstraints(max_total_vnd=min(body.max_total_vnd, text_total or body.max_total_vnd), max_unit_price_vnd=unit_price, specs=parsed.specs), soft=parsed.soft,
             quantity=body.quantity, close_mode=body.close_mode, permissions=perms,
             limits=Limits(max_mission_questions=body.max_mission_questions),
             payment_delegation=body.payment_delegation, deadline_at=body.deadline_at,
@@ -598,15 +692,17 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
     @app.get("/api/tasks")
     async def list_tasks(grant: Grant = Depends(current_grant)):
         async with db.session() as s:
-            rows = (await s.scalars(select(Task).where(Task.grant_id == grant.id)
+            rows = (await s.scalars(select(Task).join(Grant, Grant.id == Task.grant_id)
+                                    .where(Grant.account_id == grant.account_id)
                                     .order_by(Task.created_at.desc()).limit(20))).all()
         return {"tasks": [{"taskId": r.task_id, "text": r.task.get("text"),
                            "status": r.status if r.status in NOT_RUNNING else (await status_of(r))[0]} for r in rows]}
 
     @app.post("/api/tasks/{task_id}/start", status_code=202)
     async def start_task(task_id: str, grant: Grant = Depends(current_grant)):
-        async with start_lock:
-            task = await own_task(task_id, grant)
+        async with db.start_lock:
+            await grant_from_key(session_key(grant))
+            task = await own_task(task_id, grant, account_access=True)
             if task.status != "DRAFT":
                 raise ApiError(409, "ALREADY_STARTED", "Task đã được bắt đầu")
             if task.task.get("clarifications"):
@@ -631,6 +727,10 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             deadline_dt = datetime.fromisoformat(deadline) if deadline else None
             if deadline_dt is not None and deadline_dt <= datetime.now(deadline_dt.tzinfo or UTC):
                 raise ApiError(409, "DEADLINE_PASSED", "Hạn của task đã qua, hãy tạo lại task")
+            # Bind a resumed draft to the credentials actually admitted to execute it.
+            if task.grant_id != grant.id:
+                async with db.session.begin() as s:
+                    (await s.get(Task, task_id)).grant_id = grant.id
             if opts.get("no_listen"):
                 try:
                     await runtime.start(shopping, grant.id, deadline_dt, no_listen=True)
@@ -643,7 +743,8 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
         return {"taskId": task_id}
 
     async def act(task_id: str, grant: Grant, payload: dict):
-        task = await own_task(task_id, grant)
+        reduction = payload["type"] in {"USER_STOPPED", "REVOKE_PAYMENT_DELEGATION"}
+        task = await own_task(task_id, grant, account_access=reduction)
         if task.status == "DRAFT":
             raise ApiError(409, "NOT_STARTED", "Task chưa bắt đầu")
         # Only queued here; the result shows up in the timeline.
@@ -652,7 +753,7 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
 
     @app.put("/api/tasks/{task_id}/buyer-facts/{fact_id}")
     async def set_disclosure(task_id: str, fact_id: str, body: DisclosureChange, grant: Grant = Depends(current_grant)):
-        async with start_lock:
+        async with db.start_lock:
             row = await own_task(task_id, grant)
             if row.status == "DRAFT":
                 owned = task_facts(ShoppingTask.model_validate(row.task))
@@ -751,12 +852,12 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
 
     @app.get("/api/tasks/{task_id}/trace")
     async def task_trace(task_id: str, grant: Grant = Depends(current_grant)):
-        await own_task(task_id, grant)
+        await own_task(task_id, grant, account_access=True)
         return {"trace": await trace.list(task_id)}
 
     @app.get("/api/tasks/{task_id}")
     async def show_task(task_id: str, grant: Grant = Depends(current_grant)):
-        task = await own_task(task_id, grant)
+        task = await own_task(task_id, grant, account_access=True)
         status, state = await status_of(task)
         shown = {key: state[key] for key in STATE_KEYS if key in state}
         view = jsonable_encoder({**shown, "status": status}, by_alias=False)
@@ -771,11 +872,15 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
 
     @app.get("/api/tasks/{task_id}/timeline")
     async def timeline(task_id: str, request: Request, grant: Grant = Depends(current_grant)):
-        task = await own_task(task_id, grant)
+        task = await own_task(task_id, grant, account_access=True)
 
         async def rows():
             last_id, last_text = 0, None
             while not await request.is_disconnected():
+                try:
+                    await current_grant(request)
+                except ApiError:
+                    return
                 # Status first, so rows written just before the task finished are still sent.
                 status = (await status_of(task))[0]
                 task.status = status
@@ -804,7 +909,8 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
 
     from livedeal.chat_api import register_chat_routes
 
-    register_chat_routes(app, db=db, runtime=runtime, cipher=cipher, client_for=client_for)
+    register_chat_routes(app, db=db, runtime=runtime, resolve_grant=current_grant, client_for=client_for,
+                         platform_url=web_url)
 
     # ---- pages & SDK ---------------------------------------------------
 

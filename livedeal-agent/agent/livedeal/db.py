@@ -1,8 +1,9 @@
 """Agent-side storage. World model, facts, pending questions and dedup live in LangGraph state, not here."""
+import asyncio
 from datetime import UTC, datetime
 
 from sqlalchemy import JSON, DateTime, Integer, String, select, text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -22,6 +23,7 @@ class Grant(Base):
     scopes: Mapped[list] = mapped_column(JSON)
     limits: Mapped[dict] = mapped_column(JSON)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    session_version: Mapped[int] = mapped_column(Integer, server_default="0")
 
 
 class Task(Base):
@@ -38,6 +40,12 @@ class DemoPayment(Base):
     __tablename__ = "demo_payments"
     operation_id: Mapped[str] = mapped_column(String, primary_key=True)
     receipt: Mapped[dict] = mapped_column(JSON)
+
+
+async def account_task(session: AsyncSession, task_id: str, account_id: str) -> Task | None:
+    task = await session.get(Task, task_id)
+    owner = await session.get(Grant, task.grant_id) if task else None
+    return task if owner and owner.account_id == account_id else None
 
 
 class Trace(Base):
@@ -98,6 +106,7 @@ class ChatMessage(Base):
 
 class Database:
     def __init__(self, url: str, **engine_options):
+        self.start_lock = asyncio.Lock()
         self.engine = create_async_engine(url, pool_pre_ping=True, **engine_options)
         self.session = async_sessionmaker(self.engine, expire_on_commit=False)
 
@@ -106,6 +115,7 @@ class Database:
             await conn.run_sync(Base.metadata.create_all)
             # Non-destructive online schema upgrade for existing Postgres deployments
             if conn.dialect.name == "postgresql":
+                await conn.execute(text("ALTER TABLE grants ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0"))
                 await conn.execute(
                     text("ALTER TABLE buyer_preferences ADD COLUMN IF NOT EXISTS profile_data JSON")
                 )

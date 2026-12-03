@@ -60,7 +60,12 @@ rootApi.interceptors.response.use(
       }
     }
 
-    if ((error.response?.status === 401) && !originalRequest._retry) {
+    const currentToken = typeof window === "undefined" ? null : localStorage.getItem("token");
+    const sentToken = String(originalRequest.headers?.Authorization || "").replace(/^Bearer /i, "");
+    if (sentToken && sentToken !== currentToken?.replace(/^"|"$/g, "").replace(/^Bearer /i, "")) {
+      return Promise.reject(error);
+    }
+    if (error.response?.status === 401 && !originalRequest._retry && !originalRequest.url?.endsWith("auth/refresh-token")) {
       if (isRefreshing) {
         return new Promise<string>((resolve, reject) => {
           failedQueue.push({ resolve, reject });
@@ -76,8 +81,8 @@ rootApi.interceptors.response.use(
       originalRequest._retry = true;
       isRefreshing = true;
 
+      const refresh = localStorage.getItem("refreshToken");
       try {
-        const refresh = localStorage.getItem("refreshToken");
         if (!refresh) {
           throw new Error("No refresh token");
         }
@@ -91,6 +96,7 @@ rootApi.interceptors.response.use(
           throw new Error("Invalid refresh response");
         }
 
+        if (localStorage.getItem("refreshToken") !== refresh) throw new Error("Phiên đăng nhập đã thay đổi");
         const newToken = data.token;
         localStorage.setItem("token", newToken);
         localStorage.setItem("refreshToken", data.refreshToken);
@@ -119,6 +125,7 @@ rootApi.interceptors.response.use(
         return rootApi(originalRequest);
       } catch (err) {
         processQueue(err, null);
+        if (localStorage.getItem("refreshToken") !== refresh) return Promise.reject(err);
         localStorage.clear();
         if (typeof window !== 'undefined') {
           window.location.href = "/authentication/login";

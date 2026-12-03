@@ -30,8 +30,9 @@ from livedeal.console_api import (
     note,
 )
 from livedeal.constraints import _words
-from livedeal.db import BuyerPreference, ChatMessage, ChatSession, Database, Grant, LearnedOrder, Task
-from livedeal.llm import KNOWN_SPEC_KEYS, LlmProtocol, _format_categories_hint, extract_money_amounts_vnd, parse_request_flexible
+from livedeal.db import BuyerPreference, ChatMessage, ChatSession, Database, Grant, LearnedOrder, Task, account_task
+from livedeal.llm import KNOWN_SPEC_KEYS, LlmProtocol, _format_categories_hint, parse_request_flexible
+from livedeal.money import clean_price_artifacts, extract_money_amounts_vnd, parse_price_bounds, price_limits
 from livedeal.buyer_context import grounded_candidates
 from livedeal.models import (
     CandidateBuyerFact,
@@ -77,6 +78,7 @@ Các hành động (intent) hợp lệ:
 - "help": chào hỏi, hỏi cách dùng, hoặc câu chưa rõ ý.
 
 Quy tắc:
+- product_objectives: liệt kê các loại món khác nhau người mua muốn mua đồng thời, không tách số lượng hay các mẫu thay thế. new_mission=true khi đổi sang mục tiêu mua mới, không phải chỉnh yêu cầu của cùng món. Giá và ngân sách không phải thông số sản phẩm.
 - Với discover_products / configure_or_hunt: trích buyer_facts có quote nguyên văn, phân biệt explicit/inferred, điều kiện cứng chưa hỗ trợ vào unresolved_requirements. Trích query (tên món ngắn gọn, giữ mã model nếu có), category (mở, chấp nhận mọi loại sản phẩm), specs/soft (chỉ dùng key thuộc {", ".join(sorted(KNOWN_SPEC_KEYS))} với op thuộc ">=", "<=", ">", "<", "==", "in"), custom_notes (yêu cầu ngoài các key trên), quantity, budget_vnd (số nguyên VND), close_mode.
 - Đặt favorite_only=true nếu người dùng chỉ hỏi về KOL/KOC yêu thích / đang theo dõi của họ.
 - Đặt status_filter="scheduled" nếu chỉ hỏi lịch sắp tới; "live" nếu chỉ hỏi đang phát; "live,scheduled" nếu hỏi chung."""
@@ -84,6 +86,24 @@ Quy tắc:
 
 def _build_chat_intent_system(available_categories: list[Any] | None = None) -> str:
     return f"{_CHAT_INTENT_SYSTEM_BASE}\n{_format_categories_hint(available_categories)}"
+
+
+def _clean_draft_prices(draft: dict) -> None:
+    # Use the original buyer text to recover strict/unit semantics before replacing an old ceiling.
+    stored = draft.get("maxTotalVnd")
+    total, unit = price_limits(draft.get("text") or "", stored)
+    if "priceLimitsNormalized" not in draft and stored and total == stored - 1:
+        draft["maxTotalVnd"] = total
+    if stored is not None or unit is not None:
+        draft["priceLimitsNormalized"] = True
+    if unit is not None:
+        draft.setdefault("maxUnitPriceVnd", unit)
+    _, notes, unresolved = clean_price_artifacts([], draft.get("customNotes") or [],
+        draft.get("unresolvedRequirements") or [], draft.get("maxTotalVnd"), draft.get("maxUnitPriceVnd"))
+    if "customNotes" in draft:
+        draft["customNotes"] = notes
+    if "unresolvedRequirements" in draft:
+        draft["unresolvedRequirements"] = unresolved
 
 
 def _draft_signature(draft: dict) -> str:
@@ -122,6 +142,8 @@ class ChatTurnIntent(BaseModel):
     favorite_only: bool = False
     status_filter: Literal["live", "scheduled", "live,scheduled"] = "live,scheduled"
     budget_vnd: int | None = None
+    product_objectives: list[str] = Field(default_factory=list, max_length=12)
+    new_mission: bool = False
     close_mode: Literal["auto_order", "confirm_first"] | None = None
     preferred_categories: list[str] = Field(default_factory=list)
     preferred_payment_method: Literal["COD", "MoMo"] | None = None
@@ -135,10 +157,15 @@ def validate_chat_action(
     active_state: dict[str, Any] | None,
     active_task_id: str | None,
     grant: Grant,
+    text: str = "",
 ) -> tuple[bool, str | None, ChatTurnIntent]:
     """Deterministic code validation & authorization check before executing any LLM-proposed chat action."""
     scopes = set(grant.scopes or [])
     grant_cap = grant.limits.get("maxOrderTotalVnd") if isinstance(grant.limits, dict) else None
+
+    objectives = list(dict.fromkeys(x.strip() for x in proposal.product_objectives if x.strip()))
+    if proposal.intent in ("discover_products", "configure_or_hunt", "start_hunt") and len(objectives) > 1:
+        return False, "Mỗi nhiệm vụ chỉ săn một loại sản phẩm. Bạn muốn săn món nào trước: " + ", ".join(objectives) + "?", proposal
 
     if proposal.intent == "confirm_card":
         if not active_state or not active_state.get("card") or not active_task_id:
@@ -161,6 +188,8 @@ def validate_chat_action(
     if proposal.intent == "update_running_task":
         if not active_state or not active_task_id:
             return False, "Hiện chưa có phiên săn deal nào đang chạy để cập nhật ngân sách.", proposal
+        if text:
+            proposal = proposal.model_copy(update={"budget_vnd": parse_price_bounds(text).total})
         if not isinstance(proposal.budget_vnd, int) or proposal.budget_vnd <= 0:
             return False, "Bạn nêu rõ mức ngân sách tối đa mới (vd “nâng lên 1,7 triệu”) giúp mình nhé.", proposal
         if grant_cap is not None and proposal.budget_vnd > int(grant_cap):
@@ -169,24 +198,26 @@ def validate_chat_action(
 
     if proposal.intent in ("discover_products", "configure_or_hunt"):
         valid_specs: list[SpecConstraint] = []
-        notes = list(proposal.custom_notes)
-        for s in proposal.specs:
+        bounds = parse_price_bounds(text)
+        total, unit = bounds.total, bounds.unit
+        specs, notes, unresolved = clean_price_artifacts(proposal.specs, proposal.custom_notes,
+                                                        proposal.unresolved_requirements, total, unit)
+        for s in specs:
             if s.key in KNOWN_SPEC_KEYS:
                 valid_specs.append(s)
             else:
                 notes.append(f"{s.key} {s.op} {s.value}")
         valid_soft = [s for s in proposal.soft if s.key in KNOWN_SPEC_KEYS]
         qty = proposal.quantity if (proposal.quantity and proposal.quantity >= 1) else None
-        budget = proposal.budget_vnd if (proposal.budget_vnd and proposal.budget_vnd > 0) else None
         sanitized = proposal.model_copy(
             update={
                 "category": (proposal.category or "").strip() or None,
                 "specs": valid_specs,
                 "soft": valid_soft,
-                "unresolved_requirements": [*proposal.unresolved_requirements, *(s.key for s in proposal.specs if s.key not in KNOWN_SPEC_KEYS)],
+                "unresolved_requirements": [*bounds.clarifications, *unresolved, *(s.key for s in specs if s.key not in KNOWN_SPEC_KEYS)],
                 "custom_notes": list(dict.fromkeys(notes)),
                 "quantity": qty,
-                "budget_vnd": budget,
+                "budget_vnd": total,
             }
         )
         return True, None, sanitized
@@ -528,7 +559,7 @@ def _profile_card(prefs: BuyerPreferences) -> dict[str, Any]:
                 "label": "Gợi ý deal hợp gu",
                 "style": "primary",
                 "actionType": "discover_products",
-                "payload": {"maxTotalVnd": prefs.default_max_total_vnd} if prefs.default_max_total_vnd else {},
+                "payload": {},
             },
             {"label": "Xem live phù hợp", "style": "ghost", "actionType": "discover_lives", "payload": {}},
         ],
@@ -538,6 +569,8 @@ def _profile_card(prefs: BuyerPreferences) -> dict[str, Any]:
 def _draft_card(draft: dict[str, Any]) -> dict[str, Any]:
     specs = draft.get("specs") or []
     spec_labels = [condition_label(s) for s in specs]
+    if draft.get("maxUnitPriceVnd") is not None:
+        spec_labels.append(f"Đơn giá tối đa {money(draft['maxUnitPriceVnd'])}")
     budget = draft.get("maxTotalVnd")
     mode = draft.get("closeMode") or "confirm_first"
     return {
@@ -643,7 +676,8 @@ def _fallback_intent(text: str, *, active_state: dict[str, Any] | None) -> ChatT
         return ChatTurnIntent(intent="discover_creators")
 
     if any(w in low for w in ("tìm", "gợi ý", "đề xuất", "muốn mua", "săn", "mua ", "cần ")) or budget is not None:
-        return ChatTurnIntent(intent="discover_products", query=text.strip(), budget_vnd=budget)
+        return ChatTurnIntent(intent="configure_or_hunt" if "săn" in low else "discover_products",
+                              query=text.strip(), budget_vnd=budget)
 
     return ChatTurnIntent(intent="help")
 
@@ -1337,7 +1371,7 @@ class ChatOrchestrator:
             if profile_bits else ""
         )
         text = (
-            f"Xin chào! Mình là **LiveHunt Agent**, trợ lý săn deal livestream.{profile_note} "
+            f"Xin chào! Mình là **LiveHunt**, trợ lý săn deal livestream.{profile_note} "
             "Bạn muốn mình gợi ý sản phẩm hợp gu, xem lịch live, hay săn đích danh một món nào?"
         )
         suggest_budget = prefs.default_max_total_vnd or 1_500_000
@@ -1606,10 +1640,15 @@ class ChatOrchestrator:
             return await self._do_discover_creators(sid, client, prefs, q=payload.get("q"))
 
         if action_type == "discover_products":
+            selected_limit = payload.get("maxTotalVnd")
+            if type(selected_limit) is int and selected_limit > 0:
+                _clean_draft_prices(draft)
+                draft.update(maxTotalVnd=selected_limit, priceLimitsNormalized=True)
+                await self._save_draft(sid, draft)
             return await self._do_discover_products(
                 sid, client, prefs,
                 query=payload.get("query"),
-                max_total_vnd=payload.get("maxTotalVnd"),
+                max_total_vnd=draft.get("maxTotalVnd"),
                 live_id=payload.get("liveId") or (session_row.context or {}).get("liveId"),
             )
 
@@ -1657,7 +1696,7 @@ class ChatOrchestrator:
                 "quantity": draft.get("quantity") or 1,
                 "closeMode": draft.get("closeMode") or "confirm_first",
             })
-            if not draft.get("maxTotalVnd") and price > 0:
+            if not draft.get("maxTotalVnd") and not draft.get("maxUnitPriceVnd") and price > 0:
                 suggested = price + 20_000
                 grant_cap = grant.limits.get("maxOrderTotalVnd")
                 if grant_cap:
@@ -1732,6 +1771,7 @@ class ChatOrchestrator:
                     sid, "assistant",
                     f"Ngân sách {money(amount)} vượt giới hạn kết nối hiện tại ({money(int(grant_cap))}). Bạn chọn mức ≤ {money(int(grant_cap))} nhé.",
                 )
+            _clean_draft_prices(draft)
             draft["maxTotalVnd"] = amount
             await self._save_draft(sid, draft)
             return await self._reply_draft_summary(sid, draft, grant, prefix=f"Đã cập nhật giá tối đa **{money(amount)}** (gồm phí ship).")
@@ -1767,8 +1807,9 @@ class ChatOrchestrator:
         task_id = payload.get("taskId") or await self.resolve_active_task_id(grant.account_id, session_row.active_task_id)
         if task_id:
             async with self.db.session() as session:
-                owned_task = await session.get(Task, task_id)
-            if owned_task is None or owned_task.grant_id != grant.id:
+                # A buyer can always stop their original worker after reconnecting.
+                owned_task = await account_task(session, task_id, grant.account_id)
+            if owned_task is None or (action_type != "stop_task" and owned_task.grant_id != grant.id):
                 raise ApiError(404, "TASK_NOT_FOUND")
         if action_type == "stop_task":
             stopped, _, msg = await self.stop_running_task(grant.account_id, task_id=task_id, session_id=sid)
@@ -2026,7 +2067,7 @@ class ChatOrchestrator:
                 return msg
 
         try:
-            await client.cancel_order(order_id, f"cancel:{order_id}", reason="Người dùng hủy qua LiveHunt Chatbot")
+            await client.cancel_order(order_id, f"cancel:{order_id}", reason="Người dùng hủy qua LiveHunt")
         except PlatformError as err:
             if err.status == 404 or err.code == "NOT_FOUND":
                 await self._sync_order_card_in_session(sid, order_id, "NotFound", remove_cancel_action=True)
@@ -2105,7 +2146,7 @@ class ChatOrchestrator:
             available_categories=available_categories,
         )
         ok, err_msg, intent = validate_chat_action(
-            raw_intent,
+            raw_intent, text=text,
             active_state=active_state,
             active_task_id=active_tid,
             grant=grant,
@@ -2258,7 +2299,7 @@ class ChatOrchestrator:
         res = await llm.json(CHAT_INTENT_PROMPT_ID, system_prompt, ctx_summary, ChatTurnIntent)
         if res is None:
             return _fallback_intent(text, active_state=active_state)
-        if res.budget_vnd is None:
+        if res.budget_vnd is None and res.intent not in ("discover_products", "configure_or_hunt"):
             moneys = extract_money_amounts_vnd(text)
             if moneys:
                 res = res.model_copy(update={"budget_vnd": moneys[0]})
@@ -2481,7 +2522,7 @@ class ChatOrchestrator:
 
         recs = await recommend_products_in_lives(
             client, lives, prefs.favorite_creators,
-            query=query, max_total_vnd=max_total_vnd, preferences=prefs,
+            query=query, max_total_vnd=max_total_vnd, hunt=False, preferences=prefs,
         )
         if not recs:
             return await self.append_message(
@@ -2490,8 +2531,7 @@ class ChatOrchestrator:
                 actions=[{"label": "🔴 Xem tất cả live & lịch phát", "style": "primary", "actionType": "discover_lives", "payload": {}}],
             )
         cards = [_product_card(r.item, r.live, is_favorite=r.is_favorite_creator, reasons=r.match_reasons) for r in recs[:6]]
-        eff_budget = max_total_vnd or prefs.default_max_total_vnd
-        budget_txt = f" tầm ≤ {money(eff_budget)}" if eff_budget else ""
+        budget_txt = f" (giá hiện tại ≤ {money(max_total_vnd)})" if max_total_vnd is not None else ""
         q_txt = f" cho “{query}”" if query else ""
         pers_note = " (cá nhân hóa theo hồ sơ & KOC yêu thích của bạn)" if (prefs.favorite_creators or prefs.preferred_categories or prefs.preferred_specs or prefs.default_max_total_vnd) else ""
         return await self.append_message(
@@ -2515,7 +2555,8 @@ class ChatOrchestrator:
         sid = session_row.session_id
         # Reuse structured fields proposed by the chat action planner directly (1 LLM call);
         # only invoke parse_request_flexible when the proposal came from the offline fallback or lacked specs/category.
-        has_structured = bool(intent.specs or intent.soft or intent.category or intent.custom_notes or intent.quantity)
+        has_structured = bool(intent.specs or intent.soft or intent.category or intent.custom_notes
+                              or intent.quantity or intent.product_objectives or intent.new_mission)
         if has_structured:
             buyer_facts = grounded_candidates(text, intent.buyer_facts)
             unresolved = intent.unresolved_requirements
@@ -2533,6 +2574,9 @@ class ChatOrchestrator:
                 intent.budget_vnd,
                 available_categories=available_categories,
             )
+            if len(set(parsed.product_objectives)) > 1:
+                return await self.append_message(sid, "assistant", "Bạn muốn săn món nào trước: "
+                                                 + ", ".join(parsed.product_objectives) + "?")
             buyer_facts = parsed.buyer_facts
             unresolved = parsed.unresolved_requirements
             parsed_query = parsed.product_query
@@ -2543,6 +2587,9 @@ class ChatOrchestrator:
             parsed_budget = parsed.max_total_vnd
             parsed_qty = parsed.quantity
 
+        if intent.new_mission:
+            draft = {k: draft[k] for k in ("liveId", "shopId", "liveTitle", "liveStatus") if k in draft}
+        _clean_draft_prices(draft)
         facts = {f["fact_id"]: f for f in draft.get("buyerFacts", [])}
         facts.update({f.fact_id: f.model_dump() for f in buyer_facts})
         draft["buyerFacts"] = list(facts.values())[-32:]
@@ -2564,8 +2611,13 @@ class ChatOrchestrator:
         if parsed_notes:
             draft["customNotes"] = list(dict.fromkeys([*(draft.get("customNotes") or []), *parsed_notes]))
             draft["customNotesAcknowledged"] = False
-        if parsed_budget:
-            draft["maxTotalVnd"] = parsed_budget
+        total, unit = price_limits(text, parsed_budget)
+        if total is not None or unit is not None:
+            draft["priceLimitsNormalized"] = True
+        if total is not None:
+            draft["maxTotalVnd"] = total
+        if unit is not None:
+            draft["maxUnitPriceVnd"] = unit
         if parsed_qty:
             draft["quantity"] = parsed_qty
         if intent.close_mode:
@@ -2597,8 +2649,10 @@ class ChatOrchestrator:
                     lives.append(lv)
 
             recs = await recommend_products_in_lives(
-                client, lives, prefs.favorite_creators,
-                query=draft.get("productQuery"), max_total_vnd=draft.get("maxTotalVnd"), preferences=prefs,
+                client, lives, prefs.favorite_creators, query=draft.get("productQuery"),
+                max_total_vnd=draft.get("maxTotalVnd"), max_unit_price_vnd=draft.get("maxUnitPriceVnd"),
+                quantity=draft.get("quantity") or 1,
+                hunt=intent.intent == "configure_or_hunt", preferences=prefs,
             )
             if recs:
                 cards = [_product_card(r.item, r.live, is_favorite=r.is_favorite_creator, reasons=r.match_reasons) for r in recs[:5]]
@@ -2615,7 +2669,7 @@ class ChatOrchestrator:
                 budget_part = f" (ngân sách ≤ {money(draft['maxTotalVnd'])})" if draft.get("maxTotalVnd") else ""
                 return await self.append_message(
                     sid, "assistant",
-                    f"Mình tìm thấy **{len(cards)} sản phẩm** khớp yêu cầu “{draft.get('productQuery')}”{budget_part}. Bạn chọn **Săn đích danh** một mẫu bên dưới hoặc bấm gợi ý áp dụng hồ sơ nếu muốn nhé:",
+                    f"Mình tìm thấy **{len(cards)} sản phẩm** cho yêu cầu “{draft.get('productQuery')}”{budget_part}. Bạn chọn **Săn đích danh** một mẫu bên dưới hoặc bấm gợi ý áp dụng hồ sơ nếu muốn nhé:",
                     cards=cards,
                     actions=actions,
                 )
@@ -2728,6 +2782,7 @@ class ChatOrchestrator:
                 "Bạn cần chọn một phiên live trước khi bắt đầu săn deal nhé!",
                 actions=[{"label": "🔴 Chọn phiên live", "style": "primary", "actionType": "discover_lives", "payload": {}}],
             )
+        _clean_draft_prices(draft)
         max_total = draft.get("maxTotalVnd")
         if not isinstance(max_total, int) or max_total <= 0:
             return await self._reply_draft_summary(sid, draft, grant, prefix="Mình cần ngân sách tối đa trước khi bắt đầu:")
@@ -2812,7 +2867,7 @@ class ChatOrchestrator:
             deadline_at=delegation.expires_at if delegation else max(datetime.now(UTC), live.scheduled_start_time or datetime.now(UTC)) + timedelta(minutes=60),
             buyer_facts=draft.get("buyerFacts", []),
             unresolved_requirements=draft.get("unresolvedRequirements", []),
-            hard=HardConstraints(max_total_vnd=max_total, specs=specs),
+            hard=HardConstraints(max_total_vnd=max_total, max_unit_price_vnd=draft.get("maxUnitPriceVnd"), specs=specs),
             soft=soft,
             quantity=int(draft.get("quantity") or 1),
             close_mode=close_mode,
@@ -2827,42 +2882,46 @@ class ChatOrchestrator:
         }
         initial_status = "SCHEDULED" if live.status == "scheduled" else "WATCHING"
 
-        # Enforce 1 running task per account cleanly
-        async with self.db.session() as s:
-            active_rows = (
-                await s.execute(
-                    select(Task, Grant.account_id)
-                    .join(Grant, Grant.id == Task.grant_id)
-                    .where(Task.status.not_in(NOT_RUNNING))
-                )
-            ).all()
-        for other, acc_id in active_rows:
-            if acc_id != grant.account_id:
-                continue
-            st = await self.runtime.get_state(other.task_id)
-            if st is not None and st.get("status") not in NOT_RUNNING:
-                return await self.append_message(
-                    sid, "assistant",
-                    "Tài khoản đang có một phiên săn deal đang chạy. Bạn muốn dừng phiên cũ trước để săn món mới không?",
-                    actions=[{"label": "⏹️ Dừng phiên đang chạy", "style": "ghost", "actionType": "stop_task", "payload": {"taskId": other.task_id}}],
-                )
+        async with self.db.start_lock:
+            # Enforce 1 running task per account cleanly
+            async with self.db.session() as s:
+                current = await s.get(Grant, grant.id)
+                if current is None or current.session_version != grant.session_version:
+                    raise ApiError(401, "NOT_CONNECTED", "Phiên kết nối đã thay đổi")
+                active_rows = (
+                    await s.execute(
+                        select(Task, Grant.account_id)
+                        .join(Grant, Grant.id == Task.grant_id)
+                        .where(Task.status.not_in(NOT_RUNNING))
+                    )
+                ).all()
+            for other, acc_id in active_rows:
+                if acc_id != grant.account_id:
+                    continue
+                st = await self.runtime.get_state(other.task_id)
+                if (st or {}).get("status", other.status) not in NOT_RUNNING:
+                    return await self.append_message(
+                        sid, "assistant",
+                        "Tài khoản đang có một phiên săn deal đang chạy. Bạn muốn dừng phiên cũ trước để săn món mới không?",
+                        actions=[{"label": "⏹️ Dừng phiên đang chạy", "style": "ghost", "actionType": "stop_task", "payload": {"taskId": other.task_id}}],
+                    )
 
-        async with self.db.session.begin() as s:
-            statement = insert(Task).values(task_id=task.task_id, grant_id=grant.id, task=stored, status=initial_status)
-            created = (await s.execute(statement.on_conflict_do_nothing(
-                index_elements=[Task.task_id]).returning(Task.task_id))).scalar_one_or_none()
-        if created is None:
-            return await self.append_message(sid, "assistant", "Ủy quyền này đã được dùng cho phiên săn trước.",
-                                             task_id=task.task_id)
-
-        try:
-            await self.runtime.start(task, grant.id, None)
-        except ApiError as err:
             async with self.db.session.begin() as s:
-                row = await s.get(Task, task.task_id)
-                if row is not None:
-                    row.status = "ENDED"
-            return await self.append_message(sid, "assistant", f"Chưa thể bắt đầu săn deal: {err.message}")
+                statement = insert(Task).values(task_id=task.task_id, grant_id=grant.id, task=stored, status=initial_status)
+                created = (await s.execute(statement.on_conflict_do_nothing(
+                    index_elements=[Task.task_id]).returning(Task.task_id))).scalar_one_or_none()
+            if created is None:
+                return await self.append_message(sid, "assistant", "Ủy quyền này đã được dùng cho phiên săn trước.",
+                                                 task_id=task.task_id)
+
+            try:
+                await self.runtime.start(task, grant.id, None)
+            except ApiError as err:
+                async with self.db.session.begin() as s:
+                    row = await s.get(Task, task.task_id)
+                    if row is not None:
+                        row.status = "ENDED"
+                return await self.append_message(sid, "assistant", f"Chưa thể bắt đầu săn deal: {err.message}")
 
         await self._save_draft(sid, draft, active_task_id=task.task_id)
         try:

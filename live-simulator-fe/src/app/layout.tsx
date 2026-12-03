@@ -17,15 +17,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "LiveHunt",
   description: "Web mua sắm live stream",
-  icons: {
-    icon: [
-      { url: "/logow.png", sizes: "32x32", type: "image/png" },
-      { url: "/logow.png", sizes: "192x192", type: "image/png" },
-      { url: "/logow.png", sizes: "512x512", type: "image/png" },
-    ],
-    apple: [{ url: "/logow.png" }],
-    shortcut: ["/logow.png"],
-  },
+  icons: { icon: "/livehunt-icon.svg", shortcut: "/livehunt-icon.svg" },
 };
 
 export default function RootLayout({
@@ -34,7 +26,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="vi">
       <body
         suppressHydrationWarning={true}
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}

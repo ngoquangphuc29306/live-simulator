@@ -3,7 +3,6 @@ import asyncio
 from datetime import UTC, datetime
 import inspect
 import logging
-import re
 import time
 from collections.abc import Callable
 from typing import Any, Literal, Protocol, TypeVar
@@ -13,6 +12,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
+from livedeal.money import clean_price_artifacts, extract_money_amounts_vnd, parse_price_bounds, price_limits
 from livedeal.config import Settings
 from livedeal.attribute_registry import ATTRIBUTES, KNOWN_SPEC_KEYS
 from livedeal.buyer_context import grounded_candidates
@@ -72,6 +72,13 @@ def _build_parse_system(available_categories: list[Any] | None, *, include_budge
         "Phân biệt explicit với inferred. Không đưa giá, tài khoản, liên hệ hay địa chỉ vào fact. "
         "Đưa điều kiện bắt buộc chưa thể kiểm tra bằng spec chuẩn vào unresolved_requirements."
     )
+    cat_rule += (
+        "\nproduct_objectives: liệt kê từng loại sản phẩm người mua muốn mua đồng thời trong nhiệm vụ này. "
+        "Nhiều chiếc cùng loại, các mẫu thay thế (chọn một trong nhiều), phụ kiện chỉ nhắc để mô tả "
+        "và bộ sản phẩm bán chung đều là một mục tiêu. Chỉ tách các món được yêu cầu mua riêng."
+        "\nGiá và ngân sách do code xử lý. Không ghi điều kiện giá trần vào specs, soft, "
+        "custom_notes hay unresolved_requirements."
+    )
     if include_budget_and_qty:
         return (
             "Bạn là bộ phân tích yêu cầu mua hàng livestream sang JSON có cấu trúc.\n"
@@ -115,6 +122,7 @@ class RequestDraft(Wire):
 
 
 class FlexibleRequestDraft(Wire):
+    product_objectives: list[str] = Field(default_factory=list)
     buyer_facts: list[BuyerFact] = Field(default_factory=list, max_length=16)
     unresolved_requirements: list[str] = Field(default_factory=list, max_length=16)
     product_query: str = ""
@@ -127,6 +135,10 @@ class FlexibleRequestDraft(Wire):
 
 
 class _RawParsedRequest(BaseModel):
+    product_objectives: list[str] = Field(default_factory=list, description=(
+        "One entry per independently requested purchase. Put all alternatives for one purchase "
+        "together in ONE string. Two entries mean the buyer intends to buy BOTH."
+    ))
     buyer_facts: list[CandidateBuyerFact] = Field(default_factory=list, max_length=16)
     unresolved_requirements: list[str] = Field(default_factory=list, max_length=16)
     product_query: str = ""
@@ -227,60 +239,6 @@ class LlmGateway:
         return None
 
 
-# Money expressions in Vietnamese user text (must have an explicit currency/magnitude unit).
-_MONEY_MILLION_SHORTHAND = re.compile(
-    r"(?<!\d)(\d+)\s*(?:triệu|trieu|tr)\s*(\d{1,3})(?![\d.,a-zA-ZÀ-ỹ])",
-    re.IGNORECASE,
-)
-_MONEY_UNIT = re.compile(
-    r"(?<!\d)(\d+(?:[.,]\d{3})*(?:[.,]\d{1,2})?)\s*(triệu|trieu|tr|nghìn|nghin|ngàn|ngan|k|vnd|đồng|dong|đ)(?![a-zA-ZÀ-ỹ])",
-    re.IGNORECASE,
-)
-
-
-def _parse_number_str(raw: str) -> float | None:
-    if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", raw):
-        return float(re.sub(r"[.,]", "", raw))
-    try:
-        return float(raw.replace(",", "."))
-    except ValueError:
-        return None
-
-
-def extract_money_amounts_vnd(text: str) -> list[int]:
-    """Extracts explicit VND money amounts from free text (ignoring non-money units like L, kg, W, kW)."""
-    amounts: list[int] = []
-    consumed: list[tuple[int, int]] = []
-
-    for m in _MONEY_MILLION_SHORTHAND.finditer(text):
-        whole = int(m.group(1))
-        frac_str = m.group(2)
-        if len(frac_str) == 1:
-            frac_vnd = int(frac_str) * 100_000
-        elif len(frac_str) == 2:
-            frac_vnd = int(frac_str) * 10_000
-        else:
-            frac_vnd = int(frac_str) * 1_000
-        amounts.append(whole * 1_000_000 + frac_vnd)
-        consumed.append(m.span())
-
-    for m in _MONEY_UNIT.finditer(text):
-        start, end = m.span()
-        if any(s <= start < e or s < end <= e for s, e in consumed):
-            continue
-        val = _parse_number_str(m.group(1))
-        if val is None:
-            continue
-        unit = m.group(2).lower()
-        if unit in ("triệu", "trieu", "tr"):
-            amounts.append(int(round(val * 1_000_000)))
-        elif unit in ("nghìn", "nghin", "ngàn", "ngan", "k"):
-            amounts.append(int(round(val * 1_000)))
-        else:  # vnd, đồng, dong, đ
-            amounts.append(int(round(val)))
-    return amounts
-
-
 async def _parse_request_core(
     llm: LlmProtocol | None,
     text: str,
@@ -294,6 +252,15 @@ async def _parse_request_core(
         return None
     system = _build_parse_system(available_categories, include_budget_and_qty=include_budget_and_qty)
     return await llm.json(prompt_id, system, text, _RawParsedRequest)
+
+
+def _product_objectives(parsed: _RawParsedRequest) -> list[str]:
+    unique: dict[str, str] = {}
+    for label in parsed.product_objectives:
+        label = " ".join(label.split())
+        if label:
+            unique.setdefault(label.casefold(), label)
+    return list(unique.values())
 
 
 async def parse_request(
@@ -321,6 +288,13 @@ async def parse_request(
     if not available_categories:
         category = category.replace("-", "_")
 
+    objectives = _product_objectives(parsed)
+    if len(objectives) > 1:
+        clarifications.append("Bạn muốn săn món nào trước: " + ", ".join(objectives) + "?")
+    bounds = parse_price_bounds(text)
+    clarifications.extend(bounds.clarifications)
+    parsed.specs, parsed.custom_notes, parsed.unresolved_requirements = clean_price_artifacts(
+        parsed.specs, parsed.custom_notes, parsed.unresolved_requirements, min(max_total_vnd, bounds.total or max_total_vnd), bounds.unit)
     valid_specs: list[SpecConstraint] = []
     for spec in parsed.specs:
         if spec.key in KNOWN_SPEC_KEYS:
@@ -335,16 +309,15 @@ async def parse_request(
         else:
             clarifications.append(f"Ưu tiên '{spec.key}' chưa nằm trong danh sách hỗ trợ, vui lòng làm rõ.")
 
-    for mentioned in extract_money_amounts_vnd(text):
-        if mentioned != max_total_vnd:
-            clarifications.append(
-                f"Trong yêu cầu có nhắc số tiền {mentioned:,}đ khác với giá tối đa {max_total_vnd:,}đ trên form."
-            )
-            break
+    if bounds.nominal_total is not None and bounds.nominal_total != max_total_vnd:
+        clarifications.append(
+            f"Trong yêu cầu có nhắc số tiền {bounds.nominal_total:,}đ khác với giá tối đa {max_total_vnd:,}đ trên form."
+        )
 
     return RequestDraft(
         buyer_facts=grounded_candidates(text, parsed.buyer_facts),
-        unresolved_requirements=[*parsed.unresolved_requirements, *(s.key for s in parsed.specs if s.key not in KNOWN_SPEC_KEYS)],
+        unresolved_requirements=list(dict.fromkeys([*bounds.clarifications, *parsed.unresolved_requirements,
+                                                  *parsed.custom_notes, *(s.key for s in parsed.specs if s.key not in KNOWN_SPEC_KEYS)])),
         product_query=parsed.product_query.strip(),
         category=category,
         specs=valid_specs,
@@ -361,8 +334,8 @@ async def parse_request_flexible(
     available_categories: list[Any] | None = None,
 ) -> FlexibleRequestDraft:
     """Flexible buyer-request view over the unified parser (accepts any product category, extracts budget & quantity)."""
-    extracted_money = extract_money_amounts_vnd(text)
-    fallback_budget = max_total_vnd if max_total_vnd is not None else (extracted_money[0] if extracted_money else None)
+    bounds = parse_price_bounds(text)
+    budget = bounds.nominal_total if bounds.nominal_total is not None else max_total_vnd
 
     parsed = await _parse_request_core(
         llm,
@@ -372,8 +345,11 @@ async def parse_request_flexible(
         include_budget_and_qty=True,
     )
     if parsed is None:
-        return FlexibleRequestDraft(product_query=text.strip(), max_total_vnd=fallback_budget)
+        return FlexibleRequestDraft(product_query=text.strip(), max_total_vnd=budget,
+                                    unresolved_requirements=bounds.clarifications)
 
+    parsed.specs, parsed.custom_notes, parsed.unresolved_requirements = clean_price_artifacts(
+        parsed.specs, parsed.custom_notes, parsed.unresolved_requirements, bounds.total, bounds.unit)
     valid_specs: list[SpecConstraint] = []
     custom_notes = list(parsed.custom_notes)
     for spec in parsed.specs:
@@ -386,14 +362,12 @@ async def parse_request_flexible(
     category = (parsed.category or "").strip() or None
     if category and not available_categories:
         category = category.replace("-", "_")
-    budget = max_total_vnd if max_total_vnd is not None else (
-        extracted_money[0] if extracted_money else (parsed.max_total_vnd if (parsed.max_total_vnd or 0) > 0 else None)
-    )
     qty = parsed.quantity if parsed.quantity and parsed.quantity >= 1 else None
 
     return FlexibleRequestDraft(
+        product_objectives=_product_objectives(parsed),
         buyer_facts=grounded_candidates(text, parsed.buyer_facts),
-        unresolved_requirements=[*parsed.unresolved_requirements, *(s.key for s in parsed.specs if s.key not in KNOWN_SPEC_KEYS)],
+        unresolved_requirements=[*bounds.clarifications, *parsed.unresolved_requirements, *(s.key for s in parsed.specs if s.key not in KNOWN_SPEC_KEYS)],
         product_query=parsed.product_query.strip() or text.strip(),
         category=category,
         specs=valid_specs,

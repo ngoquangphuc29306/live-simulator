@@ -18,8 +18,10 @@ export const CartProvider = ({ children }: { children: React.ReactNode }) => {
   const { user, loading } = useAuth();
 
   const refreshCart = async () => {
+    const token = localStorage.getItem("token");
     try {
       const data = await getCart();
+      if (!token || token !== localStorage.getItem("token")) return;
       setCartCount(data.totalProduct || 0);
     } catch (err) {
       console.error("Không thể lấy giỏ hàng", err);
@@ -44,6 +46,7 @@ export const CartProvider = ({ children }: { children: React.ReactNode }) => {
   };
 
   useEffect(() => {
+    setCartCount(0);
     if (!loading && user?.role === 1) {
       refreshCart();
     }

@@ -7,7 +7,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -15,13 +14,10 @@ from sqlalchemy import select
 
 from livedeal.chat_orchestrator import ChatOrchestrator, build_payment_outcome_message, build_worker_state_message
 from livedeal.console_api import ApiError, FINISHED, NON_CANCELLABLE_ORDER_STATUSES, describe
-from livedeal.db import ChatSession, Database, Grant, Task, Trace
+from livedeal.db import ChatSession, Database, Grant, Task, Trace, account_task
 from livedeal.models import FavoriteCreator
 from livedeal.platform_client import PlatformError
 from livedeal.recommender import rank_creators, rank_lives
-
-SESSION_SECONDS = 7 * 24 * 3600
-
 
 class CreateSessionBody(BaseModel):
     session_id: str | None = Field(default=None, alias="sessionId")
@@ -140,36 +136,12 @@ def register_chat_routes(
     *,
     db: Database,
     runtime: Any,
-    cipher: Fernet,
+    resolve_grant: Callable,
     client_for: Callable[[Grant], Any],
+    platform_url: str,
     orchestrator: ChatOrchestrator | None = None,
 ) -> None:
     orch = orchestrator or ChatOrchestrator(db, runtime)
-
-    def _extract_raw_token(request: Request, query_token: str | None = None) -> str:
-        auth = request.headers.get("authorization", "")
-        if auth.lower().startswith("bearer "):
-            tok = auth[7:].strip()
-            if tok:
-                return tok
-        if query_token:
-            return query_token.strip()
-        return request.cookies.get("session", "")
-
-    async def resolve_grant(request: Request, token: str | None = Query(default=None)) -> Grant:
-        raw = _extract_raw_token(request, token)
-        try:
-            grant_id = cipher.decrypt(raw.encode(), ttl=SESSION_SECONDS).decode()
-        except InvalidToken:
-            raise ApiError(401, "NOT_CONNECTED", "Chưa kết nối tài khoản nền tảng") from None
-        async with db.session() as s:
-            grant = await s.get(Grant, grant_id)
-        if grant is None:
-            raise ApiError(401, "NOT_CONNECTED", "Phiên kết nối đã hết hạn")
-        exp = grant.expires_at if grant.expires_at.tzinfo else grant.expires_at.replace(tzinfo=UTC)
-        if exp <= datetime.now(UTC):
-            raise ApiError(401, "NOT_CONNECTED", "Phiên kết nối đã hết hạn")
-        return grant
 
     def _supported_payment_methods(grant: Grant) -> list[str]:
         fn = getattr(runtime, "supported_payment_methods", None)
@@ -272,12 +244,9 @@ def register_chat_routes(
     # ---- Auth status ----------------------------------------------------
 
     @app.get("/api/v1/auth/status", tags=["livehunt-chat"])
-    async def auth_status(request: Request, token: str | None = Query(default=None)):
-        raw = _extract_raw_token(request, token)
-        if not raw:
-            return {"connected": False, "connectUrl": "/api/connect/start?mode=popup"}
+    async def auth_status(request: Request):
         try:
-            grant = await resolve_grant(request, token)
+            grant = await resolve_grant(request)
         except ApiError:
             return {"connected": False, "connectUrl": "/api/connect/start?mode=popup"}
 
@@ -294,6 +263,7 @@ def register_chat_routes(
         return {
             "connected": True,
             "accountId": grant.account_id,
+            "platformUrl": platform_url or str(request.base_url).rstrip("/"),
             "scopes": grant.scopes,
             "limits": grant.limits,
             "supportedPaymentMethods": _supported_payment_methods(grant),
@@ -701,6 +671,10 @@ def register_chat_routes(
             last_status_sent: str | None = None
 
             while not await request.is_disconnected():
+                try:
+                    await resolve_grant(request)
+                except ApiError:
+                    return
                 async with db.session() as s:
                     sess = await s.get(ChatSession, session_id)
                 if sess is None:
@@ -725,8 +699,8 @@ def register_chat_routes(
 
                 if task_id:
                     async with db.session() as s:
-                        task_row = await s.get(Task, task_id)
-                        if task_row is None or task_row.grant_id != grant.id:
+                        task_row = await account_task(s, task_id, grant.account_id)
+                        if task_row is None:
                             return
                         traces = (
                             await s.scalars(
