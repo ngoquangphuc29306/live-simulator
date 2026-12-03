@@ -39,7 +39,9 @@ function LoginPage() {
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.5 }}
           >
-            <LoginForm />
+            <React.Suspense fallback={null}>
+              <LoginForm />
+            </React.Suspense>
           </motion.div>
       </div>
     </div>
