@@ -1,39 +1,43 @@
-name: Deploy
-
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-
+name: Inspect deployment layout
+on: workflow_dispatch
 permissions:
   contents: read
-
-# One deploy at a time; a newer push waits, it does not cut a running build.
 concurrency:
   group: deploy
   cancel-in-progress: false
-
 jobs:
-  deploy:
-    # A runner installed on the server itself: no SSH key in GitHub and port 22 stays closed to the world.
+  compare:
     runs-on: [self-hosted, livehunt]
-    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-
-      - name: Update the running app
-        run: sh deploy/update.sh "$GITHUB_WORKSPACE"
-
-      - name: Check the site answers
+          ref: ca629436b08ce9fbb96e6173bc3ff873f1b5273f
+          persist-credentials: false
+      - name: Compare deployed, edited and incoming layout without checkout
+        shell: bash
         run: |
-          curl -fsS -o /dev/null --retry 20 --retry-delay 6 --retry-all-errors https://livehunt-platform.duckdns.org
-          code=000
-          for i in $(seq 20); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' https://livehunt-agent.duckdns.org/api/me || true)
-            [ "$code" = 401 ] && exit 0
-            sleep 6
+          set -eu
+          app="${APP_DIR:-$HOME/apps/livehunt}"
+          p='live-simulator-fe/src/app/(root)/live/components/LiveLayout.tsx'
+          tmp=$(mktemp -d)
+          trap 'rm -f "$tmp/base" "$tmp/merged"; rmdir "$tmp"' EXIT
+          git -C "$app" show "HEAD:$p" > "$tmp/base"
+          git -C "$app" rev-parse --short HEAD
+          git -C "$app" rev-parse --short refs/deployed
+          git --no-optional-locks -C "$app" status --short -- "$p"
+          stat -c 'working file mtime %y' "$app/$p"
+          for side in working incoming; do
+            file="$app/$p"; if [ "$side" = incoming ]; then file="$GITHUB_WORKSPACE/$p"; fi
+            echo "$side hunks (old range, new range)"
+            diff -U0 "$tmp/base" "$file" | awk '/^@@/{print $2, $3}'
+            echo "$side changed identifiers"
+            diff -U0 "$tmp/base" "$file" | awk '/^[+-][^+-]/{print}' | grep -oE 'useLiveChat|useLiveMessages|setMessages|viewer[sS]?|onLiveVoucher|LiveHunt|voucher[sS]?|pinned|useEffect|className|LiveSheet|Chat|products|setDraft|setStatus|livestreamId|useState|sendLivestreamMessage|useLivestreamProducts|cart|price|stock|button|aria-label|video|absolute|overflow|translate|z-index' | sort | uniq -c || true
           done
-          echo "Agent answered $code, expected 401"
-          exit 1
+          result=0
+          git merge-file -p -L VPS -L BASE -L MAIN "$app/$p" "$tmp/base" "$GITHUB_WORKSPACE/$p" > "$tmp/merged" || result=$?
+          echo "three-way merge result $result (0 = clean)"
+          if [ "$result" -eq 0 ]; then
+            if cmp -s "$tmp/merged" "$GITHUB_WORKSPACE/$p"; then echo 'main includes VPS changes'; else echo 'VPS adds independent changes'; fi
+          else
+            awk '/^<<<<<<< VPS/{print "conflict at merged line", NR}' "$tmp/merged"
+          fi
