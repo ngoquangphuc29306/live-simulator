@@ -774,10 +774,17 @@ class ToolGateway:
                 "pending_order": updated_pending, "stopped": True, "status": TaskState.ORDERING,
                 "reconcile_started_at": self._now().isoformat(), "reasons": [code]}
 
+        def release_unsent(code):
+            # Nothing reached the platform and nothing was charged: re-decide with the new context instead of
+            # stopping the task to reconcile an order that cannot exist.
+            return ActionResult(status="TRANSIENT_ERROR", code=code), {
+                "pending_order": None, "status": TaskState.EVALUATING, "reasons": [code]}
+
+        unsent = not pending.get("sent") and payment.get("status") not in ("PAID", "PENDING")
         if authorization_lost():
             return reconcile_only("PAYMENT_AUTHORIZATION_EXPIRED")
         if context_changed():
-            return reconcile_only("CHECKOUT_CONTEXT_CHANGED")
+            return release_unsent("CHECKOUT_CONTEXT_CHANGED") if unsent else reconcile_only("CHECKOUT_CONTEXT_CHANGED")
 
         # Step 1 (MoMo only): ensure demo payment succeeded at most once per operation_id before creating order
         if method == "MoMo":
@@ -877,6 +884,8 @@ class ToolGateway:
             return reconcile_only("PAYMENT_AUTHORIZATION_EXPIRED")
 
         if context_changed():
+            if method != "MoMo" and unsent:
+                return release_unsent("CHECKOUT_CONTEXT_CHANGED")
             return reconcile_only("CHECKOUT_CONTEXT_CHANGED")
 
         # Step 2: send order to platform (COD directly, or MoMo after PAID)
@@ -916,9 +925,10 @@ class ToolGateway:
                 {"code": exc.code, "operation_id": req["operation_id"], "payment_status": payment.get("status")},
             )
             exc_data = exc.data if isinstance(exc.data, dict) else {}
+            # The platform may have created it: from now on this pending order is only reconciled or resent.
             return (
                 ActionResult(status="TRANSIENT_ERROR", code=exc.code, data={**exc_data, "payment": payment}),
-                {"pending_order": updated_pending} if pending_changed else {},
+                {"pending_order": {**updated_pending, "sent": True}},
             )
 
         if not verified_receipt(order, updated_pending):

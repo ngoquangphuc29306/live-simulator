@@ -32,7 +32,8 @@ async def send(error: PlatformError):
 async def test_an_unclear_answer_keeps_the_same_operation(code, status):
     result, patch = await send(PlatformError(code, status))
     assert result.status == "TRANSIENT_ERROR"
-    assert patch == {}
+    # Same operation kept for reconcile/resend, marked as possibly delivered.
+    assert set(patch) == {"pending_order"} and patch["pending_order"]["sent"] is True
 
 
 @pytest.mark.parametrize("code, status", [
