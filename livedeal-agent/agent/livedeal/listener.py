@@ -474,6 +474,11 @@ class Listener:
             await self._log_trace("STT_ERROR", {"epoch": self.epoch, "seq": item.seq, "error": str(exc)})
             gap_reason = "STT_FAILED"
 
+        cleaned = (text or "").strip() if gap_reason is None else ""
+        if gap_reason is None and not any(char.isalnum() for char in cleaned):
+            await self._log_trace("STT_EMPTY", {"epoch": self.epoch, "seq": item.seq})
+            gap_reason = "STT_FAILED"
+
         if gap_reason is not None:
             speech = SellerSpeech(
                 speech_id=f"g_{uuid.uuid4().hex[:8]}",
@@ -489,12 +494,6 @@ class Listener:
             self._emitted[item.seq] = seg.started_at
             self._pending.pop(item.seq, None)
             await self.on_speech(speech)
-            return
-
-        cleaned = (text or "").strip()
-        if not cleaned:
-            await self._log_trace("STT_EMPTY", {"epoch": self.epoch, "seq": item.seq})
-            self._pending.pop(item.seq, None)
             return
 
         speech = SellerSpeech(

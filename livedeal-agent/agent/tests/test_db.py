@@ -37,7 +37,7 @@ def test_the_default_database_is_postgres(monkeypatch):
 
 def test_schema_keeps_task_summaries_and_buyer_chat_tables():
     assert set(Base.metadata.tables.keys()) == {
-        "grants", "tasks", "trace", "buyer_preferences", "chat_sessions", "chat_messages", "buyer_learned_orders",
+        "grants", "tasks", "demo_payments", "trace", "buyer_preferences", "chat_sessions", "chat_messages", "buyer_learned_orders",
     }
     assert not hasattr(Database, "mark_processed")
 

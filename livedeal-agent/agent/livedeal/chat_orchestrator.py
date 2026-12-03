@@ -6,10 +6,12 @@ and closed-loop interaction with Layer-2 LangGraph hunting workers.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -39,6 +41,8 @@ from livedeal.models import (
     FavoriteCreator,
     HardConstraints,
     Live,
+    Limits,
+    PaymentDelegation,
     Permissions,
     ProductQuery,
     ShoppingTask,
@@ -80,6 +84,11 @@ Quy tắc:
 
 def _build_chat_intent_system(available_categories: list[Any] | None = None) -> str:
     return f"{_CHAT_INTENT_SYSTEM_BASE}\n{_format_categories_hint(available_categories)}"
+
+
+def _draft_signature(draft: dict) -> str:
+    encoded = json.dumps(draft, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 class ChatTurnIntent(BaseModel):
@@ -1464,10 +1473,7 @@ class ChatOrchestrator:
 
     async def resolve_active_task_id(self, account_id: str, preferred_task_id: str | None = None) -> str | None:
         """Finds a live running task for this account across chat sessions and /console."""
-        if preferred_task_id:
-            st = await self.runtime.get_state(preferred_task_id)
-            if st is not None and st.get("status") not in FINISHED:
-                return preferred_task_id
+
         async with self.db.session() as s:
             rows = (
                 await s.execute(
@@ -1476,7 +1482,7 @@ class ChatOrchestrator:
                     .where(Task.status.not_in(NOT_RUNNING))
                 )
             ).all()
-        for task_row, acc_id in rows:
+        for task_row, acc_id in sorted(rows, key=lambda row: row[0].task_id != preferred_task_id):
             if acc_id != account_id:
                 continue
             st = await self.runtime.get_state(task_row.task_id)
@@ -1738,12 +1744,16 @@ class ChatOrchestrator:
             return await self._reply_draft_summary(sid, draft, grant, prefix=f"Đã đổi cách chốt sang: **{label}**.")
 
         if action_type == "start_hunt":
+            if (draft.get("closeMode") == "auto_order" and (payload.get("permissions") or {}).get("placeOrder") is True
+                    and payload.get("draftSignature") != _draft_signature(draft)):
+                return await self._reply_draft_summary(sid, draft, grant, prefix="Xác nhận lại ủy quyền cho bản nháp hiện tại.")
             return await self._start_hunt_from_draft(
                 session_row,
                 draft,
                 grant,
                 client,
-                acknowledge_custom_notes=bool(payload.get("acknowledgeCustomNotes")),
+                acknowledge_custom_notes=payload.get("acknowledgeCustomNotes") is True,
+                consent=payload.get("permissions") or {}, payment_method=payload.get("paymentMethod"),
             )
 
         if action_type == "reset_draft":
@@ -1755,6 +1765,11 @@ class ChatOrchestrator:
 
         # ---- Actions on a running hunting task (or completed order) ----
         task_id = payload.get("taskId") or await self.resolve_active_task_id(grant.account_id, session_row.active_task_id)
+        if task_id:
+            async with self.db.session() as session:
+                owned_task = await session.get(Task, task_id)
+            if owned_task is None or owned_task.grant_id != grant.id:
+                raise ApiError(404, "TASK_NOT_FOUND")
         if action_type == "stop_task":
             stopped, _, msg = await self.stop_running_task(grant.account_id, task_id=task_id, session_id=sid)
             if stopped and msg is not None:
@@ -1890,6 +1905,7 @@ class ChatOrchestrator:
                 "question_id": payload.get("questionId"),
                 "answer": str(payload.get("answer") or payload.get("choice") or "yes"),
                 "choice": payload.get("choice"),
+                "public_reply": str(payload.get("publicReply") or "").strip()[:150],
                 "grant_permission": payload.get("grantPermission"),
                 "live_product_id": payload.get("liveProductId"),
                 "max_total_vnd": max_total,
@@ -2101,10 +2117,10 @@ class ChatOrchestrator:
             return await self._handle_action(session_row, grant, client, "stop_task", {"taskId": active_tid})
 
         if intent.intent == "confirm_card":
-            return await self._handle_action(
-                session_row, grant, client, "confirm_card",
-                {"taskId": active_tid, "cardId": active_state["card"]["card_id"]},
-            )
+            card = active_state["card"]
+            return await self.append_message(sid, "assistant", f"Xác nhận đúng thẻ {card['card_id']} với tổng {money(card['total'])}?",
+                actions=[{"label": "Xác nhận đặt COD", "actionType": "confirm_card", "style": "primary",
+                          "payload": {"taskId": active_tid, "cardId": card["card_id"], "paymentMethod": "COD"}}])
 
         if intent.intent == "reject_card":
             return await self._handle_action(
@@ -2119,6 +2135,12 @@ class ChatOrchestrator:
                 {"taskId": active_tid, "questionId": uq["question_id"], "choice": "accept" if intent.intent == "accept_approx" else "reask"},
             )
 
+        uq = (active_state or {}).get("question_for_user") or {}
+        if (uq.get("reason_code") == "SELLER_NEEDS_CONTEXT" and 0 < len(text.strip()) <= 150
+                and intent.intent in ("configure_or_hunt", "help")):
+            return await self.append_message(sid, "assistant", f"Cho phép gửi nguyên văn câu này cho shop? «{text.strip()}»",
+                actions=[{"label": "Cho phép chia sẻ", "style": "primary", "actionType": "answer_prompt",
+                          "payload": {"taskId": active_tid, "questionId": uq["question_id"], "publicReply": text.strip()}}])
         if intent.intent == "update_running_task":
             return await self._handle_action(
                 session_row, grant, client, "update_budget",
@@ -2531,10 +2553,12 @@ class ChatOrchestrator:
         if parsed_category and not draft.get("targetLiveProductId"):
             draft["category"] = parsed_category
         if parsed_specs:
-            existing_by_key = {s["key"]: s for s in (draft.get("specs") or [])}
-            for s in parsed_specs:
-                existing_by_key[s.key] = s.model_dump(mode="json", by_alias=True)
-            draft["specs"] = list(existing_by_key.values())
+            merged = list(draft.get("specs") or [])
+            for spec in parsed_specs:
+                clause = spec.model_dump(mode="json", by_alias=True)
+                if clause not in merged:
+                    merged.append(clause)
+            draft["specs"] = merged
         if parsed_soft:
             draft["soft"] = [s.model_dump(mode="json", by_alias=True) for s in parsed_soft]
         if parsed_notes:
@@ -2652,9 +2676,16 @@ class ChatOrchestrator:
         alt_label = "Đổi sang Tự đặt COD" if alt_mode == "auto_order" else "Đổi sang Hỏi trước khi đặt"
 
         actions = [
-            {"label": start_label, "style": "primary", "actionType": "start_hunt", "payload": {}},
+            {"label": start_label + (" · tự đặt COD" if mode == "auto_order" else " · xác nhận trước"),
+             "style": "primary", "actionType": "start_hunt",
+             "payload": {"permissions": {"askSeller": True, "placeOrder": True}, "paymentMethod": "COD", "draftSignature": _draft_signature(draft)}},
             {"label": alt_label, "style": "ghost", "actionType": "set_close_mode", "payload": {"closeMode": alt_mode}},
         ]
+        methods = getattr(self.runtime, "supported_payment_methods", lambda limits: ["COD"])(grant.limits)
+        if mode == "auto_order" and "MoMo" in methods:
+            actions.append({"label": f"Tự đặt và thanh toán MoMo demo ≤ {money(budget)} trong 60 phút",
+                            "actionType": "start_hunt", "style": "ghost",
+                            "payload": {"permissions": {"askSeller": True, "placeOrder": True}, "paymentMethod": "MoMo", "draftSignature": _draft_signature(draft)}})
         if pref_suggestion is not None:
             actions.append(pref_suggestion)
         if prefs and prefs.default_max_total_vnd and prefs.default_max_total_vnd != budget:
@@ -2674,7 +2705,7 @@ class ChatOrchestrator:
 
         return await self.append_message(
             session_id, "assistant",
-            f"{prefix} Kiểm tra nhanh thông tin bên dưới (hoặc nhắn thêm điều kiện như “dung tích ≥ 5 lít, bảo hành 12 tháng”) rồi bấm bắt đầu nhé!",
+            f"{prefix} Khi bắt đầu, bạn cho phép Agent hỏi shop và đặt đơn theo chế độ đã chọn, tối đa {money(budget)} trong 60 phút.",
             cards=[_draft_card(draft)],
             actions=actions,
         )
@@ -2687,6 +2718,7 @@ class ChatOrchestrator:
         client: Any,
         *,
         acknowledge_custom_notes: bool = False,
+        consent: dict | None = None, payment_method: str | None = None,
     ) -> dict[str, Any]:
         sid = session_row.session_id
         live_id = draft.get("liveId") or (session_row.context or {}).get("liveId")
@@ -2741,12 +2773,20 @@ class ChatOrchestrator:
             )
 
         close_mode = draft.get("closeMode") or "confirm_first"
+        consent = consent if isinstance(consent, dict) else {}
         perms = Permissions(
-            ask_seller="live.comment" in grant.scopes,
-            add_to_cart="cart.write" in grant.scopes,
-            place_order="order" in grant.scopes,
-            claim_voucher="voucher.claim" in grant.scopes,
+            ask_seller=consent.get("askSeller") is True and "live.comment" in grant.scopes,
+            add_to_cart=consent.get("addToCart") is True and "cart.write" in grant.scopes,
+            place_order=consent.get("placeOrder") is True and "order" in grant.scopes,
+            claim_voucher=consent.get("claimVoucher") is True and "voucher.claim" in grant.scopes,
         )
+        delegation = None
+        if close_mode == "auto_order" and perms.place_order and not custom_notes:
+            supported = getattr(self.runtime, "supported_payment_methods", lambda limits: ["COD"])(grant.limits)
+            if payment_method not in supported:
+                return await self._reply_draft_summary(sid, draft, grant, prefix="Chọn phương thức thanh toán để ủy quyền săn deal.")
+            delegation = PaymentDelegation(method=payment_method, max_amount_vnd=max_total,
+                                           expires_at=datetime.now(UTC) + timedelta(minutes=60))
         # Never allow auto_order when unverified customNotes exist or place_order is missing
         if close_mode == "auto_order" and (not perms.place_order or custom_notes):
             close_mode = "confirm_first"
@@ -2755,8 +2795,10 @@ class ChatOrchestrator:
         soft = [SpecConstraint.model_validate(s) for s in (draft.get("soft") or [])]
         query = (draft.get("productQuery") or draft.get("targetProductName") or "sản phẩm").strip()
 
+        # A retry of the same delegation, even after checkout, refers to the same mission.
+        mission_id = uuid.uuid5(uuid.NAMESPACE_URL, f"{grant.id}/{sid}/{_draft_signature(draft)}") if delegation else uuid.uuid4()
         task = ShoppingTask(
-            task_id=f"task_{uuid.uuid4().hex}",
+            task_id=f"task_{mission_id.hex}",
             live_id=live.live_id,
             shop_id=live.shop_id,
             product=ProductQuery(
@@ -2765,6 +2807,9 @@ class ChatOrchestrator:
                 target_live_product_id=draft.get("targetLiveProductId"),
                 target_product_id=draft.get("targetProductId"),
             ),
+            limits=Limits(max_mission_questions=6),
+            payment_delegation=delegation,
+            deadline_at=delegation.expires_at if delegation else max(datetime.now(UTC), live.scheduled_start_time or datetime.now(UTC)) + timedelta(minutes=60),
             buyer_facts=draft.get("buyerFacts", []),
             unresolved_requirements=draft.get("unresolvedRequirements", []),
             hard=HardConstraints(max_total_vnd=max_total, specs=specs),
@@ -2803,7 +2848,12 @@ class ChatOrchestrator:
                 )
 
         async with self.db.session.begin() as s:
-            s.add(Task(task_id=task.task_id, grant_id=grant.id, task=stored, status=initial_status))
+            statement = insert(Task).values(task_id=task.task_id, grant_id=grant.id, task=stored, status=initial_status)
+            created = (await s.execute(statement.on_conflict_do_nothing(
+                index_elements=[Task.task_id]).returning(Task.task_id))).scalar_one_or_none()
+        if created is None:
+            return await self.append_message(sid, "assistant", "Ủy quyền này đã được dùng cho phiên săn trước.",
+                                             task_id=task.task_id)
 
         try:
             await self.runtime.start(task, grant.id, None)

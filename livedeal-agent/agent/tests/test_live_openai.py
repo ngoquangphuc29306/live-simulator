@@ -8,6 +8,7 @@ Run manually once OPENAI_API_KEY is placed in livedeal-agent/.env:
 from __future__ import annotations
 
 import os
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -27,6 +28,44 @@ pytestmark = [
         reason="Set RUN_LIVE_OPENAI=1 to call real OpenAI APIs",
     ),
 ]
+
+
+@pytest.mark.parametrize("trial", range(3))
+@pytest.mark.parametrize("category,product,public,utterance", [
+    ("reliure", "Presse de reliure", "Je relie des carnets à dos cousu.",
+     "Ana, quelle couleur as-tu choisie ? LiveDeal, pour ta part, quel genre de reliure pratiques-tu ?"),
+    ("grabado", "Tórculo portátil", "Uso papel de algodón.",
+     "Luisa, ¿cuántas copias quieres? Y tú, LiveDeal, ¿con qué papel trabajas?"),
+])
+async def test_live_mixed_audience_to_grounded_reply(category, product, public, utterance, trial):
+    from livedeal.buyer_context import buyer_statement
+    from livedeal.graph import GraphDeps, build_graph
+    from livedeal.models import InboxItem
+    from tests.fakes import FakePlatform
+    from tests.test_gateway import AF500_ID, make_state, make_task
+
+    platform = FakePlatform()
+    item = platform.items[AF500_ID].model_copy(update={"category": category, "name": product})
+    platform.items[AF500_ID] = item
+    platform.pin(AF500_ID)
+    task = make_task(max_questions=0)
+    task = task.model_copy(update={"product": task.product.model_copy(update={"query": product, "category": category,
+                                 "target_live_product_id": AF500_ID}), "buyer_facts": [buyer_statement(public)]})
+    state = make_state(platform, task)
+    graph = build_graph(GraphDeps(client=platform, llm=_real_gateway(), dialogue_mode="adaptive", now=lambda: T0))
+    start = time.monotonic()
+    for i, text in enumerate(("Bonjour !", utterance)):
+        at = T0 - timedelta(seconds=4 - i * 3)
+        speech = SellerSpeech(speech_id=f"held-{i}", epoch="evaluation", seq=i+1, text=text, started_at=at, ended_at=at)
+        state = await graph.ainvoke({**state, "item": InboxItem(kind="speech", payload=speech, received_at=T0)})
+    rows = state.get("seller_requests") or []
+    comments = platform.comments
+    decision = state.get("decision")
+    print(f"HELD {category} trial={trial} latency={time.monotonic()-start:.2f} requests={len(rows)} "
+          f"comments={len(comments)} decision={decision.reason_code if decision else None} "
+          f"outcomes={[o.get('code') for o in state.get('last_outcomes', [])]}")
+    assert len(rows) == 1 and rows[0]["quote"] in utterance and rows[0]["speech_ids"] == ["held-1"], "attribution/grounding"
+    assert len(comments) == 1 and public in comments[0]["text"], "planning/composition/delivery"
 
 T0 = datetime(2026, 11, 29, 10, 0, 0, tzinfo=UTC)
 

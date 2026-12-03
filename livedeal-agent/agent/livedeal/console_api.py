@@ -6,7 +6,7 @@ import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, Protocol
 from urllib.parse import urlencode
@@ -25,7 +25,7 @@ from livedeal.config import Settings
 from livedeal.db import Database, Grant, Task, Trace, TraceLogger
 from livedeal.gateway import ATTRIBUTE_LABEL
 from livedeal.buyer_context import buyer_statement, task_facts
-from livedeal.models import BuyerFact, HardConstraints, Permissions, ProductQuery, ShoppingTask, SpecConstraint
+from livedeal.models import BuyerFact, Limits, PaymentDelegation, HardConstraints, Permissions, ProductQuery, ShoppingTask, SpecConstraint
 from livedeal.platform_client import AgentApiClient, PlatformError
 
 STATIC = Path(__file__).parent / "static"
@@ -281,6 +281,8 @@ class ApiError(Exception):
 
 
 class DraftBody(BaseModel):
+    max_mission_questions: int = Field(default=6, ge=0, le=32)
+    payment_delegation: PaymentDelegation | None = None
     public_statements: list[Annotated[str, Field(min_length=1, max_length=150, pattern=r"\S")]] = Field(default_factory=list, max_length=8)
     shared_household_size: int | None = Field(default=None, ge=1, le=99, strict=True)
     text: str = Field(min_length=1, max_length=500)
@@ -519,6 +521,12 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
     async def draft_task(body: DraftBody, grant: Grant = Depends(current_grant)):
         check_grant(body.permissions, body.max_total_vnd, body.close_mode, grant)
 
+        delegation = body.payment_delegation
+        if delegation:
+            supported = getattr(runtime, "supported_payment_methods", lambda limits: ["COD"])(grant.limits)
+            if (body.close_mode != "auto_order" or delegation.max_amount_vnd > body.max_total_vnd
+                    or delegation.method not in supported or not delegation.permits(delegation.method, 1, datetime.now(UTC))):
+                raise ApiError(400, "INVALID_PAYMENT_DELEGATION")
         client = client_for(grant)
         available_categories: list = []
         try:
@@ -573,6 +581,8 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             product=ProductQuery(query=parsed.product_query, category=parsed.category),
             hard=HardConstraints(max_total_vnd=body.max_total_vnd, specs=parsed.specs), soft=parsed.soft,
             quantity=body.quantity, close_mode=body.close_mode, permissions=perms,
+            limits=Limits(max_mission_questions=body.max_mission_questions),
+            payment_delegation=body.payment_delegation, deadline_at=body.deadline_at,
             shared_household_size=body.shared_household_size,
             unresolved_requirements=parsed.unresolved_requirements,
             buyer_facts=[*parsed.buyer_facts, *(buyer_statement(v) for v in body.public_statements)])
@@ -655,6 +665,10 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
                 return {"taskId": task_id}
             return await act(task_id, grant, {"type": "BUYER_DISCLOSURE_CHANGED", "fact_id": fact_id,
                                              "public_text": body.public_text})
+
+    @app.delete("/api/tasks/{task_id}/payment-delegation", status_code=202)
+    async def revoke_payment(task_id: str, grant: Grant = Depends(current_grant)):
+        return await act(task_id, grant, {"type": "REVOKE_PAYMENT_DELEGATION"})
 
     @app.post("/api/tasks/{task_id}/stop", status_code=202)
     async def stop_task(task_id: str, grant: Grant = Depends(current_grant)):

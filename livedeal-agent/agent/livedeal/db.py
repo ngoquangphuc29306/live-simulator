@@ -34,6 +34,12 @@ class Task(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class DemoPayment(Base):
+    __tablename__ = "demo_payments"
+    operation_id: Mapped[str] = mapped_column(String, primary_key=True)
+    receipt: Mapped[dict] = mapped_column(JSON)
+
+
 class Trace(Base):
     __tablename__ = "trace"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictFloat, StrictStr
 from pydantic.alias_generators import to_camel
 
 
@@ -14,7 +14,7 @@ class Wire(BaseModel):
 class SpecConstraint(Wire):
     key: str
     op: Literal[">=", "<=", ">", "<", "==", "in"]
-    value: float | str | list[str]
+    value: StrictFloat | StrictStr | list[StrictStr]
 
 
 class ProductQuery(Wire):
@@ -40,7 +40,9 @@ class Permissions(Wire):
 
 class Limits(Wire):
     reply_cooldown_s: int = Field(default=3, ge=0)
-    max_questions: int = 3
+    max_questions: int = Field(default=3, ge=0)
+    max_mission_questions: int | None = Field(default=None, ge=0, le=32)
+    max_objective_attempts: int = Field(default=2, ge=1, le=4)
     question_cooldown_s: int = 30
     question_cooldown_after_answer_s: int = 5
     reply_timeout_s: int = 60
@@ -62,7 +64,18 @@ class BuyerFact(CandidateBuyerFact):
     public_text: str | None = Field(default=None, max_length=150)
 
 
+class PaymentDelegation(Wire):
+    method: Literal["COD", "MoMo"]
+    max_amount_vnd: int = Field(gt=0)
+    expires_at: AwareDatetime
+    revoked: bool = False
+
+    def permits(self, method: str, total: int, now: datetime) -> bool:
+        return not self.revoked and self.method == method and 0 < total <= self.max_amount_vnd and now < self.expires_at
+
+
 class ShoppingTask(Wire):
+    payment_delegation: PaymentDelegation | None = None
     buyer_facts: list[BuyerFact] = Field(default_factory=list, max_length=32)
     unresolved_requirements: list[str] = Field(default_factory=list)
 

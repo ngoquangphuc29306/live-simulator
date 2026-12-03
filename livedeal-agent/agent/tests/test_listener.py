@@ -116,6 +116,7 @@ async def test_listener_ignores_empty_or_failed_stt():
     assert len(stt.calls) == 3
     assert [(s.seq, s.gap, s.gap_reason, s.text) for s in heard] == [
         (1, True, "STT_FAILED", ""),
+        (2, True, "STT_FAILED", ""),
         (3, False, None, "nồi 5,5 lít"),
     ]
 
@@ -490,7 +491,7 @@ async def test_stt_timeout_becomes_gap_in_place():
     assert received[1].gap is False and received[1].seq == 2 and received[1].text == "năm lít"
 
 
-async def test_failed_stt_becomes_gap_but_empty_text_is_dropped():
+async def test_failed_or_empty_stt_keeps_each_gap_in_audio_sequence():
     fp = FakePlatform()
     host_id = (await fp.get_media_token(fp.live.live_id)).host_identity
     fp.media_token_calls = 0
@@ -512,7 +513,7 @@ async def test_failed_stt_becomes_gap_but_empty_text_is_dropped():
         sleep=lambda _: stop.set() or no_sleep(0),
     )
     await listener.run(fp.live.live_id, stop_event=stop)
-    assert [s.gap_reason for s in received] == ["STT_FAILED"]
+    assert [(s.seq, s.gap_reason) for s in received] == [(1, "STT_FAILED"), (2, "STT_FAILED")]
     assert listener.progress().pending == {}
 
 

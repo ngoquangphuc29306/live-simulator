@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-5.4-mini"
     stt_model: str = "gpt-transcribe"
     speech_needs_confirm: bool = False
+    delegated_momo_demo_paid: bool = False
     dialogue_mode: Literal["legacy", "shadow", "adaptive"] = "adaptive"
     segment_queue_max: int = 8
     stt_timeout_s: float = 10.0

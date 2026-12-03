@@ -737,6 +737,14 @@ class TaskWorker:
         else:
             self._cancel_timer("deadline")
 
+        buyer_q = state.get("user_question") or {}
+        if buyer_q.get("expires_at"):
+            due = datetime.fromisoformat(buyer_q["expires_at"])
+            self._schedule_timer("buyer_reply", max(0, (due - now).total_seconds()),
+                                 {"type": "BUYER_REPLY_TIMEOUT", "question_id": buyer_q["question_id"]}, due_at=due)
+        else:
+            self._cancel_timer("buyer_reply")
+
         # 2. Question timeout timers (uses Question.deadline so wait_request extensions reschedule cleanly)
         active_q_keys: set[str] = set()
         for q in state.get("questions") or []:
@@ -768,6 +776,7 @@ class TaskWorker:
             payment_info = (pending_order or {}).get("payment") if isinstance(pending_order, dict) else None
             if (
                 isinstance(pending_order, dict)
+                and not state.get("stopped")
                 and pending_order.get("payment_method") == "MoMo"
                 and isinstance(payment_info, dict)
                 and payment_info.get("status") == "PENDING"

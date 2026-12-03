@@ -9,7 +9,7 @@ from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, Field
 
-from livedeal.dialogue_memory import inquiry_objectives, pending_requests, permitted_clauses, public_facts
+from livedeal.dialogue_memory import inquiry_objectives, pending_requests, permitted_clauses, public_facts, questions_remaining
 from livedeal.constraints import Evaluation
 from livedeal.models import ConfirmCard, Decision, Fact, Offer, Question, QuestionIntent, ShoppingTask, TaskState, WorldModel
 from livedeal.pricing import rank_candidates
@@ -277,6 +277,8 @@ def make_outcome(
     questions: list[Question] = list(state.get("questions") or [])
 
     retry, clears_on = _classify_outcome_code(code)
+    if task and task.limits.max_mission_questions is not None and code in ("NO_QUESTIONS_LEFT", "MAX_QUESTIONS_REACHED"):
+        retry, clears_on = "on_change", ["space"]
 
     # Platform transient errors (RATE_LIMITED, NETWORK_ERROR, 5xx): 3rd consecutive failure for same key -> on_change space
     eff_attempts = attempts
@@ -313,7 +315,7 @@ def make_outcome(
     else:
         eff_status = status
 
-    q_left = max(0, task.limits.max_questions - len(questions) - state.get("open_question_count", 0)) if task is not None else 0
+    q_left = questions_remaining(state) if task is not None else 0
     cd_left = _cooldown_remaining_s(task, questions, ts) if task is not None else 0.0
 
     outcome: dict[str, Any] = {
@@ -380,9 +382,14 @@ def refresh_blocked(
 def guard(state: dict[str, Any], *, now: datetime | None = None) -> Decision | ActionSpace:
     ts = _ensure_utc(now or datetime.now(UTC))
     result = _shopping_guard(state, now=ts)
-    if isinstance(result, Decision) and result.reason_code not in ("WATCHING", "AWAITING_CONFIRMATION", "OVER_BUDGET_WAITING"):
+    if isinstance(result, Decision) and result.reason_code not in ("WATCHING", "OVER_BUDGET_WAITING"):
         return result
     task = state["task"]
+    if task.deadline_at is not None and task.deadline_at <= ts:
+        return Decision(action="STOP", reason_code="TASK_DEADLINE")
+    if (state.get("adaptive_mission") and task.deadline_at is not None
+            and (task.deadline_at - ts).total_seconds() < min(task.limits.reply_timeout_s, max(1, task.limits.reply_cooldown_s))):
+        return Decision(action="WAIT", reason_code="MONITOR_UNTIL_DEADLINE")
     world = state.get("world")
     if not world or world.live_status != "live":
         return result
@@ -392,17 +399,26 @@ def guard(state: dict[str, Any], *, now: datetime | None = None) -> Decision | A
         if (permitted_clauses(state, row) or (not row["fact_ids"] and public_facts(state))) and task.permissions.ask_seller:
             candidates.append(("answer_seller", row["product"], row["id"]))
         known = permitted_clauses(state, row)
-        if (not known or set(row["fact_ids"]) - known.keys() or row.get("uncertain_fact_ids")) and task.interactive_mode and not row.get("asked_buyer"):
+        essential = (not state.get("adaptive_mission") or bool(task.unresolved_requirements))
+        if essential and not state.get("user_question") and (not known or set(row["fact_ids"]) - known.keys() or row.get("uncertain_fact_ids")) and task.interactive_mode and not row.get("asked_buyer"):
             candidates.append(("ask_buyer", row["product"], row["id"]))
 
     target = task.product.target_live_product_id or world.pinned
+    target_eval = (state.get("evaluations") or {}).get(target) or {}
+    unsuitable = target not in world.cart or target_eval.get("category") == "FAIL" or target_eval.get("stock") == "FAIL" or "FAIL" in target_eval.get("specs", {}).values()
+    known_alternative = any(ev.get("category") == "PASS" and ev.get("stock") == "PASS" and "FAIL" not in ev.get("specs", {}).values()
+                            for lp, ev in (state.get("evaluations") or {}).items() if lp in world.cart)
+    if (state.get("adaptive_mission") and unsuitable and not known_alternative and task.permissions.ask_seller
+            and not task.product.target_live_product_id):
+        candidates.append(("request_recommendation", None, f"discovery:{task.live_id}"))
     history = state.get("agent_comments", [])
     last_speech = (state.get("speech_log") or [{}])[-1]
-    if target in world.cart and task.permissions.ask_seller:
+    if not unsuitable and task.permissions.ask_seller:
         if (task.buyer_facts or task.unresolved_requirements or rows):
             candidates.append(("request_recommendation", target, f"recommend:{target}"))
         for objective in inquiry_objectives(state, target, ts):
-            candidates.append(("ask_product", target, objective))
+            if not objective.startswith("spec:"):
+                candidates.append(("ask_product", target, objective))
         if last_speech.get("turn_state") == "ambiguous" and last_speech.get("pinned_live_product_id") == target:
             candidates.append(("clarify_reference", target, last_speech["speech_id"]))
         for commitment in state.get("seller_commitments", [])[-1:]:
@@ -417,20 +433,35 @@ def guard(state: dict[str, Any], *, now: datetime | None = None) -> Decision | A
     ])
     blocked_map = refresh_blocked(state.get("blocked_actions") or {}, state, now=ts)
     for kind, lp, ref in candidates:
-        if any(c["kind"] == kind and c["reference"] == ref for c in history):
+        attempts = [c for c in history if c["kind"] == kind and c["product"] == lp and c["reference"] == ref]
+        if attempts and (kind != "ask_product" or len(attempts) >= task.limits.max_objective_attempts
+                         or attempts[-1].get("progress") != "partial"):
             continue
         if kind in ("ask_product", "request_recommendation", "clarify_reference") and (
-                len(state.get("questions", [])) + state.get("open_question_count", 0) >= task.limits.max_questions):
+                questions_remaining(state) <= 0):
             continue
+        if state.get("adaptive_mission") and kind in ("ask_product", "request_recommendation", "clarify_reference"):
+            if any(q.live_product_id == lp and q.status == "waiting" and ts < q.deadline(task.limits.reply_timeout_s)
+                   for q in state.get("questions", [])):
+                continue
+            if any(c.get("product") == lp and c.get("awaiting_until") and datetime.fromisoformat(c["awaiting_until"]) > ts
+                   for c in history):
+                continue
         key = action_key(kind, lp, ref=ref)
+        if attempts:
+            key += f":{len(attempts) + 1}"
         blocked = blocked_map.get(key)
         cooldown = reply_cooldown_remaining(state, ts)
         if kind in ("ask_product", "request_recommendation", "clarify_reference"):
             cooldown = max(cooldown, _cooldown_remaining_s(task, state.get("questions", []), ts))
+            if history:
+                cooldown = max(cooldown, task.limits.question_cooldown_s - (ts - datetime.fromisoformat(history[-1]["at"])).total_seconds())
         if not blocked and cooldown > 0 and kind != "ask_buyer":
             blocked = make_outcome(key, "guard", "COOLDOWN", state=state, now=ts, retry_after_s=math.ceil(cooldown))
         space.candidates.append(CandidateAction(action_key=key, type=kind, live_product_id=lp, question_id=ref,
                                                status="blocked" if blocked else "available", outcome=blocked))
+    if state.get("adaptive_mission") and any(c.type == "answer_seller" and c.status == "available" for c in space.candidates):
+        space.candidates = [c for c in space.candidates if c.type != "notify_buyer"]
     return space
 
 
@@ -472,7 +503,9 @@ def _shopping_guard(state: dict[str, Any], *, now: datetime | None = None) -> De
         )
 
     # 2b. Waiting for user answer on a permission/clarification prompt
-    if state.get("user_question") is not None or status == TaskState.ASKING_USER:
+    advisory = (state.get("user_question") or {}).get("reason_code") in (
+        "SELLER_NEEDS_CONTEXT", "OUT_OF_QUESTIONS_OPTIONS", "OVER_BUDGET_OPTIONS", "PICK_TARGET_PRODUCT")
+    if (state.get("user_question") is not None or status == TaskState.ASKING_USER) and not (state.get("adaptive_mission") and advisory):
         return Decision(action="WAIT", reason_code="ASKING_USER")
 
     # Gather evaluated items and offers
@@ -535,6 +568,7 @@ def _shopping_guard(state: dict[str, Any], *, now: datetime | None = None) -> De
                     live_product_id=best_item.live_product_id,
                     offer=best_offer,
                     reason_code="AUTO_ORDER_MATCH",
+                    data={"payment_method": task.payment_delegation.method if task.payment_delegation else "COD"},
                 )
             if "place_order" in (state.get("declined_permissions") or []):
                 return Decision(action="WAIT", live_product_id=best_item.live_product_id, reason_code="DECLINED_PLACE_ORDER")
@@ -600,7 +634,7 @@ def _shopping_guard(state: dict[str, Any], *, now: datetime | None = None) -> De
     # If no eligible products and no interactive observations:
     if not eligible_entries and not (task.interactive_mode and valid_obs):
         # Interactive mode: ask buyer to pick target among matching unpinned items
-        if task.interactive_mode:
+        if task.interactive_mode and not state.get("adaptive_mission"):
             matching_unpinned = sorted(
                 [lp_id for lp_id in world.cart if _eligible_for_ask(lp_id)],
                 key=lambda lid: world.cart[lid].price,
@@ -679,7 +713,7 @@ def _shopping_guard(state: dict[str, Any], *, now: datetime | None = None) -> De
             askable_first = next(
                 (
                     attr for attr in primary_eval.missing
-                    if sum(1 for q in questions if q.live_product_id == primary_lp and attr in _q_attrs(q)) < 2
+                    if sum(1 for q in questions if q.live_product_id == primary_lp and attr in _q_attrs(q)) < task.limits.max_objective_attempts
                 ),
                 primary_eval.missing[0],
             )
@@ -692,7 +726,7 @@ def _shopping_guard(state: dict[str, Any], *, now: datetime | None = None) -> De
             )
 
     # Build ActionSpace
-    questions_left = max(0, task.limits.max_questions - len(questions) - state.get("open_question_count", 0))
+    questions_left = questions_remaining(state)
     cooldown_left_s = _cooldown_remaining_s(task, questions, ts)
     blocked_map: dict[str, dict[str, Any]] = refresh_blocked(dict(state.get("blocked_actions") or {}), state, now=ts)
 
@@ -740,7 +774,7 @@ def _shopping_guard(state: dict[str, Any], *, now: datetime | None = None) -> De
             attr: sum(1 for q in questions if q.live_product_id == lp_id and attr in _q_attrs(q))
             for attr in missing
         }
-        askable = {attr: cnt for attr, cnt in attr_counts.items() if cnt < 2}
+        askable = {attr: cnt for attr, cnt in attr_counts.items() if cnt < task.limits.max_objective_attempts}
         if not askable:
             any_exhausted_product = True
         open_q_ids = [q.question_id for q in waiting_questions if q.live_product_id == lp_id]
@@ -772,12 +806,19 @@ def _shopping_guard(state: dict[str, Any], *, now: datetime | None = None) -> De
             if not task.permissions.ask_seller:
                 c_status = "blocked"
                 c_outcome = make_outcome(ak, "guard", "NO_PERMISSION", state=state, now=ts)
-            elif cnt >= 2:
+            elif cnt >= task.limits.max_objective_attempts:
                 c_status = "blocked"
                 c_outcome = make_outcome(ak, "guard", "ATTRIBUTE_ASKED_TWICE", state=state, now=ts)
             elif questions_left <= 0:
                 c_status = "blocked"
                 c_outcome = make_outcome(ak, "guard", "NO_QUESTIONS_LEFT", state=state, now=ts)
+            elif state.get("adaptive_mission") and any(q.live_product_id == lp_id and q.status == "waiting"
+                    and attr in _q_attrs(q) and ts < q.deadline(task.limits.reply_timeout_s) for q in questions):
+                q_due = max(q.deadline(task.limits.reply_timeout_s) for q in waiting_questions
+                            if q.live_product_id == lp_id and attr in _q_attrs(q))
+                c_status = "blocked"
+                c_outcome = make_outcome(ak, "guard", "COOLDOWN", state=state, now=ts,
+                                         retry_after_s=max(1, math.ceil((q_due - ts).total_seconds())))
             elif cooldown_left_s > 0:
                 c_status = "blocked"
                 c_outcome = make_outcome(
@@ -978,7 +1019,7 @@ def legacy_dialogue(space: ActionSpace, state: dict[str, Any], *, now: datetime 
 
         askable_attrs = [
             attr for attr in target_eval.missing
-            if sum(1 for q in questions if q.live_product_id == ask_target_id and attr in _q_attrs(q)) < 2
+            if sum(1 for q in questions if q.live_product_id == ask_target_id and attr in _q_attrs(q)) < task.limits.max_objective_attempts
         ]
         askable_attr = askable_attrs[0] if askable_attrs else None
 
@@ -993,9 +1034,9 @@ def legacy_dialogue(space: ActionSpace, state: dict[str, Any], *, now: datetime 
                 data={"permission": "ask_seller"},
             )
 
-        if len(questions) + state.get("open_question_count", 0) >= task.limits.max_questions or askable_attr is None:
+        if questions_remaining(state) <= 0 or askable_attr is None:
             if not state.get("notified_out_of_questions"):
-                if task.interactive_mode:
+                if task.interactive_mode and not state.get("adaptive_mission"):
                     return Decision(
                         action="ASK_USER",
                         live_product_id=ask_target_id,
@@ -1051,7 +1092,8 @@ def reply_cooldown_remaining(state: dict[str, Any], now: datetime) -> float:
 
 def reply_request(state: dict, product_id: str, request_id: str, now: datetime) -> dict | None:
     world = state.get("world")
-    if (state.get("stopped") or not state["task"].permissions.ask_seller or not world
+    if (state.get("stopped") or (state["task"].deadline_at and state["task"].deadline_at <= now)
+            or not state["task"].permissions.ask_seller or not world
             or world.live_status != "live" or reply_cooldown_remaining(state, now) > 0):
         return None
     return next((row for row in pending_requests(state, now)
@@ -1088,7 +1130,8 @@ def validate_dialogue_action(
 
     kind = "answer_seller" if action.type == "ask_seller" and action.intent == "answer_seller" else action.type
     if kind in ("answer_seller", "ask_buyer", "ask_product", "request_recommendation", "clarify_reference", "acknowledge"):
-        matches = [c for c in space.candidates if c.type == kind and c.live_product_id == action.live_product_id
+        question_binds_product = kind == "answer_seller" and action.live_product_id is None and action.question_id is not None
+        matches = [c for c in space.candidates if c.type == kind and (question_binds_product or c.live_product_id == action.live_product_id)
                    and c.status == "available" and (action.question_id is None or c.question_id == action.question_id)]
         if len(matches) != 1:
             return _reject(kind, "NOT_IN_SPACE")

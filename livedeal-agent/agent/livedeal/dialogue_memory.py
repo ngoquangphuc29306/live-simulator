@@ -53,7 +53,7 @@ def pending_requests(state: dict, now: datetime) -> list[dict]:
     return result
 
 
-def outgoing(state: dict, kind: str, product: str, reference: str, text: str, at: datetime, comment_id: str | None) -> list[dict]:
+def outgoing(state: dict, kind: str, product: str | None, reference: str, text: str, at: datetime, comment_id: str | None) -> list[dict]:
     return [*state.get("agent_comments", []), {"kind": kind, "product": product, "reference": reference,
             "text": text, "at": at.isoformat(), "comment_id": comment_id}][-32:]
 
@@ -80,6 +80,20 @@ def render_disclosure(clauses: dict[str, str], selected: list[str], proposed_tex
         if proposed_text.strip() in allowed:
             return proposed_text.strip()
     return grounded
+
+
+def questions_remaining(state: dict) -> int:
+    """Verified progress can unlock extra attempts within the separately delegated ceiling."""
+    task = state["task"]
+    limits = task.limits
+    questions = state.get("questions") or []
+    spent = len(questions) + state.get("open_question_count", 0)
+    ceiling = limits.max_mission_questions
+    if ceiling is None:
+        return max(0, limits.max_questions - spent)
+    verified = {(q.live_product_id, key) for q in questions for key in (q.attributes or [q.attribute])
+                if ((state.get("evaluations") or {}).get(q.live_product_id) or {}).get("specs", {}).get(key) == "PASS"}
+    return max(0, min(ceiling, limits.max_questions + len(verified)) - spent)
 
 
 def inquiry_objectives(state: dict, product_id: str, now: datetime) -> dict[str, str]:

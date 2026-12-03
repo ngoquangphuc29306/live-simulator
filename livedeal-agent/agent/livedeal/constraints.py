@@ -28,15 +28,22 @@ class Evaluation(BaseModel):
 def _words(text: str) -> list[str]:
     plain = unicodedata.normalize("NFD", str(text).lower().replace("đ", "d"))
     plain = "".join(c for c in plain if not unicodedata.combining(c))
-    return re.findall(r"[a-z0-9]+", plain)
+    return re.findall(r"[^\W_]+", plain)
 
 
-def _comparable(value) -> float | str:
+def _choice_text(value: str) -> str:
+    text = unicodedata.normalize("NFD", value.casefold().replace("đ", "d"))
+    return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
+
+
+def _comparable(value, key: str | None = None) -> float | str:
     """Numbers (including "5,5") compare as numbers, everything else as accent-free text.
 
     "1.500" / "1,000" may be 1.5 or 1500, and "inf" is not a measurement: both stay text,
     so a numeric constraint on them is UNKNOWN.
     """
+    if key in ATTRIBUTES and ATTRIBUTES[key].value_type == "choice":
+        return _choice_text(value) if isinstance(value, str) else ""
     text = str(value).strip()
     if not THOUSANDS.fullmatch(text):
         try:
@@ -54,24 +61,37 @@ def _known_value(key: str, item: CartItem, facts: list[Fact]) -> tuple[float | s
     definition = ATTRIBUTES.get(key)
     if definition is None:
         return None, False
-    values = {_comparable(f.value) for f in facts
+    values = {_comparable(f.value, key) for f in facts
               if f.live_product_id == item.live_product_id and f.attribute == key
               and f.status == "verified" and f.source in TRUSTED_SOURCES}
     if item.attributes.get(key) not in (None, ""):
-        values.add(_comparable(item.attributes[key]))
+        values.add(_comparable(item.attributes[key], key))
     if len(values) > 1:
         return None, True
     value = values.pop() if values else None
+    if value == "":
+        return None, False
     if definition.value_type == "number" and not isinstance(value, float):
         return None, False
     return value, False
 
 
 def _check(constraint: SpecConstraint, actual: float | str) -> Verdict:
+    definition = ATTRIBUTES.get(constraint.key)
+    if definition is None:
+        return "UNKNOWN"
+    if definition.value_type == "number":
+        if constraint.op == "in" or not isinstance(_comparable(constraint.value), float):
+            return "UNKNOWN"
+    elif constraint.op == "==":
+        if not isinstance(constraint.value, str) or not constraint.value.strip():
+            return "UNKNOWN"
+    elif constraint.op != "in" or not isinstance(constraint.value, list) or not constraint.value:
+        return "UNKNOWN"
     if constraint.op == "in":
         options = constraint.value if isinstance(constraint.value, list) else [constraint.value]
-        return "PASS" if actual in {_comparable(o) for o in options} else "FAIL"
-    wanted = _comparable(constraint.value)
+        return "PASS" if actual in {_comparable(o, constraint.key) for o in options} else "FAIL"
+    wanted = _comparable(constraint.value, constraint.key)
     if constraint.op == "==":
         return "PASS" if actual == wanted else "FAIL"
     if not (isinstance(actual, float) and isinstance(wanted, float)):

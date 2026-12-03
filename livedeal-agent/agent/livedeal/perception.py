@@ -12,7 +12,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from livedeal.attribute_registry import ATTRIBUTES
 from livedeal.config import Settings
-from livedeal.constraints import _comparable, _words
+from livedeal.constraints import _choice_text, _comparable, _words
 from livedeal.llm import KNOWN_SPEC_KEYS, LlmProtocol, call_llm_json
 from livedeal.models import (
     ApproxObservation,
@@ -1218,16 +1218,14 @@ async def extract_seller_observations(
         if not norm_quote or norm_quote not in norm_transcript:
             continue
 
-        comp = _comparable(ef.value)
+        comp = _comparable(ef.value, ef.attribute)
         if isinstance(comp, float):
             grounded = _ground_numeric_value(ef.attribute, comp, ef.unit, ef.quote)
             if grounded is None:
                 continue
             final_value: float | str = grounded
         else:
-            plain_quote = _norm_plain(ef.quote)
-            val_words = _words(str(ef.value))
-            if not val_words or not all(w in plain_quote.split() for w in val_words):
+            if not comp or not re.search(rf"(?<![\w+-]){re.escape(comp)}(?![\w+-])", _choice_text(ef.quote)):
                 continue
             final_value = str(ef.value).strip()
 
@@ -1302,7 +1300,7 @@ def merge_fact(
         return [*facts, new]
 
     needs_confirm = Settings().speech_needs_confirm if speech_needs_confirm is None else speech_needs_confirm
-    new_comp = _comparable(new.value)
+    new_comp = _comparable(new.value, new.attribute)
 
     if new.status == "verified" and not needs_confirm:
         updated: list[Fact] = []
@@ -1329,7 +1327,7 @@ def merge_fact(
         and f.status in ("observed", "verified")
     ]
     matching_other_utterance = any(
-        _comparable(f.value) == new_comp and set(f.evidence_event_id.split("+")).isdisjoint(new.evidence_event_id.split("+"))
+        _comparable(f.value, f.attribute) == new_comp and set(f.evidence_event_id.split("+")).isdisjoint(new.evidence_event_id.split("+"))
         for f in prior_same_attr
     )
     same_utterance = any(f.evidence_event_id == new.evidence_event_id for f in prior_same_attr)
@@ -1359,7 +1357,7 @@ def merge_fact(
             and f.attribute == new.attribute
             and f.source == "seller_speech"
             and f.status in ("observed", "verified")
-            and _comparable(f.value) != new_comp
+            and _comparable(f.value, f.attribute) != new_comp
         )
         else f
         for f in facts
@@ -1410,6 +1408,7 @@ Addressee = Literal["agent", "audience", "other_viewer", "unclear"]
 
 
 class SpeechAct(BaseModel):
+    complete: bool = Field(default=False, description="Whether this clause stands alone if the speaker trails off elsewhere.")
     addressee: Addressee | None = None
     kind: SpeechActKind
     live_product_id: str | None = None
@@ -1422,6 +1421,7 @@ class SpeechAct(BaseModel):
 
 
 class InformationRequest(BaseModel):
+    complete: bool = Field(default=False, description="True only if this quoted request is complete independently of an unfinished neighbouring clause.")
     addressee: Addressee | None = None
     uncertain_fact_ids: list[str] = Field(default_factory=list, max_length=4)
 
@@ -1433,7 +1433,17 @@ class InformationRequest(BaseModel):
     supersedes: list[str] = Field(default_factory=list, max_length=4)
 
 
+class InquiryAnswer(BaseModel):
+    comment_id: str
+    live_product_id: str | None = None
+    quote: str = Field(min_length=1, max_length=240)
+    speech_ids: list[str] = Field(min_length=1, max_length=3)
+    addressee: Addressee
+    progress: Literal["partial", "answered"]
+
+
 class SpeechUnderstanding(BaseModel):
+    inquiry_answers: list[InquiryAnswer] = Field(default_factory=list, max_length=4, description="Link independently complete answers to the actual open agent comment they address. These links describe dialogue progress only.")
     information_requests: list[InformationRequest] = Field(default_factory=list, max_length=6, description="One per distinct information request, including other recipients, each with verbatim quote, segment IDs, and relevant PUBLIC fact IDs, even if no answer exists.")
     addressee: Addressee = "unclear"
     turn_state: Literal["complete", "partial", "ambiguous"] = "complete"
@@ -1463,7 +1473,7 @@ class VerifiedTurn(BaseModel):
 UNDERSTAND_SELLER_SYSTEM = f"""Bạn là bộ hiểu lời nói người bán livestream theo ngữ cảnh hội thoại và đề xuất hành động giao tiếp tiếp theo dạng JSON.
 
 Thông số kỹ thuật hợp lệ (attribute): {", ".join(sorted(KNOWN_SPEC_KEYS))}.
-Agent trong phòng là LiveDeal. Xác định riêng addressee cho từng act và information_request, theo người được gọi, sản phẩm, câu hỏi và comment LiveDeal thực sự đã gửi. Không gán cả lượt cho cùng một người khi seller chuyển đối tượng. Nếu không phân biệt được thì dùng unclear. Trường addressee cấp lượt tóm tắt đối tượng nếu nhất quán. other_viewer là một người xem khác. turn_state=partial khi câu còn dang dở, ambiguous khi chưa rõ đối tượng hay ý nghĩa. Phân biệt trả lời một phần câu hỏi nhiều thông số với câu nói dang dở.
+Agent trong phòng là LiveDeal. Xác định riêng addressee cho từng act và information_request, theo người được gọi, sản phẩm, câu hỏi và comment LiveDeal thực sự đã gửi. Không gán cả lượt cho cùng một người khi seller chuyển đối tượng. Nếu không phân biệt được thì dùng unclear. Khi nhiều người được hỏi, luôn trả một information_request cho từng người với addressee riêng. Một lượt hoàn chỉnh có nhiều người nhận vẫn là complete. Chỉ dùng partial khi lời nói thực sự bị ngắt. Nếu chỉ một vế mơ hồ, vẫn đánh dấu complete=true cho từng yêu cầu rõ ràng ở các vế khác. Trường addressee cấp lượt tóm tắt đối tượng nếu nhất quán. other_viewer là một người xem khác. turn_state=partial khi câu còn dang dở, ambiguous khi chưa rõ đối tượng hay ý nghĩa. Phân biệt trả lời một phần câu hỏi nhiều thông số với câu nói dang dở.
 seller_question và seller_commitment chép nguyên văn từ câu kết thúc ở đoạn hiện tại, có thể nối các đoạn liền kề cùng lượt bằng một dấu cách. Với từng câu hỏi của seller, kể cả cho người khác, trả information_requests riêng: nghĩa, quote nguyên văn, speech_ids, mã sản phẩm và fact_ids công khai trả lời đúng phần đang hỏi; mục chưa chắc để riêng trong uncertain_fact_ids. Câu hỏi seller không cấp quyền công bố fact. Chỉ dùng supersedes khi câu mới thay thế câu hỏi cũ. Không suy đoán dữ kiện hay quyền chia sẻ.
 Các loại hành vi lời nói (kind):
 - assert: khẳng định rõ thông số kỹ thuật của sản phẩm đang nói tới.
@@ -1834,7 +1844,7 @@ def verify_understanding(
         unresolved = (
             (act.addressee or u.addressee) == "other_viewer"
             or act.addressee == "unclear"
-            or u.turn_state != "complete"
+            or (u.turn_state != "complete" and not (u.turn_state == "partial" and act.complete and act.addressee in ("agent", "audience")))
             or u.relevance == "irrelevant"
             or (u.referenced_product_ids and act.live_product_id and act.live_product_id not in u.referenced_product_ids)
         )
@@ -2042,7 +2052,7 @@ def verify_understanding(
             out.rejected.append((idx, NUMBER_NOT_IN_QUOTE))
             continue
 
-        comp = _comparable(act.value)
+        comp = _comparable(act.value, act.attribute)
         if isinstance(comp, float):
             grounded, num_err = _verify_numeric_quote(
                 act.attribute,
@@ -2060,9 +2070,7 @@ def verify_understanding(
             if _MONEY_QUOTE_RE.search(act.quote):
                 out.rejected.append((idx, UNIT_MISMATCH))
                 continue
-            plain_quote = _norm_plain(act.quote)
-            val_words = _words(str(act.value))
-            if not val_words or not all(w in plain_quote.split() for w in val_words):
+            if not comp or not re.search(rf"(?<![\w+-]){re.escape(comp)}(?![\w+-])", _choice_text(act.quote)):
                 out.rejected.append((idx, QUOTE_NOT_IN_TRANSCRIPT))
                 continue
             final_value = str(act.value).strip()
@@ -2123,7 +2131,7 @@ def verify_understanding(
 
     surviving: list[tuple[int, SpeechAct, str, str, float | str, int, int, str, Question | None]] = []
     for entries in by_item_attr.values():
-        distinct_vals = {_comparable(e[4]) for e in entries}
+        distinct_vals = {_comparable(e[4], e[3]) for e in entries}
         if len(distinct_vals) <= 1:
             surviving.append(entries[-1])
             continue
@@ -2138,7 +2146,7 @@ def verify_understanding(
                 out.rejected.append((e[0], CONFLICTING_ACTS))
 
     # Materialize surviving verified facts, answered questions, and dropped superseded observations
-    fact_status: Literal["observed", "verified"] = "observed" if speech_needs_confirm else "verified"
+    fact_status: Literal["observed", "verified"] = "observed" if speech_needs_confirm or u.turn_state != "complete" else "verified"
     for _, act, lp_id, attribute, final_value, _, _, _, answered_q in surviving:
         out.facts.append(
             Fact(
