@@ -2871,6 +2871,16 @@ class ChatOrchestrator:
                 actions=[{"label": "🔴 Xem live khác", "style": "primary", "actionType": "discover_lives", "payload": {}}],
             )
 
+        # A target picked in another live names a live product that is not in this one: use the same product here.
+        target_lp = draft.get("targetLiveProductId")
+        if target_lp:
+            try:
+                cart = await client.get_cart(live.live_id)
+            except Exception:
+                cart = []
+            if cart and target_lp not in {i.live_product_id for i in cart}:
+                target_lp = next((i.live_product_id for i in cart if i.product_id == draft.get("targetProductId")), None)
+
         close_mode = draft.get("closeMode") or "confirm_first"
         consent = consent if isinstance(consent, dict) else {}
         perms = Permissions(
@@ -2903,14 +2913,15 @@ class ChatOrchestrator:
             product=ProductQuery(
                 query=query,
                 category=draft.get("category"),
-                target_live_product_id=draft.get("targetLiveProductId"),
+                target_live_product_id=target_lp,
                 target_product_id=draft.get("targetProductId"),
             ),
             limits=Limits(max_mission_questions=6),
             payment_delegation=delegation,
             deadline_at=delegation.expires_at if delegation else max(datetime.now(UTC), live.scheduled_start_time or datetime.now(UTC)) + timedelta(minutes=60),
             buyer_facts=draft.get("buyerFacts", []),
-            unresolved_requirements=draft.get("unresolvedRequirements", []),
+            unresolved_requirements=[r for r in draft.get("unresolvedRequirements", []) if r == PRICE_CLARIFICATION]
+            + product_requirements(draft.get("unresolvedRequirements", []), "", query),
             hard=HardConstraints(max_total_vnd=max_total, max_unit_price_vnd=draft.get("maxUnitPriceVnd"), specs=specs),
             soft=soft,
             quantity=int(draft.get("quantity") or 1),
