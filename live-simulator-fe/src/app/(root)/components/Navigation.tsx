@@ -77,7 +77,7 @@ export function Navigation() {
         >
           <Image
             src="/livehunt-icon.svg"
-            alt="Stream Card Logo"
+            alt="LiveHunt"
             width={96}
             height={96}
             priority

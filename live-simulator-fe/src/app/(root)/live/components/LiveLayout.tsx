@@ -109,7 +109,7 @@ export default function LiveLayout({ livestream, video, notice }: LiveLayoutProp
         {/* top: shop */}
         <div className="absolute inset-x-0 top-0 z-10 bg-gradient-to-b from-black/55 to-transparent p-3">
           <div className="flex items-center gap-2">
-            <button className="rounded-full bg-white px-3 py-2 text-sm font-semibold text-momo" onClick={() => window.dispatchEvent(new Event("livehunt:open"))}>Giao việc cho LiveHunt</button>
+            <button className="rounded-full bg-white px-3 py-2 text-sm font-semibold text-momo" onClick={() => window.dispatchEvent(new Event("livehunt:open"))}>Giao việc cho Mo:Live</button>
             <div className="flex min-w-0 items-center gap-2 rounded-full bg-black/35 py-1 pl-1 pr-1.5">
               <span aria-hidden className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white font-bold text-momo">
                 {livestream.shopName?.charAt(0)}

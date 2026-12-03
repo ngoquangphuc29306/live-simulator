@@ -235,8 +235,8 @@ async def test_livehunt_chat_api_full_conversational_loop_and_sdk():
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://agent.test") as client:
         # 1. SDK script, widget page, legacy console page are all served
-        assert "LiveHunt" in (await client.get("/")).text
-        assert "LiveHunt" in (await client.get("/widget?mode=embed")).text
+        assert "Mo:Live" in (await client.get("/")).text
+        assert "Mo:Live" in (await client.get("/widget?mode=embed")).text
         assert (await client.get("/console")).status_code == 200
         sdk_resp = await client.get("/sdk/livehunt.js")
         assert sdk_resp.status_code == 200 and "LiveHuntClient" in sdk_resp.text
@@ -284,9 +284,26 @@ async def test_livehunt_chat_api_full_conversational_loop_and_sdk():
         assert len(fav_res["preferences"]["favoriteCreators"]) == 1
 
         # Discovery respects KOL/KOC favorite ranking
-        disc_lives = (await sdk_client.get("/api/v1/discovery/lives")).json()["lives"]
+        current_lives = (await sdk_client.get("/api/v1/discovery/lives")).json()["lives"]
+        assert [live["liveId"] for live in current_lives] == [LIVE1]
+        disc_lives = (await sdk_client.get("/api/v1/discovery/lives?status=live,scheduled")).json()["lives"]
         assert disc_lives[0]["liveId"] == LIVE2
         assert disc_lives[0]["isFavoriteCreator"] is True
+
+        async def discover(payload):
+            path = f"/api/v1/chat/sessions/{sid}/messages"
+            sent = await sdk_client.post(path, json={"action": {"type": "discover_lives", "payload": payload}})
+            assert sent.status_code == 200
+            return (await sdk_client.get(path)).json()["messages"][-1]
+
+        current = await discover({})
+        assert [card["liveId"] for card in current["cards"]] == [LIVE1]
+        plat.live.status = "ended"
+        empty = await discover({})
+        assert not empty["cards"] and not empty["actions"]
+        scheduled = await discover({"status": "scheduled"})
+        assert [card["liveId"] for card in scheduled["cards"]] == [LIVE2]
+        plat.live.status = "live"
 
         # Conversational loop: select targeted product -> start hunt -> update budget mid-run -> stop
         turn_sel = (await sdk_client.post(f"/api/v1/chat/sessions/{sid}/messages", json={

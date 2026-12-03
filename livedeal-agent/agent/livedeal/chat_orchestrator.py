@@ -56,7 +56,7 @@ log = logging.getLogger(__name__)
 
 CHAT_INTENT_PROMPT_ID = "chat_intent_v1"
 
-_CHAT_INTENT_SYSTEM_BASE = f"""Bạn là bộ hiểu yêu cầu người mua của trợ lý săn deal livestream LiveHunt.
+_CHAT_INTENT_SYSTEM_BASE = f"""Bạn là bộ hiểu yêu cầu người mua của trợ lý săn deal livestream Mo:Live.
 Từ tin nhắn tiếng Việt tự nhiên và ngữ cảnh hiện tại, hãy trả về MỘT hành động đề xuất có cấu trúc (JSON) để hệ thống kiểm tra tính hợp lệ và quyền trước khi thực thi.
 
 Các hành động (intent) hợp lệ:
@@ -81,7 +81,7 @@ Quy tắc:
 - product_objectives: liệt kê các loại món khác nhau người mua muốn mua đồng thời, không tách số lượng hay các mẫu thay thế. new_mission=true khi đổi sang mục tiêu mua mới, không phải chỉnh yêu cầu của cùng món. Giá và ngân sách không phải thông số sản phẩm.
 - Với discover_products / configure_or_hunt: trích buyer_facts có quote nguyên văn, phân biệt explicit/inferred, điều kiện cứng chưa hỗ trợ vào unresolved_requirements. Trích query (tên món ngắn gọn, giữ mã model nếu có), category (mở, chấp nhận mọi loại sản phẩm), specs/soft (chỉ dùng key thuộc {", ".join(sorted(KNOWN_SPEC_KEYS))} với op thuộc ">=", "<=", ">", "<", "==", "in"), custom_notes (yêu cầu ngoài các key trên), quantity, budget_vnd (số nguyên VND), close_mode.
 - Đặt favorite_only=true nếu người dùng chỉ hỏi về KOL/KOC yêu thích / đang theo dõi của họ.
-- Đặt status_filter="scheduled" nếu chỉ hỏi lịch sắp tới; "live" nếu chỉ hỏi đang phát; "live,scheduled" nếu hỏi chung."""
+- Đặt status_filter="scheduled" nếu chỉ hỏi lịch sắp tới; "live" nếu chỉ hỏi đang phát; "live,scheduled" nếu hỏi cả hai; "live" nếu hỏi chung."""
 
 
 def _build_chat_intent_system(available_categories: list[Any] | None = None) -> str:
@@ -140,7 +140,7 @@ class ChatTurnIntent(BaseModel):
     quantity: int | None = None
     creator_query: str | None = None
     favorite_only: bool = False
-    status_filter: Literal["live", "scheduled", "live,scheduled"] = "live,scheduled"
+    status_filter: Literal["live", "scheduled", "live,scheduled"] = "live"
     budget_vnd: int | None = None
     product_objectives: list[str] = Field(default_factory=list, max_length=12)
     new_mission: bool = False
@@ -358,7 +358,7 @@ def _creator_card(creator: Creator, *, is_favorite: bool) -> dict[str, Any]:
                 "label": "Xem lịch live",
                 "style": "ghost",
                 "actionType": "discover_lives",
-                "payload": {"hostId": creator.creator_id if creator.kind == "host" else None, "shopId": creator.shop_id},
+                "payload": {"status": "scheduled", "hostId": creator.creator_id if creator.kind == "host" else None, "shopId": creator.shop_id},
             },
         ],
     }
@@ -652,9 +652,14 @@ def _fallback_intent(text: str, *, active_state: dict[str, Any] | None) -> ChatT
         cleaned = re.sub(r"(?:bỏ thích|bỏ theo dõi|xóa|xoá|koc|kol|shop)", "", low).strip()
         return ChatTurnIntent(intent="favorite_remove", creator_query=cleaned or None)
 
+    asks_schedule = any(w in low for w in ("lịch", "sắp"))
+    discovery_status: Literal["live", "scheduled", "live,scheduled"] = "live"
+    if asks_schedule:
+        discovery_status = "live,scheduled" if "đang" in low else "scheduled"
+
     if any(w in low for w in ("yêu thích", "theo dõi", "thích koc", "thích kol", "thích shop", "koc của tôi", "kol của tôi", "danh sách koc", "danh sách kol")):
         if any(w in low for w in ("lịch", "live", "đang phát", "sắp")):
-            return ChatTurnIntent(intent="discover_lives", favorite_only=True, status_filter="live,scheduled")
+            return ChatTurnIntent(intent="discover_lives", favorite_only=True, status_filter=discovery_status)
         if any(w in low for w in ("thêm ", "thích ", "theo dõi ", "lưu ")) and not any(w in low for w in ("của tôi", "danh sách", "xem ")):
             cleaned = re.sub(r"(?:mình|tôi|muốn|thêm|lưu|thích|yêu thích|theo dõi|koc|kol|shop|vào danh sách)", "", low).strip()
             if cleaned:
@@ -664,13 +669,8 @@ def _fallback_intent(text: str, *, active_state: dict[str, Any] | None) -> ChatT
     is_product_search = any(w in low for w in ("tìm ", "săn ", "mua ", "muốn mua")) and not any(
         w in low for w in ("tìm live", "tìm lịch", "tìm phòng", "xem live")
     )
-    if not is_product_search and any(w in low for w in ("lịch live", "sắp live", "sắp phát", "đang live", "phiên live", "có live nào", "xem live")):
-        st: Literal["live", "scheduled", "live,scheduled"] = "live,scheduled"
-        if any(w in low for w in ("lịch", "sắp")) and "đang" not in low:
-            st = "scheduled"
-        elif "đang" in low and not any(w in low for w in ("lịch", "sắp")):
-            st = "live"
-        return ChatTurnIntent(intent="discover_lives", status_filter=st)
+    if not is_product_search and any(w in low for w in ("lịch live", "sắp live", "sắp phát", "đang live", "live đang phát", "phiên live", "có live nào", "xem live")):
+        return ChatTurnIntent(intent="discover_lives", status_filter=discovery_status)
 
     if any(w in low for w in ("kol", "koc", "người bán nổi bật", "shop nào")):
         return ChatTurnIntent(intent="discover_creators")
@@ -1341,19 +1341,20 @@ class ChatOrchestrator:
         if live_id:
             try:
                 live = await client.get_live(live_id)
-                items = await client.get_cart(live_id)
-                fav = is_favorite_live(live, prefs.favorite_creators)
-                cards = [_product_card(i, live, is_favorite=fav) for i in items[:4]]
-                text = (
-                    f"Xin chào! Mình thấy bạn đang xem live **{live.title}** của **{live.host_name or live.shop_name}** "
-                    f"({len(items)} sản phẩm trong giỏ). Bạn chọn món muốn săn đích danh hoặc nhắn yêu cầu cho mình nhé!"
-                )
-                actions = [
-                    {"label": "🔴 Xem các live khác", "style": "ghost", "actionType": "discover_lives", "payload": {}},
-                    {"label": "⭐ KOC yêu thích", "style": "ghost", "actionType": "discover_creators", "payload": {}},
-                ]
-                await self.append_message(session_row.session_id, "assistant", text, cards=cards, actions=actions)
-                return
+                if live.status == "live":
+                    items = await client.get_cart(live_id)
+                    fav = is_favorite_live(live, prefs.favorite_creators)
+                    cards = [_product_card(i, live, is_favorite=fav) for i in items[:4]]
+                    text = (
+                        f"Xin chào! Mình thấy bạn đang xem live **{live.title}** của **{live.host_name or live.shop_name}** "
+                        f"({len(items)} sản phẩm trong giỏ). Bạn chọn món muốn săn đích danh hoặc nhắn yêu cầu cho mình nhé!"
+                    )
+                    actions = [
+                        {"label": "🔴 Xem các live khác", "style": "ghost", "actionType": "discover_lives", "payload": {}},
+                        {"label": "⭐ KOC yêu thích", "style": "ghost", "actionType": "discover_creators", "payload": {}},
+                    ]
+                    await self.append_message(session_row.session_id, "assistant", text, cards=cards, actions=actions)
+                    return
             except Exception:
                 pass
 
@@ -1367,22 +1368,20 @@ class ChatOrchestrator:
         if prefs.preferred_specs:
             profile_bits.append(", ".join(_spec_pref_label(k, v) for k, v in list(prefs.preferred_specs.items())[:2]))
         profile_note = (
-            f" Mình đã ghi nhớ hồ sơ của bạn ({' | '.join(profile_bits)})."
+            f" Mình đã ghi nhớ hồ sơ của bạn ({', '.join(profile_bits)})."
             if profile_bits else ""
         )
         text = (
-            f"Xin chào! Mình là **LiveHunt**, trợ lý săn deal livestream.{profile_note} "
+            f"Xin chào! Mình là **Mo:Live**, trợ lý săn deal livestream.{profile_note} "
             "Bạn muốn mình gợi ý sản phẩm hợp gu, xem lịch live, hay săn đích danh một món nào?"
         )
-        suggest_budget = prefs.default_max_total_vnd or 1_500_000
-        suggest_label = (
-            f"Gợi ý {', '.join(prefs.preferred_categories[:2])} ≤ {money(suggest_budget)}"
-            if prefs.preferred_categories
-            else f"Gợi ý deal ≤ {money(suggest_budget)}"
-        )
+        suggest_budget = prefs.default_max_total_vnd
+        suggest_label = "Gợi ý " + (", ".join(prefs.preferred_categories[:2]) or "sản phẩm")
+        if suggest_budget:
+            suggest_label += f" ≤ {money(suggest_budget)}"
         actions = [
-            {"label": "Live đang phát & Lịch live", "style": "primary", "actionType": "discover_lives", "payload": {"status": "live,scheduled"}},
-            {"label": suggest_label, "style": "ghost", "actionType": "discover_products", "payload": {"maxTotalVnd": suggest_budget}},
+            {"label": "Live đang phát", "style": "primary", "actionType": "discover_lives", "payload": {"status": "live"}},
+            {"label": suggest_label, "style": "ghost", "actionType": "discover_products", "payload": {"maxTotalVnd": suggest_budget} if suggest_budget else {}},
             {"label": "Hồ sơ mua sắm", "style": "ghost", "actionType": "view_preferences", "payload": {}},
         ]
         await self.append_message(session_row.session_id, "assistant", text, actions=actions)
@@ -1597,7 +1596,7 @@ class ChatOrchestrator:
                 text,
                 task_id=target_id,
                 actions=[
-                    {"label": "🔴 Xem live & lịch phát", "style": "primary", "actionType": "discover_lives", "payload": {}},
+                    {"label": "🔴 Xem live & lịch phát", "style": "primary", "actionType": "discover_lives", "payload": {"status": "live,scheduled"}},
                     {"label": "🔍 Gợi ý deal khác", "style": "ghost", "actionType": "discover_products", "payload": {}},
                 ],
             )
@@ -1629,7 +1628,7 @@ class ChatOrchestrator:
         if action_type == "discover_lives":
             return await self._do_discover_lives(
                 sid, client, prefs,
-                status=payload.get("status") or "live,scheduled",
+                status=payload.get("status") or "live",
                 shop_id=payload.get("shopId"),
                 host_id=payload.get("hostId"),
                 q=payload.get("q"),
@@ -1800,7 +1799,7 @@ class ChatOrchestrator:
             await self._save_draft(sid, {})
             return await self.append_message(
                 sid, "assistant", "Đã xoá bản nháp hiện tại. Bạn muốn tìm sản phẩm hay xem lịch live nào?",
-                actions=[{"label": "🔴 Live đang phát & Lịch live", "style": "primary", "actionType": "discover_lives", "payload": {}}],
+                actions=[{"label": "🔴 Live đang phát & Lịch live", "style": "primary", "actionType": "discover_lives", "payload": {"status": "live,scheduled"}}],
             )
 
         # ---- Actions on a running hunting task (or completed order) ----
@@ -2067,7 +2066,7 @@ class ChatOrchestrator:
                 return msg
 
         try:
-            await client.cancel_order(order_id, f"cancel:{order_id}", reason="Người dùng hủy qua LiveHunt")
+            await client.cancel_order(order_id, f"cancel:{order_id}", reason="Người dùng hủy qua Mo:Live")
         except PlatformError as err:
             if err.status == 404 or err.code == "NOT_FOUND":
                 await self._sync_order_card_in_session(sid, order_id, "NotFound", remove_cancel_action=True)
@@ -2248,7 +2247,7 @@ class ChatOrchestrator:
             sid, "assistant",
             "Mình có thể giúp bạn: tìm sản phẩm đang bán trong live, xem lịch live sắp phát, lưu KOL/KOC yêu thích, hoặc săn deal đích danh và chốt đơn giúp bạn. Bạn muốn thử gì trước?",
             actions=[
-                {"label": "🔴 Xem live & lịch phát", "style": "primary", "actionType": "discover_lives", "payload": {}},
+                {"label": "🔴 Xem live & lịch phát", "style": "primary", "actionType": "discover_lives", "payload": {"status": "live,scheduled"}},
                 {"label": "⭐ KOL/KOC yêu thích", "style": "ghost", "actionType": "discover_creators", "payload": {}},
             ],
         )
@@ -2394,7 +2393,7 @@ class ChatOrchestrator:
         client: Any,
         prefs: BuyerPreferences,
         *,
-        status: str = "live,scheduled",
+        status: str = "live",
         shop_id: str | None = None,
         host_id: str | None = None,
         q: str | None = None,
@@ -2403,17 +2402,15 @@ class ChatOrchestrator:
         lives = await client.list_lives(status=status, shop_id=shop_id, host_id=host_id, q=q, limit=20)
         ranked = rank_lives(lives, prefs.favorite_creators, query=q, favorite_only=favorite_only, preferences=prefs)
         if not ranked:
-            if favorite_only and not prefs.favorite_creators:
-                return await self.append_message(
-                    session_id, "assistant",
-                    "Bạn chưa thêm KOL/KOC nào vào danh sách yêu thích. Xem danh sách các kênh đang hoạt động để chọn nhé!",
-                    actions=[{"label": "⭐ Xem danh sách KOL/KOC", "style": "primary", "actionType": "discover_creators", "payload": {}}],
-                )
-            msg = "Hiện chưa có phiên live nào của KOL/KOC bạn yêu thích." if favorite_only else "Hiện chưa tìm thấy phiên live hoặc lịch phát nào phù hợp."
-            return await self.append_message(
-                session_id, "assistant", msg,
-                actions=[{"label": "🔴 Xem tất cả live & lịch phát", "style": "primary", "actionType": "discover_lives", "payload": {"status": "live,scheduled"}}],
-            )
+            if status == "live":
+                msg = "Hiện chưa có phiên nào đang phát."
+            elif status == "scheduled":
+                msg = "Hiện chưa có lịch phát phù hợp."
+            else:
+                msg = "Hiện chưa có phiên live hoặc lịch phát phù hợp."
+            if favorite_only:
+                msg = "Chưa có kết quả từ các kênh bạn yêu thích."
+            return await self.append_message(session_id, "assistant", msg)
 
         cards = [_live_card(r.live, is_favorite=r.is_favorite_creator, reasons=r.match_reasons) for r in ranked[:6]]
         live_cnt = sum(1 for r in ranked if r.live.status == "live")
@@ -2514,7 +2511,7 @@ class ChatOrchestrator:
                 lives.append(await client.get_live(live_id))
             except Exception:
                 pass
-        all_lives = await client.list_lives(status="live,scheduled", limit=15)
+        all_lives = await client.list_lives(status="live", limit=15)
         seen = {lv.live_id for lv in lives}
         for lv in all_lives:
             if lv.live_id not in seen:
@@ -2528,7 +2525,7 @@ class ChatOrchestrator:
             return await self.append_message(
                 session_id, "assistant",
                 "Chưa thấy sản phẩm nào khớp trong các live hiện tại. Bạn xem toàn bộ lịch live sắp phát để chọn kênh nhé:",
-                actions=[{"label": "🔴 Xem tất cả live & lịch phát", "style": "primary", "actionType": "discover_lives", "payload": {}}],
+                actions=[{"label": "🔴 Xem tất cả live & lịch phát", "style": "primary", "actionType": "discover_lives", "payload": {"status": "live,scheduled"}}],
             )
         cards = [_product_card(r.item, r.live, is_favorite=r.is_favorite_creator, reasons=r.match_reasons) for r in recs[:6]]
         budget_txt = f" (giá hiện tại ≤ {money(max_total_vnd)})" if max_total_vnd is not None else ""
@@ -2640,7 +2637,7 @@ class ChatOrchestrator:
                 except Exception:
                     pass
             try:
-                all_lives = await client.list_lives(status="live,scheduled", limit=15)
+                all_lives = await client.list_lives(status="live", limit=15)
             except Exception:
                 all_lives = []
             seen = {lv.live_id for lv in lives}
@@ -2676,7 +2673,7 @@ class ChatOrchestrator:
 
             if not draft.get("liveId"):
                 no_match_actions: list[dict[str, Any]] = [
-                    {"label": "🔴 Xem live & lịch phát", "style": "primary", "actionType": "discover_lives", "payload": {}}
+                    {"label": "🔴 Xem live & lịch phát", "style": "primary", "actionType": "discover_lives", "payload": {"status": "live,scheduled"}}
                 ]
                 if pref_suggestion is not None:
                     no_match_actions.append(pref_suggestion)

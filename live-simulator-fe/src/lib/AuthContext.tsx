@@ -38,7 +38,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     localStorage.clear();
     const outcomes = await Promise.allSettled(pending);
     if (outcomes.some(result => result.status === "rejected")) {
-      toast.warning("Đã thoát nền tảng. Chưa xác nhận được đăng xuất trên LiveHunt.");
+      toast.warning("Đã thoát nền tảng. Chưa xác nhận được đăng xuất trên Mo:Live.");
     }
     setUser(null);
     router.replace("/authentication/login");

@@ -377,7 +377,7 @@ async def test_the_eleventh_running_task_in_the_system_is_refused(env):
 async def test_pages_are_served(env):
     async with browser(env[0]) as client:
         page = await client.get("/")
-        assert page.status_code == 200 and "LiveHunt" in page.text
+        assert page.status_code == 200 and "Mo:Live" in page.text
         assert (await client.get("/static/app.js")).status_code == 200
 
 
@@ -573,3 +573,22 @@ async def test_an_order_that_cannot_be_cancelled_says_why(env):
         response = await client.post(f"/api/tasks/{task_id}/orders/o-1/cancel", json={})
         assert response.status_code == 409
         assert "không huỷ được" in response.json()["message"]
+
+
+async def test_browser_switch_uses_only_saved_verified_accounts(env):
+    async with browser(env[0]) as client:
+        await connect(client)
+        assert (await client.post("/api/v1/auth/switch", json={"accountId": "account-b"})).status_code == 401
+        add = await client.post("/api/v1/auth/accounts", json={})
+        login = urlparse((await client.get(add.json()["connectUrl"])).headers["location"])
+        assert login.path == "/authentication/login"
+        consent = urlparse(parse_qs(login.query)["redirect"][0])
+        state = parse_qs(consent.query)["state"][0]
+        await client.get("/api/connect/callback", params={"code": "code-b", "state": state})
+        assert (await client.get("/api/me")).json()["accountId"] == "account-b"
+        assert (await client.get("/api/v1/auth/accounts")).json()["accounts"] == ["account-a"]
+        assert (await client.post("/api/v1/auth/switch", json={"accountId": "account-a"})).status_code == 200
+        assert (await client.get("/api/me")).json()["accountId"] == "account-a"
+        assert (await client.get("/api/me", headers={"X-LiveHunt-Account": "account-b"})).status_code == 409
+        await client.post("/api/v1/auth/logout", json={})
+        assert (await client.post("/api/v1/auth/switch", json={"accountId": "account-b"})).status_code == 401

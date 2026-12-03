@@ -276,7 +276,7 @@ class AgentApiClient:
         self,
         order_id: str,
         idem_key: str,
-        reason: str = "Người dùng huỷ trên LiveHunt Console",
+        reason: str = "Người dùng huỷ trên Mo:Live",
     ) -> dict:
         return await self._request(
             "POST",

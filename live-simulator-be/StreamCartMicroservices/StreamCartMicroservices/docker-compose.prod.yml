@@ -61,6 +61,12 @@ services:
         NEXT_PUBLIC_SIGNALR_HUB_URL: https://${PLATFORM_HOST}/hubs/notification
         NEXT_PUBLIC_LIVEKIT_URL: ${LIVEKIT_PUBLIC_URL:?set LIVEKIT_PUBLIC_URL}
         NEXT_PUBLIC_LIVEHUNT_URL: https://${AGENT_HOST:?set AGENT_HOST}
+    environment:
+      DEMO_MODE: ${DEMO_MODE:-false}
+      DEMO_BOUTIQUE_USERNAME: ${DEMO_BOUTIQUE_USERNAME:-}
+      DEMO_BOUTIQUE_PASSWORD: ${DEMO_BOUTIQUE_PASSWORD:-}
+      DEMO_LIINHNGUYEN_PASSWORD: ${DEMO_LIINHNGUYEN_PASSWORD:-}
+      PLATFORM_LOGIN_API_BASE: http://api-gateway/api
     networks: [app-network]
 
   agent-db:

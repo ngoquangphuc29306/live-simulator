@@ -1,4 +1,4 @@
-// MoMo Shopping Agent | LiveHunt SDK Workspace UI
+// MoMo Shopping Agent, LiveHunt SDK Workspace UI
 // Flat editorial architecture (MoMo TechDay + Claude/ChatGPT style).
 // Security: All dynamic server text goes through textContent, never innerHTML.
 (() => {
@@ -16,7 +16,7 @@
     EVALUATING: "Đang đánh giá giỏ live",
     WAITING_REPLY: "Đang chờ shop trả lời",
     ASKING_USER: "Cần bạn phản hồi",
-    AWAITING_CONFIRMATION: "Đã bắt được deal | Chờ xác nhận",
+    AWAITING_CONFIRMATION: "Đã bắt được deal, Chờ xác nhận",
     ORDERING: "Đang xử lý đơn hàng",
     ORDERED: "Đã đặt đơn thành công",
     CANCELLED: "Đơn đã hủy",
@@ -91,7 +91,7 @@
   function cleanUiText(raw) {
     if (typeof raw !== "string" && typeof raw !== "number") return "";
     return String(raw || "")
-      .replace(/\s*[\u2014\u2022\u00b7]\s*/g, " | ")
+      .replace(/\s*[\u2014\u2022\u00b7|]\s*/g, ", ")
       .replace(/\s{2,}/g, " ")
       .trim();
   }
@@ -105,6 +105,7 @@
 
   async function api(method, path, body) {
     const headers = { "Content-Type": "application/json" };
+    if (accountId) headers["X-LiveHunt-Account"] = accountId;
     if (sessionToken) headers["Authorization"] = `Bearer ${sessionToken}`;
     const res = await fetch(`/api/v1${path}`, {
       method,
@@ -126,11 +127,13 @@
 
   // ---- Collapsible Right Drawer (SDK & Logs / Cart & Orders / KOC Favorites / Closed) ----
 
+  const drawerPanels = ["sdk", "orders", "profile", "koc"];
+
   function setDrawer(mode) {
-    drawerMode = mode === "sdk" || mode === "orders" || mode === "koc" ? mode : "closed";
+    drawerMode = drawerPanels.includes(mode) ? mode : "closed";
     $("workspace").dataset.drawer = drawerMode;
 
-    for (const panel of ["sdk", "orders", "koc"]) {
+    for (const panel of drawerPanels) {
       const selected = drawerMode === panel;
       $(panel + "-panel").hidden = !selected;
       $("toggle-" + panel + "-btn").setAttribute("aria-expanded", String(selected));
@@ -252,7 +255,7 @@
     if (activeTask) {
       const statusLabel = STATUS_VI[activeTask.status] || "Đang cập nhật";
       const audioLabel = act.audio_status && AUDIO_VI[act.audio_status] ? AUDIO_VI[act.audio_status] : null;
-      $("ctx-status").textContent = cleanUiText(audioLabel ? `${statusLabel} | ${audioLabel}` : statusLabel);
+      $("ctx-status").textContent = cleanUiText(audioLabel ? `${statusLabel}, ${audioLabel}` : statusLabel);
       $("ctx-status-row").hidden = false;
 
       if (act.last_seller_speech) {
@@ -324,7 +327,7 @@
     const snapSig = `${activeTask.taskId}|${activeTask.status}|${act.pinned_name || ""}|${act.audio_status || ""}`;
     if (snapSig !== lastTaskSnapshotSig) {
       lastTaskSnapshotSig = snapSig;
-      const summary = [label, act.pinned_name ? `Ghim ${act.pinned_name}` : null, audioText].filter(Boolean).join(" | ");
+      const summary = [label, act.pinned_name ? `Ghim ${act.pinned_name}` : null, audioText].filter(Boolean).join(", ");
       appendLog("SSE", summary);
     }
 
@@ -354,8 +357,8 @@
       if (res.preferences) applyPreferencesState(res.preferences);
       updateTaskState(res.activeTask || null);
     } catch (err) {
-      appendLog("ERR", `Chưa dừng được nhiệm vụ | ${err.message}`);
-      renderMessage({ role: "event", text: `Chưa dừng được nhiệm vụ | ${err.message}` });
+      appendLog("ERR", `Chưa dừng được nhiệm vụ, ${err.message}`);
+      renderMessage({ role: "event", text: `Chưa dừng được nhiệm vụ, ${err.message}` });
     } finally {
       stopping = false;
       for (const b of btns) b.disabled = false;
@@ -475,10 +478,10 @@
     const st = $("checkout-status");
     if (pm === "MoMo") {
       st.textContent = ps === "Paid"
-        ? `Thanh toán MoMo thành công | Mã đơn ${code}${tx ? ` | Mã GD ${tx}` : ""}`
-        : `Đã tạo đơn Ví MoMo | Mã đơn ${code} | ${paymentStatusLabel(ps)}`;
+        ? `Thanh toán MoMo thành công, Mã đơn ${code}${tx ? `, Mã GD ${tx}` : ""}`
+        : `Đã tạo đơn Ví MoMo, Mã đơn ${code}, ${paymentStatusLabel(ps)}`;
     } else {
-      st.textContent = `Đã tạo đơn thành công | Mã đơn ${code} | COD | ${paymentStatusLabel(ps)}`;
+      st.textContent = `Đã tạo đơn thành công, Mã đơn ${code}, COD, ${paymentStatusLabel(ps)}`;
     }
     st.className = "checkout-status is-ok";
     st.hidden = false;
@@ -522,7 +525,7 @@
       $("checkout-status").hidden = true;
       $("checkout-submit").hidden = true;
       $("checkout-split-payment").textContent =
-        `Thanh toán MoMo thành công${pay.transaction_id ? ` | Mã GD ${pay.transaction_id}` : ""}`;
+        `Thanh toán MoMo thành công${pay.transaction_id ? `, Mã GD ${pay.transaction_id}` : ""}`;
       $("checkout-split-order").textContent =
         `Tạo đơn hàng đang chờ xác nhận và đối soát (${opId}). Hệ thống không thanh toán lần hai.`;
       $("checkout-status-split").hidden = false;
@@ -544,9 +547,9 @@
     if (!outcome) return;
     const stCode = String(outcome.status || "").toUpperCase();
     const map = {
-      FAILED: { text: "Thanh toán Ví MoMo thất bại | Chưa tạo đơn, chưa thu tiền.", cls: "is-err" },
-      EXPIRED: { text: "Giao dịch Ví MoMo đã hết hạn | Chưa tạo đơn, chưa thu tiền.", cls: "is-warn" },
-      CANCELLED: { text: "Bạn đã hủy thanh toán Ví MoMo | Chưa tạo đơn, chưa thu tiền.", cls: "is-warn" },
+      FAILED: { text: "Thanh toán Ví MoMo thất bại, Chưa tạo đơn, chưa thu tiền.", cls: "is-err" },
+      EXPIRED: { text: "Giao dịch Ví MoMo đã hết hạn, Chưa tạo đơn, chưa thu tiền.", cls: "is-warn" },
+      CANCELLED: { text: "Bạn đã hủy thanh toán Ví MoMo, Chưa tạo đơn, chưa thu tiền.", cls: "is-warn" },
     };
     const info = map[stCode];
     if (!info) return;
@@ -580,7 +583,7 @@
     activePendingTaskId = null;
 
     $("checkout-product").textContent = cleanUiText(card.name || "Sản phẩm livestream");
-    const brandText = card.brandName || card.shopName || lastTaskMeta.brand || "Live Simulator";
+    const brandText = card.brandName || card.shopName || lastTaskMeta.brand || "LiveHunt";
     $("checkout-brand").textContent = cleanUiText(brandText);
 
     const evUl = $("checkout-evidence");
@@ -627,7 +630,7 @@
     }
     $("checkout-modal").hidden = false;
 
-    appendLog("MOMO", `Mở hộp xác nhận đơn | ${card.name || "Sản phẩm"} | ${money(card.total)}`);
+    appendLog("MOMO", `Mở hộp xác nhận đơn, ${card.name || "Sản phẩm"}, ${money(card.total)}`);
   }
 
   function closeCheckoutModal() {
@@ -653,13 +656,13 @@
       st.textContent = "Đã gửi xác nhận, đang xử lý đơn";
       st.className = "checkout-status is-info";
       st.hidden = false;
-      appendLog("ORDER", `Gửi xác nhận đặt đơn COD | ${card.name || "Sản phẩm"} | ${money(card.total)}`);
+      appendLog("ORDER", `Gửi xác nhận đặt đơn COD, ${card.name || "Sản phẩm"}, ${money(card.total)}`);
     } else {
       submitBtn.textContent = "Đang khởi tạo Ví MoMo...";
       st.textContent = "Đang khởi tạo giao dịch Ví MoMo";
       st.className = "checkout-status is-info";
       st.hidden = false;
-      appendLog("MOMO", `Khởi tạo thanh toán Ví MoMo | ${card.name || "Sản phẩm"} | ${money(card.total)}`);
+      appendLog("MOMO", `Khởi tạo thanh toán Ví MoMo, ${card.name || "Sản phẩm"}, ${money(card.total)}`);
     }
 
     try {
@@ -698,13 +701,13 @@
         $("checkout-cancel").textContent = "Đóng";
       }
     } catch (err) {
-      st.textContent = `Chưa hoàn tất xác nhận | ${err.message}`;
+      st.textContent = `Chưa hoàn tất xác nhận, ${err.message}`;
       st.className = "checkout-status is-err";
       st.hidden = false;
       setCheckoutLocked(false);
       submitBtn.hidden = false;
       syncCheckoutMethodUi();
-      appendLog("ERR", `Lỗi xác nhận đơn | ${err.message}`);
+      appendLog("ERR", `Lỗi xác nhận đơn, ${err.message}`);
     } finally {
       checkoutInFlight = false;
     }
@@ -718,7 +721,7 @@
       outcome === "paid"
         ? "Đang xác nhận thanh toán Ví MoMo và tạo đơn hàng..."
         : "Đang cập nhật trạng thái giao dịch Ví MoMo...";
-    appendLog("MOMO", `Cập nhật giao dịch Ví MoMo | ${outcome} | ${activePendingOpId}`);
+    appendLog("MOMO", `Cập nhật giao dịch Ví MoMo, ${outcome}, ${activePendingOpId}`);
 
     try {
       const res = await api("POST", `/tasks/${encodeURIComponent(activePendingTaskId)}/payment/momo-demo`, {
@@ -745,11 +748,11 @@
       );
     } catch (err) {
       const st = $("checkout-status");
-      st.textContent = `Lỗi xử lý Ví MoMo | ${err.message}`;
+      st.textContent = `Lỗi xử lý Ví MoMo, ${err.message}`;
       st.className = "checkout-status is-err";
       st.hidden = false;
       setMoMoDemoButtonsDisabled(false);
-      appendLog("ERR", `Lỗi Ví MoMo | ${err.message}`);
+      appendLog("ERR", `Lỗi Ví MoMo, ${err.message}`);
     } finally {
       momoActionBusy = false;
     }
@@ -786,14 +789,14 @@
     row.append(el("div", "price-final", money(card.total)));
 
     if (status === "Cancelled") {
-      row.append(el("div", "card-meta", "Đã hủy đơn | Đã hoàn kho"));
+      row.append(el("div", "card-meta", "Đã hủy đơn, Đã hoàn kho"));
     } else if (status === "NotFound") {
       row.append(el("div", "card-meta", "Đơn hàng không còn tồn tại trên hệ thống"));
     } else if (pm === "MoMo") {
-      const txPart = card.paymentTransactionId ? ` | Mã GD ${card.paymentTransactionId}` : "";
-      row.append(el("div", "card-meta", `Ví MoMo | ${paymentStatusLabel(ps)}${txPart}`));
+      const txPart = card.paymentTransactionId ? `, Mã GD ${card.paymentTransactionId}` : "";
+      row.append(el("div", "card-meta", `Ví MoMo, ${paymentStatusLabel(ps)}${txPart}`));
     } else {
-      row.append(el("div", "card-meta", `Thanh toán khi nhận hàng | ${paymentStatusLabel(ps)} (${ORDER_STATUS_LABEL[status] || "Đang cập nhật"})`));
+      row.append(el("div", "card-meta", `Thanh toán khi nhận hàng, ${paymentStatusLabel(ps)} (${ORDER_STATUS_LABEL[status] || "Đang cập nhật"})`));
     }
   }
 
@@ -919,7 +922,7 @@
       row.append(head);
 
       const metaLine = card.creatorName && card.shopName && card.creatorName !== card.shopName
-        ? `${card.creatorName} | ${card.shopName}`
+        ? `${card.creatorName}, ${card.shopName}`
         : (card.creatorName || card.shopName || "");
       row.append(el("div", "card-meta", cleanUiText(metaLine)));
 
@@ -941,7 +944,7 @@
       else if (card.liveStatus === "scheduled") head.append(el("span", "tag sched", "SẮP LIVE"));
       row.append(head);
 
-      const subInfo = [card.hostName || card.shopName, card.liveTitle].filter(Boolean).join(" | ");
+      const subInfo = [card.hostName || card.shopName, card.liveTitle].filter(Boolean).join(", ");
       row.append(el("div", "card-meta", cleanUiText(subInfo)));
 
       const priceLine = el("div", "price-line");
@@ -973,14 +976,14 @@
       if (card.defaultMaxTotalVnd) summaryParts.push(`Ngân sách mặc định: ≤ ${money(card.defaultMaxTotalVnd)}`);
       summaryParts.push(card.defaultCloseMode === "auto_order" ? "Chế độ: Tự động đặt COD" : "Chế độ: Hỏi trước khi đặt");
       if (card.favoriteCount > 0) summaryParts.push(`${card.favoriteCount} KOC yêu thích`);
-      row.append(el("div", "card-meta", cleanUiText(summaryParts.join(" | "))));
+      row.append(el("div", "card-meta", cleanUiText(summaryParts.join(", "))));
 
       const tags = el("div", "tag-row");
       for (const label of (card.specLabels || []).map(LiveHuntFormat.condition).filter(Boolean)) {
         tags.append(el("span", "tag ok", label));
       }
       if (card.totalOrders > 0) {
-        const avgTxt = card.avgOrderVnd ? ` | TB ${money(card.avgOrderVnd)}` : "";
+        const avgTxt = card.avgOrderVnd ? `, TB ${money(card.avgOrderVnd)}` : "";
         tags.append(el("span", "tag neutral", `Đã học từ ${card.totalOrders} đơn${avgTxt}`));
       }
       if (tags.childNodes.length) row.append(tags);
@@ -991,7 +994,7 @@
         ? el("span", "tag live", `LIVE (${card.activeLiveCount})`)
         : el("span", "tag neutral", "OFFLINE"));
       row.append(head);
-      const rating = card.rating ? ` | Đánh giá ${card.rating}` : "";
+      const rating = card.rating ? `, Đánh giá ${card.rating}` : "";
       row.append(el("div", "card-meta", cleanUiText(`${card.shopName}${rating}`)));
     } else if (card.type === "draft_card") {
       currentDraft = Object.assign({}, currentDraft, card);
@@ -1009,7 +1012,7 @@
         `Ngân sách: ${card.maxTotalVnd ? money(card.maxTotalVnd) : "Chưa đặt"}`,
         `SL: ${card.quantity || 1}`,
       ].filter(Boolean);
-      row.append(el("div", "card-meta", cleanUiText(meta.join(" | "))));
+      row.append(el("div", "card-meta", cleanUiText(meta.join(", "))));
       if ((card.specLabels || []).length) {
         const tags = el("div", "tag-row");
         for (const label of card.specLabels.map(LiveHuntFormat.condition).filter(Boolean)) {
@@ -1027,7 +1030,7 @@
       row.append(kicker);
 
       row.append(el("div", "card-title", cleanUiText(card.name || "Sản phẩm đề xuất")));
-      row.append(el("div", "card-meta", cleanUiText(card.brandName || card.shopName || lastTaskMeta.brand || "Live Simulator")));
+      row.append(el("div", "card-meta", cleanUiText(card.brandName || card.shopName || lastTaskMeta.brand || "LiveHunt")));
 
       const priceLine = el("div", "price-line");
       const orig =
@@ -1082,7 +1085,7 @@
 
       if (pst === "PAID" && card.orderStatus === "PENDING") {
         const split = el("div", "payment-split-row");
-        split.append(el("div", "checkout-status is-ok", `Thanh toán MoMo thành công${card.transactionId ? ` | Mã GD ${card.transactionId}` : ""}`));
+        split.append(el("div", "checkout-status is-ok", `Thanh toán MoMo thành công${card.transactionId ? `, Mã GD ${card.transactionId}` : ""}`));
         split.append(el("div", "checkout-status is-warn", "Tạo đơn hàng đang chờ xác nhận và đối soát, không thanh toán lần hai."));
         row.append(split);
       } else if (pst === "PENDING") {
@@ -1110,9 +1113,9 @@
         row.append(actWrap);
       } else {
         const labels = {
-          FAILED: "Thanh toán Ví MoMo thất bại | Chưa tạo đơn | Chưa thu tiền",
-          EXPIRED: "Giao dịch Ví MoMo hết hạn | Chưa tạo đơn | Chưa thu tiền",
-          CANCELLED: "Người mua đã hủy thanh toán Ví MoMo | Chưa tạo đơn | Chưa thu tiền",
+          FAILED: "Thanh toán Ví MoMo thất bại, Chưa tạo đơn, Chưa thu tiền",
+          EXPIRED: "Giao dịch Ví MoMo hết hạn, Chưa tạo đơn, Chưa thu tiền",
+          CANCELLED: "Người mua đã hủy thanh toán Ví MoMo, Chưa tạo đơn, Chưa thu tiền",
         };
         row.append(el("div", "card-meta", labels[pst] || cleanUiText(card.message) || `Trạng thái thanh toán: ${pst}`));
       }
@@ -1149,8 +1152,8 @@
     const confirmCard = cards.find((c) => c.type === "confirm_card");
     if (confirmCard) {
       lastConfirmCard = confirmCard;
-      const voucherNote = confirmCard.voucherApplied ? ` | Voucher ${confirmCard.voucherApplied}` : "";
-      appendLog("DEAL", `Bắt được deal khớp | ${confirmCard.name || "Sản phẩm"} | ${money(confirmCard.total)}${voucherNote}`, msg.createdAt);
+      const voucherNote = confirmCard.voucherApplied ? `, Voucher ${confirmCard.voucherApplied}` : "";
+      appendLog("DEAL", `Bắt được deal khớp, ${confirmCard.name || "Sản phẩm"}, ${money(confirmCard.total)}${voucherNote}`, msg.createdAt);
       if (!isHistory) loadCartAndOrders({ includeOrders: false }).catch(() => {});
     }
     const orderCard = cards.find((c) => c.type === "order_card");
@@ -1160,7 +1163,7 @@
       }
       if (!isHistory) {
         const pmLabel = (orderCard.paymentMethod || "COD") === "MoMo" ? "Ví MoMo" : "COD";
-        appendLog("ORDER", `Đơn ${orderCard.orderCode || ""} (${pmLabel}) tạo thành công | ${money(orderCard.total)}`, msg.createdAt);
+        appendLog("ORDER", `Đơn ${orderCard.orderCode || ""} (${pmLabel}) tạo thành công, ${money(orderCard.total)}`, msg.createdAt);
         if (pendingCheckout && !$("checkout-modal").hidden) {
           renderCheckoutOrderSuccess(orderCard);
         }
@@ -1172,9 +1175,9 @@
     if (role === "assistant") {
       const head = el("div", "msg-head");
       const icon = el("img", "msg-avatar");
-      icon.src = "/static/livehunt-icon.svg";
+      icon.src = "/static/mo-live-avatar.webp";
       icon.alt = "";
-      head.append(icon, el("span", "msg-label", "LiveHunt"));
+      head.append(icon, el("span", "msg-label", "Mo:Live"));
       wrap.append(head);
     }
 
@@ -1237,8 +1240,7 @@
     const stats = prefs.learnedStats || {};
 
     favoriteNames = favs.map((f) => f.name || f.shopName).filter(Boolean);
-    const activeCount = favs.length + cats.length + Object.keys(specs).length + (prefs.defaultMaxTotalVnd ? 1 : 0);
-    $("koc-toggle-count").textContent = String(activeCount);
+    $("koc-toggle-count").textContent = String(favs.length);
 
     // Sync profile form inputs
     $("pref-budget").value = prefs.defaultMaxTotalVnd ? String(prefs.defaultMaxTotalVnd) : "";
@@ -1264,7 +1266,7 @@
       learnedBits.push(`Đã học từ ${stats.huntsCount} phiên săn deal`);
     }
     if (learnedBits.length) {
-      learnedEl.textContent = learnedBits.join(" | ");
+      learnedEl.textContent = learnedBits.join(", ");
       learnedEl.hidden = false;
     } else {
       learnedEl.hidden = true;
@@ -1273,7 +1275,8 @@
     // Personalize the primary quick-prompt chip dynamically
     const prefChip = $("quick-pref-chip");
     if (prefChip) {
-      if (cats.length || specs.size || specs.capacity_liter || prefs.defaultMaxTotalVnd) {
+      if (cats.length || specs.size || specs.color || specs.capacity_liter || prefs.defaultMaxTotalVnd) {
+        prefChip.hidden = false;
         const topic = cats[0] || "Deal hợp gu";
         const specTxt = specs.size
           ? ` size ${specs.size}`
@@ -1287,8 +1290,9 @@
         if (prefs.defaultMaxTotalVnd) promptParts.push(`dưới ${money(prefs.defaultMaxTotalVnd)}`);
         prefChip.dataset.prompt = promptParts.join(" ");
       } else {
-        prefChip.textContent = "Nồi chiên ≥ 5L dưới 1,5tr";
-        prefChip.dataset.prompt = "Nồi chiên không dầu ít nhất 5 lít dưới 1,5 triệu";
+        prefChip.hidden = true;
+        prefChip.textContent = "";
+        delete prefChip.dataset.prompt;
       }
     }
 
@@ -1370,11 +1374,7 @@
       if (!q) {
         const favs = creators.filter((c) => c.isFavorite);
         favoriteNames = favs.map((c) => c.name || c.shopName).filter(Boolean);
-        const cats = (userPreferences && userPreferences.preferredCategories) || [];
-        const specs = (userPreferences && userPreferences.preferredSpecs) || {};
-        const hasBudget = Boolean(userPreferences && userPreferences.defaultMaxTotalVnd);
-        const activeCount = favs.length + cats.length + Object.keys(specs).length + (hasBudget ? 1 : 0);
-        $("koc-toggle-count").textContent = String(activeCount);
+        $("koc-toggle-count").textContent = String(favs.length);
         updateContextPanel();
       }
       if (!creators.length) {
@@ -1389,7 +1389,7 @@
         info.title = "Bấm để xem lịch live của KOC này";
         info.onclick = () => {
           appendLog("KOC", `Xem lịch live của ${c.name}`);
-          sendTurn({ action: { type: "discover_lives", payload: { hostId: c.kind === "host" ? c.creatorId : null, shopId: c.shopId } } }).catch(() => {});
+          sendTurn({ action: { type: "discover_lives", payload: { status: "live,scheduled", hostId: c.kind === "host" ? c.creatorId : null, shopId: c.shopId } } }).catch(() => {});
         };
 
         const nameLine = el("div", "koc-name-line");
@@ -1407,7 +1407,7 @@
         if (c.rating) subParts.push(`Đánh giá ${c.rating}`);
         if (c.activeLiveCount > 0) subParts.push(`${c.activeLiveCount} phòng đang phát`);
         else if (c.upcomingLiveCount > 0) subParts.push(`${c.upcomingLiveCount} lịch sắp tới`);
-        info.append(el("div", "koc-sub", cleanUiText(subParts.filter(Boolean).join(" | "))));
+        info.append(el("div", "koc-sub", cleanUiText(subParts.filter(Boolean).join(", "))));
 
         const sw = el("label", "switch");
         sw.title = c.isFavorite ? "Đang ưu tiên (bấm để bỏ)" : "Chọn ưu tiên KOC";
@@ -1425,12 +1425,12 @@
               shopId: c.shopId,
               shopName: c.shopName,
             });
-            appendLog("KOC", `${res.added ? "Đã chọn" : "Đã bỏ"} KOC ưu tiên | ${c.name}`);
+            appendLog("KOC", `${res.added ? "Đã chọn" : "Đã bỏ"} KOC ưu tiên, ${c.name}`);
             await refreshFavoritesSummary();
             await loadCreators();
           } catch (err) {
             chk.checked = !chk.checked;
-            appendLog("ERR", `Không cập nhật được KOC ${c.name} | ${err.message}`);
+            appendLog("ERR", `Không cập nhật được KOC ${c.name}, ${err.message}`);
           } finally {
             chk.disabled = false;
           }
@@ -1441,7 +1441,7 @@
         list.append(row);
       }
     } catch (err) {
-      list.replaceChildren(el("div", "koc-empty", `Chưa tải được danh sách KOC | ${err.message}`));
+      list.replaceChildren(el("div", "koc-empty", `Chưa tải được danh sách KOC, ${err.message}`));
     }
   }
 
@@ -1509,8 +1509,8 @@
       top.append(el("span", "placed-order-total", money(it.lineTotal || (it.price * it.quantity))));
       row.append(top);
       const sub = el("div", "cart-item-meta");
-      const stockTxt = it.stock !== null && it.stock !== undefined ? ` | Còn ${it.stock}` : "";
-      sub.append(el("span", "", `SL ${it.quantity} | Đơn giá ${money(it.price)}${stockTxt}`));
+      const stockTxt = it.stock !== null && it.stock !== undefined ? `, Còn ${it.stock}` : "";
+      sub.append(el("span", "", `SL ${it.quantity}, Đơn giá ${money(it.price)}${stockTxt}`));
       row.append(sub);
       list.append(row);
     }
@@ -1546,8 +1546,8 @@
       row.append(top);
 
       const meta = el("div", "placed-order-meta");
-      const pmTxt = `${pm === "MoMo" ? "Ví MoMo" : "COD"} | ${paymentStatusLabel(ps)}`;
-      const codeTxt = od.orderCode ? `${od.orderCode} | ` : "";
+      const pmTxt = `${pm === "MoMo" ? "Ví MoMo" : "COD"}, ${paymentStatusLabel(ps)}`;
+      const codeTxt = od.orderCode ? `${od.orderCode}, ` : "";
       meta.append(el("span", "", cleanUiText(`${codeTxt}${pmTxt}`)));
       row.append(meta);
 
@@ -1610,7 +1610,7 @@
     });
     stream.onopen = () => {
       setLogStreamBadge("Đã kết nối", "ok");
-      appendLog("SSE", "Kết nối luồng thời gian thực với Live Simulator thành công");
+      appendLog("SSE", "Kết nối luồng thời gian thực với LiveHunt thành công");
     };
     stream.addEventListener("message", (ev) => {
       try { renderMessage(JSON.parse(ev.data)); } catch (_) {}
@@ -1627,7 +1627,7 @@
     if (busy || !sessionId) return;
     busy = true;
     $("send-btn").disabled = true;
-    if (text) appendLog("SDK", `Nhận yêu cầu người dùng | ${text}`);
+    if (text) appendLog("SDK", `Nhận yêu cầu người dùng, ${text}`);
     else if (action && action.type) {
       const actionLabels = {
         discover_lives: "Tìm phiên live", discover_products: "Tìm sản phẩm phù hợp",
@@ -1662,7 +1662,7 @@
       return res;
     } catch (err) {
       appendLog("ERR", err.message);
-      renderMessage({ role: "event", text: `Lỗi | ${err.message}` });
+      renderMessage({ role: "event", text: `Lỗi, ${err.message}` });
       throw err;
     } finally {
       busy = false;
@@ -1672,7 +1672,7 @@
 
   async function startSession() {
     renderLogEmptyIfNeeded();
-    appendLog("SDK", "Bắt đầu phiên LiveHunt");
+    appendLog("SDK", "Bắt đầu phiên Mo:Live");
     const res = await api("POST", "/chat/sessions", {
       sessionId: sessionId || null,
       context: pageContext,
@@ -1713,11 +1713,12 @@
       $("account-menu").hidden = true;
       $("conn-text").disabled = true;
       connEl.className = "conn-indicator is-warn";
-      $("conn-text").textContent = "Chưa kết nối Live Simulator";
+      $("conn-text").textContent = "Chưa kết nối LiveHunt";
       $("connect-view").hidden = false;
       $("workspace").hidden = true;
       $("reset-btn").hidden = true;
       $("toggle-orders-btn").hidden = true;
+      $("toggle-profile-btn").hidden = true;
       $("toggle-koc-btn").hidden = true;
       $("toggle-sdk-btn").hidden = true;
       if (params.has("error")) $("connect-err").hidden = false;
@@ -1729,7 +1730,7 @@
     }
     connEl.className = "conn-indicator is-live";
     const lim = status.limits && status.limits.maxOrderTotalVnd
-      ? `Đã kết nối | Hạn mức ${money(status.limits.maxOrderTotalVnd)}`
+      ? `Đã kết nối, Hạn mức ${money(status.limits.maxOrderTotalVnd)}`
       : "Đã kết nối";
     accountId = status.accountId;
     platformUrl = status.platformUrl;
@@ -1738,7 +1739,13 @@
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(SESSION_KEY);
     $("account-menu").hidden = false;
-    $("account-identity").textContent = "Khách hàng " + accountId;
+    $("account-identity").textContent = buyerLabel(accountId);
+    $("account-identity").title = accountId;
+    if (!isEmbed) localStorage.setItem("livehunt_active_buyer", accountId);
+    if (isEmbed) {
+      $("switch-account").textContent = "Đổi tài khoản trên nền tảng";
+      $("switch-note").textContent = "Widget sử dụng tài khoản đang đăng nhập trên nền tảng live.";
+    }
     $("conn-text").textContent = lim;
     $("conn-text").disabled = false;
 
@@ -1746,6 +1753,7 @@
     $("workspace").hidden = false;
     $("reset-btn").hidden = false;
     $("toggle-orders-btn").hidden = false;
+    $("toggle-profile-btn").hidden = false;
     $("toggle-koc-btn").hidden = false;
     $("toggle-sdk-btn").hidden = false;
     $("address-warn").hidden = status.hasDefaultAddress !== false;
@@ -1773,6 +1781,10 @@
   }
 
   window.addEventListener("storage", event => {
+    if (!isEmbed && accountId && event.key === "livehunt_active_buyer" && event.newValue !== accountId) {
+      location.reload();
+      return;
+    }
     if (event.key === "livehunt_logout" && event.newValue && JSON.parse(event.newValue)[0] === accountId) {
       sessionStorage.removeItem(TOKEN_KEY);
       location.reload();
@@ -1797,7 +1809,66 @@
       else window.location.replace(new URL("/authentication/logout", platformUrl));
     } catch (err) { window.alert(err.message); }
   }
-  $("switch-account").onclick = logout;
+  function buyerLabel(id) {
+    return "Khách hàng " + (id.length > 18 ? id.slice(0, 8) + "…" + id.slice(-6) : id);
+  }
+
+  const accountMenu = $("account-menu");
+  $("account-close").onclick = () => {
+    accountMenu.open = false;
+    accountMenu.querySelector("summary").focus();
+  };
+  let switchingAccount = false;
+  async function changeBuyer(id) {
+    if (switchingAccount) return;
+    switchingAccount = true;
+    $("switch-error").hidden = true;
+    try {
+      if (isEmbed) {
+        await logout();
+      } else if (id) {
+        await api("POST", "/auth/switch", { accountId: id });
+        localStorage.setItem("livehunt_active_buyer", id);
+        location.reload();
+      } else {
+        const result = await api("POST", "/auth/accounts", {});
+        location.assign(result.connectUrl);
+      }
+    } catch (err) {
+      $("switch-error").textContent = err.message;
+      $("switch-error").hidden = false;
+    } finally {
+      switchingAccount = false;
+    }
+  }
+  accountMenu.addEventListener("toggle", async () => {
+    if (!accountMenu.open || isEmbed) return;
+    $("saved-accounts").replaceChildren();
+    $("switch-error").hidden = true;
+    try {
+      const result = await api("GET", "/auth/accounts");
+      for (const id of result.accounts || []) {
+        const btn = el("button", "", buyerLabel(id));
+        btn.type = "button";
+        btn.title = id;
+        btn.onclick = () => changeBuyer(id);
+        $("saved-accounts").append(btn);
+      }
+    } catch (err) {
+      $("switch-error").textContent = err.message;
+      $("switch-error").hidden = false;
+    }
+  });
+  document.addEventListener("click", event => {
+    if (accountMenu.open && !accountMenu.contains(event.target)) accountMenu.open = false;
+  });
+  accountMenu.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      accountMenu.open = false;
+      accountMenu.querySelector("summary").focus();
+    }
+  });
+  $("switch-account").onclick = () => changeBuyer();
   $("sign-out").onclick = logout;
 
   $("connect-btn").onclick = () => {
@@ -1810,7 +1881,7 @@
 
   $("close-embed").onclick = () => postParent({ type: "livehunt:close" });
 
-  for (const panel of ["sdk", "orders", "koc"]) {
+  for (const panel of drawerPanels) {
     $("toggle-" + panel + "-btn").onclick = () => setDrawer(drawerMode === panel ? "closed" : panel);
   }
   $("refresh-orders-btn").onclick = () => loadCartAndOrders().catch(() => {});

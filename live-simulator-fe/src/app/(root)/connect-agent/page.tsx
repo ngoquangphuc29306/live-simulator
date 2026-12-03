@@ -44,7 +44,7 @@ function ConnectAgentInner() {
   const params = useSearchParams();
   const appId = params.get("app") ?? "";
   const state = params.get("state") ?? "";
-  const appName = ["livedeal", "livehunt"].includes(appId) ? "LiveHunt" : appId;
+  const appName = ["livedeal", "livehunt"].includes(appId) ? "Mo:Live" : appId;
   const editing = state.startsWith("r.");
   const expectedAccount = params.get("accountId");
   const grantedScopes = (params.get("scopes") ?? "").split(",");
@@ -254,13 +254,13 @@ function ConnectAgentInner() {
         {wrongRole && (
           <p className="text-sm text-red-600">
             {roleUnknown
-              ? "Không xác định được vai trò tài khoản. Vui lòng đăng xuất và đăng nhập lại bằng tài khoản Khách hàng (Customer) để kết nối LiveHunt Agent."
-              : "Chỉ tài khoản Khách hàng (Customer) mới được phép kết nối LiveHunt Agent."}
+              ? "Không xác định được vai trò tài khoản. Vui lòng đăng xuất và đăng nhập lại bằng tài khoản Khách hàng (Customer) để kết nối Mo:Live."
+              : "Chỉ tài khoản Khách hàng (Customer) mới được phép kết nối Mo:Live."}
           </p>
         )}
 
         {wrongAccount && (
-          <p className="text-sm text-red-600">Hãy đăng nhập lại bằng tài khoản đã kết nối với LiveHunt để cập nhật quyền.</p>
+          <p className="text-sm text-red-600">Hãy đăng nhập lại bằng tài khoản đã kết nối với Mo:Live để cập nhật quyền.</p>
         )}
         <Button
           onClick={handleAllow}

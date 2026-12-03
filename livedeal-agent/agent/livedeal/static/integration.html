@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API &amp; Tích hợp của Mo:Live</title>
+<link rel="icon" href="/static/mo-live-mark.svg">
+<link rel="stylesheet" href="/static/integration.css">
+</head>
+<body>
+<header><div class="bar"><a class="brand" href="/"><img src="/static/mo-live.svg" width="106" height="32" alt="Mo:Live"></a><span class="current" aria-current="page">API &amp; Tích hợp</span><a class="back" href="/">Mở trợ lý ↗</a></div></header>
+<div class="layout">
+<nav aria-label="Mục lục"><strong>Trong tài liệu này</strong><a href="#widget">Nhúng vào trang live</a><a href="#mini">Tích hợp mini-app</a><a href="#api">Tra cứu API</a></nav>
+<main>
+<div class="intro"><span class="eyebrow">Tài liệu nhà phát triển</span><h1>Tích hợp Mo:Live</h1><p>Thêm trợ lý săn deal vào trang livestream bằng widget có sẵn, hoặc dùng SDK để xây dựng cuộc trò chuyện ngay trong mini-app.</p></div>
+<section id="widget"><h2>Nhúng vào trang live</h2><p>Thêm đoạn mã trước thẻ đóng <code>&lt;/body&gt;</code> trên trang của người mua đã đăng nhập. SDK sẽ tạo nút mở trợ lý và chuyển người mua sang bước cấp quyền khi cần.</p>
+<div class="snippet"><div>HTML <span>Trang livestream</span></div><pre><code>&lt;script src="https://livehunt-agent.duckdns.org/sdk/livehunt.js"&gt;&lt;/script&gt;
+&lt;script&gt;
+  const widget = LiveHunt.mount({
+    agentUrl: "https://livehunt-agent.duckdns.org",
+    accountId: buyer.id,
+    context: { liveId: live.id, pageUrl: location.pathname }
+  });
+&lt;/script&gt;</code></pre></div>
+<p><code>buyer.id</code> và <code>live.id</code> lấy từ tài khoản và phiên live hiện tại của nền tảng. Khi đổi phòng, gọi <code>widget.setContext({ liveId, pageUrl })</code>. Khi đăng xuất, chờ <code>widget.logout()</code> hoàn tất rồi gọi <code>widget.destroy()</code>.</p></section>
+<section id="mini"><h2>Tích hợp mini-app</h2><p>Trong WebView hỗ trợ JavaScript, nạp cùng tệp SDK. Dùng <code>LiveHunt.Client</code> khi mini-app có màn hình chat riêng. Khai báo origin của ứng dụng trong <code>ALLOWED_EMBED_ORIGINS</code> trên Agent và bật cookie phiên trong WebView.</p>
+<div class="snippet"><div>JavaScript <span>Mở hội thoại</span></div><pre><code>const agentUrl = "https://livehunt-agent.duckdns.org";
+const client = new LiveHunt.Client({ agentUrl });
+const status = await client.authStatus();
+
+if (status.connected) {
+  const { sessionId } = await client.createSession({ liveId });
+  await client.sendMessage(sessionId, { text: "Live này có deal gì?" });
+  const { messages } = await client.getMessages(sessionId);
+  renderChat(messages);
+} else {
+  openConnectWindow(new URL(status.connectUrl, agentUrl));
+}</code></pre></div>
+<p>Nối <code>openConnectWindow</code> với trình mở cửa sổ cấp quyền của ứng dụng và <code>renderChat</code> với màn hình chat. Sau khi người mua cấp quyền, kiểm tra lại <code>authStatus()</code> trong cùng phiên. Để nhận cập nhật, gọi <code>client.streamSession(sessionId, { onMessage })</code> rồi gọi hàm hủy mà SDK trả về khi rời màn hình.</p></section>
+<section id="api"><h2>Tra cứu API</h2><p>Các đường dẫn dưới đây dùng chung tiền tố <code>/api/v1</code> trên máy chủ Agent. Với HTTP trực tiếp, gửi cookie phiên qua <code>credentials: "include"</code> và đặt <code>Content-Type: application/json</code> cho yêu cầu có body.</p>
+<dl><dt><b>GET</b><code>/auth/status</code></dt><dd>Kiểm tra kết nối và lấy đường dẫn cấp quyền.</dd>
+<dt><b>POST</b><code>/chat/sessions</code></dt><dd>Gửi <code>{ "context": {} }</code> để mở hội thoại và lấy <code>sessionId</code>.</dd>
+<dt><b>POST</b><code>/chat/sessions/{id}/messages</code></dt><dd>Gửi lời nhắn bằng trường <code>text</code>.</dd>
+<dt><b>GET</b><code>/chat/sessions/{id}/messages</code></dt><dd>Đọc lịch sử. Dùng <code>afterId</code> để lấy tin mới.</dd>
+<dt><b>GET</b><code>/chat/sessions/{id}/stream</code></dt><dd>Theo dõi tin nhắn và trạng thái nhiệm vụ qua SSE.</dd></dl></section>
+</main></div></body></html>

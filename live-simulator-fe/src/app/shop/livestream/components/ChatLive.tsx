@@ -113,7 +113,7 @@ function ChatLive({
                 {/* Message */}
                 <div className="flex-1 text-[13px] leading-snug break-words whitespace-pre-line">
                   <span className="text-slate-500 font-semibold mr-1">
-                    {m.isAgent ? "LiveHunt · " : ""}{m.senderName}:
+                    {m.isAgent ? "Mo:Live, " : ""}{m.senderName}:
                   </span>
                   {m.message}
                 </div>

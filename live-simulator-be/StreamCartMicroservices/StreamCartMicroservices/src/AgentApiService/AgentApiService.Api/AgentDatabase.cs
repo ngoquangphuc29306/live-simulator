@@ -46,9 +46,10 @@ internal static class AgentDatabase
         var app = await db.Apps.FindAsync(id);
         if (app is null)
         {
-            app = new AgentApp { Id = id, Name = id == "livedeal" ? "LiveHunt Agent" : id };
+            app = new AgentApp { Id = id, Name = id };
             db.Apps.Add(app);
         }
+        if (id == "livedeal") app.Name = "Mo:Live";
         app.ClientSecretHash = hash;
         app.RedirectUri = uri.AbsoluteUri;
         app.IsActive = hash != "change-me";

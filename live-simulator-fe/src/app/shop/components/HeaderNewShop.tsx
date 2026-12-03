@@ -28,8 +28,8 @@ export function HeaderNewShop() {
     <NavigationMenu className="w-full bg-momo max-w-none h-full px-32 flex items-center justify-between text-white">
       <div className="flex gap-2 items-center">
         <Image
-          src="/logo2 .png"
-          alt="Stream Card Logo"
+          src="/livehunt-icon.svg"
+          alt="LiveHunt"
           width={96}
           height={96}
           className="w-11 h-11 object-contain"

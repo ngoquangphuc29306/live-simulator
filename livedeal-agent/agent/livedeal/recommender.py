@@ -186,7 +186,7 @@ def rank_lives(
                     reasons.append("Sắp lên sóng trong 2 giờ tới")
                 elif 0 <= hours_away <= 24:
                     score += 6.0
-                    reasons.append("Lịch phát trong hôm nay")
+                    reasons.append("Lịch phát trong 24 giờ tới")
                 else:
                     reasons.append("Lịch sắp phát")
 

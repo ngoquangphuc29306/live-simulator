@@ -244,6 +244,10 @@ def present(task: dict, state: dict) -> dict:
     return shown
 
 
+class AccountSelection(BaseModel):
+    account_id: str = Field(alias="accountId")
+
+
 class RequestDraft(BaseModel):
     """What the model may extract from the free text (B4); everything else comes from the form."""
     buyer_facts: list[BuyerFact] = Field(default_factory=list)
@@ -323,7 +327,7 @@ class SpeechBody(BaseModel):
 
 
 class CancelBody(BaseModel):
-    reason: str = Field(default="Người dùng huỷ trên LiveHunt Console", max_length=300)
+    reason: str = Field(default="Người dùng huỷ trên Mo:Live", max_length=300)
 
 
 def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exchange=None, platform=None,
@@ -354,7 +358,7 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
                 await shutdown_fn()
             await db.close()
 
-    app = FastAPI(title="LiveHunt Console", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app = FastAPI(title="Mo:Live", lifespan=lifespan, docs_url=None, redoc_url=None)
 
     origins = [o.strip().rstrip("/") for o in settings.allowed_embed_origins.split(",") if o.strip()]
     if web_url.startswith(("http://", "https://")) and web_url not in origins:
@@ -415,7 +419,11 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             key = cipher.decrypt(raw.encode(), ttl=SESSION_SECONDS).decode()
         except InvalidToken:
             raise ApiError(401, "NOT_CONNECTED", "Chưa kết nối với nền tảng") from None
-        return await grant_from_key(key)
+        grant = await grant_from_key(key)
+        expected_account = request.headers.get("x-livehunt-account")
+        if expected_account and expected_account != grant.account_id:
+            raise ApiError(409, "ACCOUNT_CHANGED", "Tài khoản đã thay đổi. Hãy tải lại trang.")
+        return grant
 
     def client_for(grant: Grant):
         return platform(cipher.decrypt(grant.token_enc.encode()).decode())
@@ -441,19 +449,86 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
     def cookie(response, name: str, value: str, max_age: int):
         response.set_cookie(name, value, max_age=max_age, httponly=True, secure=True, samesite="lax")
 
+    def saved_accounts(request: Request) -> dict[str, str]:
+        raw = request.cookies.get("buyer_sessions", "")
+        try:
+            data = cipher.decrypt(raw.encode(), ttl=SESSION_SECONDS)
+            if not data.startswith(b"buyer-sessions:"):
+                return {}
+            return json.loads(data.removeprefix(b"buyer-sessions:"))
+        except InvalidToken:
+            return {}
+
+    def remember(response, accounts, grant, token):
+        accounts.pop(grant.account_id, None)
+        accounts[grant.account_id] = token
+        # Keep the encrypted HttpOnly cookie below the browser's per-cookie size limit.
+        recent = dict(list(accounts.items())[-5:])
+        value = cipher.encrypt(b"buyer-sessions:" + json.dumps(recent).encode()).decode()
+        cookie(response, "buyer_sessions", value, SESSION_SECONDS)
+
+    @app.get("/api/v1/auth/accounts")
+    async def list_accounts(request: Request):
+        active = await current_grant(request)
+        accounts = saved_accounts(request)
+        other_ids = [key for key in reversed(accounts) if key != active.account_id] if active.account_id in accounts else []
+        return JSONResponse({"accounts": other_ids},
+                            headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/auth/accounts")
+    async def add_account(request: Request):
+        active = await current_grant(request)
+        # Only a first-party browser session can opt into remembering its current buyer.
+        token = request.cookies.get("session", "")
+        try:
+            key = cipher.decrypt(token.encode(), ttl=SESSION_SECONDS).decode()
+        except InvalidToken:
+            key = ""
+        if key != session_key(active) and not (key == active.id and not active.session_version):
+            raise ApiError(401, "NOT_CONNECTED", "Hãy mở Mo:Live trong trình duyệt để thêm tài khoản")
+        response = JSONResponse({"connectUrl": "/api/connect/start?mode=add-account"})
+        accounts = saved_accounts(request)
+        remember(response, accounts if active.account_id in accounts else {}, active, token)
+        return response
+
+    @app.post("/api/v1/auth/switch")
+    async def switch_account(body: AccountSelection, request: Request):
+        active = await current_grant(request)
+        accounts = saved_accounts(request)
+        token = accounts.get(body.account_id, "")
+        try:
+            key = cipher.decrypt(token.encode(), ttl=SESSION_SECONDS).decode()
+        except InvalidToken:
+            raise ApiError(401, "NOT_CONNECTED", "Hãy đăng nhập lại tài khoản này") from None
+        target = await grant_from_key(key)
+        if target.account_id != body.account_id or active.account_id not in accounts:
+            raise ApiError(401, "NOT_CONNECTED", "Hãy đăng nhập lại tài khoản này")
+        client = client_for(target)
+        try:
+            verify = getattr(client, "get_me", None)
+            if verify is not None:
+                await verify()
+        finally:
+            await client.aclose()
+        response = JSONResponse({"accountId": target.account_id})
+        cookie(response, "session", token, SESSION_SECONDS)
+        return response
+
     @app.post("/api/v1/auth/logout")
     async def logout(request: Request):
         async with db.start_lock:
             try:
                 grant = await local_grant(request)
-            except ApiError:
+            except ApiError as error:
+                if error.status != 401:
+                    raise
                 pass  # Idempotent logout also clears the cookie after expiry.
             else:
                 async with db.session.begin() as s:
                     stored = await s.get(Grant, grant.id)
                     stored.session_version = (stored.session_version or 0) + 1
         response = JSONResponse({"connected": False})
-        for name in ("session", "connect_state", "connect_mode"):
+        for name in ("session", "connect_state", "connect_mode", "buyer_sessions"):
             response.delete_cookie(name, secure=True, httponly=True, samesite="lax")
         return response
 
@@ -484,7 +559,8 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
 
     @app.get("/api/connect/start")
     async def connect_start(mode: str = "", reauthorize: str = ""):
-        state = ("r." if reauthorize else "") + secrets.token_urlsafe(24)
+        prefix = "r." if reauthorize else "a." if mode == "add-account" else ""
+        state = prefix + secrets.token_urlsafe(24)
         params = {"app": settings.agent_client_id, "state": state}
         if reauthorize:
             grant = await grant_from_key(reauth_key(reauthorize))
@@ -492,7 +568,10 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             params.update(accountId=grant.account_id, scopes=",".join(grant.scopes),
                           limits=json.dumps(grant.limits, separators=(",", ":")))
         query = urlencode(params)
-        response = RedirectResponse(f"{web_url}/connect-agent?{query}", status_code=303)
+        path = f"/connect-agent?{query}"
+        if state.startswith("a."):
+            path = "/authentication/login?" + urlencode({"redirect": path})
+        response = RedirectResponse(f"{web_url}{path}", status_code=303)
         cookie(response, "connect_state", state, 600)
         if mode == "popup":
             cookie(response, "connect_mode", reauthorize or "popup", 600)
@@ -542,15 +621,20 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             # Same-origin postMessage back to the LiveHunt iframe opener; host platform never sees sessionToken.
             payload_json = json.dumps({"type": "livehunt:connected", "sessionToken": session_token})
             html = (
-                "<!doctype html><html lang='vi'><head><meta charset='utf-8'><title>Đã kết nối LiveHunt</title></head>"
+                "<!doctype html><html lang='vi'><head><meta charset='utf-8'><title>Đã kết nối Mo:Live</title></head>"
                 "<body style='font-family:system-ui;padding:24px;text-align:center'>"
-                "<p>✅ Đã kết nối tài khoản với LiveHunt Agent! Cửa sổ này sẽ tự đóng...</p>"
+                "<p>✅ Đã kết nối tài khoản với Mo:Live! Cửa sổ này sẽ tự đóng...</p>"
                 f"<script>try{{if(window.opener){{window.opener.postMessage({payload_json}, window.location.origin);}}}}catch(e){{}}setTimeout(function(){{window.close();}},300);</script>"
                 "</body></html>"
             )
             response = HTMLResponse(html)
         else:
             response = RedirectResponse("/", status_code=303)
+        accounts = saved_accounts(request)
+        if (state.startswith("a.") and accounts) or (previous and grant.account_id in accounts):
+            remember(response, accounts, grant, session_token)
+        elif not previous:
+            response.delete_cookie("buyer_sessions", secure=True, httponly=True, samesite="lax")
         cookie(response, "session", session_token, SESSION_SECONDS)
         response.delete_cookie("connect_state")
         response.delete_cookie("connect_mode")
@@ -840,7 +924,7 @@ def create_app(settings: Settings, db: Database, runtime: ConsoleRuntime, *, exc
             result = await client.cancel_order(
                 order_id,
                 f"cancel:{order_id}",
-                reason=(body.reason if body else "Người dùng huỷ trên LiveHunt Console"),
+                reason=(body.reason if body else "Người dùng huỷ trên Mo:Live"),
             )
         finally:
             await client.aclose()

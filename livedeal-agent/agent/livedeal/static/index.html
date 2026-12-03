@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LiveHunt | Nhiệm vụ mua sắm</title>
-  <link rel="icon" href="/static/livehunt-icon.svg" type="image/svg+xml">
+  <title>Mo:Live, Nhiệm vụ mua sắm</title>
+  <link rel="icon" href="/static/mo-live-mark.svg" type="image/svg+xml">
   <style>
     :root { --momo: #a50064; --soft: #fdf0f7; }
     * { box-sizing: border-box; }
     body { margin: 0; font: 15px/1.5 system-ui, sans-serif; color: #1f1f1f; background: #f7f7f8; }
-    header { background: var(--momo); color: #fff; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    header { background: white; border-bottom: 1px solid #e5dfe4; color: #241f24; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
     main { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; gap: 16px; padding: 16px; max-width: 1100px; margin: 0 auto; }
     @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
     section { background: #fff; border-radius: 12px; padding: 16px; }
@@ -35,14 +35,14 @@
 </head>
 <body>
   <header>
-    <strong><img src="/static/livehunt-icon.svg" width="28" height="28" alt="" style="vertical-align:middle"> LiveHunt</strong>
+    <strong><img src="/static/mo-live.svg" width="106" height="32" alt="Mo:Live" style="vertical-align:middle"></strong>
     <span id="account">Chưa kết nối</span>
   </header>
 
   <main id="connect" hidden>
     <section style="grid-column: 1 / -1">
       <h2>Kết nối với nền tảng livestream</h2>
-      <p>Cho phép LiveHunt xem live, hỏi shop và đặt đơn COD trong giới hạn bạn chọn. Bạn thu hồi được bất cứ lúc nào.</p>
+      <p>Cho phép Mo:Live xem live, hỏi shop và đặt đơn COD trong giới hạn bạn chọn. Bạn thu hồi được bất cứ lúc nào.</p>
       <p id="connect-error" class="notice" role="alert" hidden>Kết nối chưa thành công. Bấm kết nối để thử lại.</p>
       <a class="button" href="/api/connect/start">Kết nối tài khoản</a>
     </section>

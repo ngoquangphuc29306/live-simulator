@@ -22,13 +22,13 @@ export function Footer() {
           <div className="lg:col-span-1">
             <div className="flex items-center space-x-3 mb-6">
               <Image
-                src="/logo2 .png"
-                alt="Stream Card Logo"
+                src="/livehunt-icon.svg"
+                alt="LiveHunt"
                 width={96}
                 height={96}
                 className="w-10 h-10 object-contain"
               />
-              <h2 className="text-2xl font-bold text-momo-light ">StreamCard</h2>
+              <h2 className="text-2xl font-bold text-momo-light ">LiveHunt</h2>
             </div>
             <p className="text-gray-300 leading-relaxed mb-6">
               Nền tảng livestream bán hàng hiện đại, kết nối người mua và người
@@ -181,7 +181,7 @@ export function Footer() {
         <div className="px-6 md:px-12 lg:px-24 py-6">
           <div className="max-w-7xl mx-auto flex flex-col md:flex-row justify-between items-center space-y-4 md:space-y-0">
             <div className="text-gray-400 text-sm">
-              © {new Date().getFullYear()} StreamCard. All rights reserved.
+              © {new Date().getFullYear()} LiveHunt. All rights reserved.
             </div>
             <div className="flex items-center space-x-6 text-sm text-gray-400">
               <a href="#" className="hover:text-momo-light  transition-colors">

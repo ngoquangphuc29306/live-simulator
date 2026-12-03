@@ -138,6 +138,6 @@ export default function LiveHuntEmbed() {
   }, [pathname]);
 
   return failed && !isConnectPopup ? <div role="alert" className="fixed bottom-4 right-4 z-50 rounded-lg border bg-white p-3 text-sm shadow">
-    Chưa kết nối được LiveHunt. <button className="font-semibold text-momo" onClick={() => { setFailed(false); setRetry(n => n+1); }}>Thử lại</button>
+    Chưa kết nối được Mo:Live. <button className="font-semibold text-momo" onClick={() => { setFailed(false); setRetry(n => n+1); }}>Thử lại</button>
   </div> : null;
 }

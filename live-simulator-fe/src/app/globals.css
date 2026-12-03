@@ -272,7 +272,9 @@ video.lk-video {
   scrollbar-width: none;
 }
 
-/* the logo asset is lime; every place it appears now sits on pink */
-img[src*="logo2"] {
-  filter: brightness(0) invert(1);
+/* Keep the platform mark legible on the live and studio headers. */
+img[src="/livehunt-icon.svg"] {
+  background: #fff;
+  border-radius: 20%;
+  padding: 3px;
 }

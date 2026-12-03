@@ -1,26 +1,24 @@
 "use client";
-import React, { useState } from "react";
+import React from "react";
 import LoginForm from "../../components/LoginForm";
 import Image from "next/image";
 import Link from "next/link";
 import { motion } from "framer-motion";
 
 function LoginPage() {
-  const [showForm, setShowForm] = useState(false);
 
   return (
-    <div className="relative w-full h-screen overflow-hidden flex">
+    <div className="relative flex h-full w-full overflow-y-auto">
       <motion.div
-        className="h-full bg-white/30 rounded-r-[22%]  flex flex-col justify-center items-center px-10 z-20"
+        className="hidden h-full md:flex bg-white/30 rounded-r-[22%] flex-col justify-center items-center px-10 z-20"
         initial={{ x: "110%" }}
         animate={{ x: 0 }}
         transition={{ duration: 0.8 }}
         style={{ width: "50%" }}
-        onAnimationComplete={() => setShowForm(true)}
       >
         <Link href="/home">
           <div className="w-36 h-36 mb-6 cursor-pointer">
-            <Image src="/logo2 .png" alt="Logo" width={250} height={250} priority />
+            <Image src="/livehunt-icon.svg" alt="LiveHunt" width={250} height={250} priority />
           </div>
         </Link>
         <h1 className="text-white text-4xl font-bold mb-8">LiveHunt</h1>
@@ -34,17 +32,15 @@ function LoginPage() {
         </Link>
       </motion.div>
 
-      <div className="w-1/2 h-full flex items-center justify-center relative z-10">
-        {showForm && (
+      <div className="w-full md:w-1/2 min-h-full flex items-center justify-center relative z-10">
           <motion.div
-            className="w-[80%] max-w-lg p-10"
+            className="my-auto w-full max-w-lg px-4 py-5 lg:p-8"
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.5 }}
           >
             <LoginForm />
           </motion.div>
-        )}
       </div>
     </div>
   );

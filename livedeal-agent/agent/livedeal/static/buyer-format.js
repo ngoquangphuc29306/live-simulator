@@ -19,7 +19,7 @@ const LiveHuntFormat = (() => {
   ]);
 
   const reasonLabels = new Set([
-    "Đang phát trực tiếp", "Sắp lên sóng trong 2 giờ tới", "Lịch phát trong hôm nay",
+    "Đang phát trực tiếp", "Sắp lên sóng trong 2 giờ tới", "Lịch phát trong 24 giờ tới",
     "Lịch sắp phát", "Khớp chủ đề bạn tìm", "Đang mở bán trực tiếp", "Trong lịch live sắp phát",
     "Đang ghim trên live", "Trong tầm giá quen thuộc", "Giá niêm yết trong mức yêu cầu",
     "Giá hiện tại vượt mức yêu cầu · chờ deal đủ điều kiện", "Gần ngân sách (chờ mã giảm giá)", "Bạn đã mua gần đây",

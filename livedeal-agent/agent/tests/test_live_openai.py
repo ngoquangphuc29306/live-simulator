@@ -33,9 +33,9 @@ pytestmark = [
 @pytest.mark.parametrize("trial", range(3))
 @pytest.mark.parametrize("category,product,public,utterance", [
     ("reliure", "Presse de reliure", "Je relie des carnets à dos cousu.",
-     "Ana, quelle couleur as-tu choisie ? LiveDeal, pour ta part, quel genre de reliure pratiques-tu ?"),
+     "Ana, quelle couleur as-tu choisie ? Mo:Live, pour ta part, quel genre de reliure pratiques-tu ?"),
     ("grabado", "Tórculo portátil", "Uso papel de algodón.",
-     "Luisa, ¿cuántas copias quieres? Y tú, LiveDeal, ¿con qué papel trabajas?"),
+     "Luisa, ¿cuántas copias quieres? Y tú, Mo:Live, ¿con qué papel trabajas?"),
 ])
 async def test_live_mixed_audience_to_grounded_reply(category, product, public, utterance, trial):
     from livedeal.buyer_context import buyer_statement
@@ -215,8 +215,8 @@ async def test_live_seller_counter_question_refers_to_agent():
     turn = await understand_seller_turn(
         _real_gateway(),
         "Agent vừa hỏi: Shop cho mình hỏi riêng mẫu AF-500 ạ. "
-        "Tên agent là LiveDeal, tên sản phẩm trong giỏ là AF-500.",
-        _speech("Bạn LiveDeal ơi, ý bạn là chiếc đang trên tay chị đấy hả?"),
+        "Tên agent là Mo:Live, tên sản phẩm trong giỏ là AF-500.",
+        _speech("Bạn Mo:Live ơi, ý bạn là chiếc đang trên tay chị đấy hả?"),
     )
     assert turn is not None
     assert turn.addressee == "agent"
@@ -225,9 +225,9 @@ async def test_live_seller_counter_question_refers_to_agent():
 
 @pytest.mark.parametrize("category,product,fact,question", [
     ("musique", "Pédale de sustain", "Je joue debout sur un sol en bois.",
-     "LiveDeal, sur quel genre de sol allez-vous utiliser cette pédale ?"),
+     "Mo:Live, sur quel genre de sol allez-vous utiliser cette pédale ?"),
     ("papeterie", "Carnet à dessin", "Mình vẽ bằng mực cồn.",
-     "LiveDeal ơi, em định dùng chất liệu gì để đi nét trên giấy?"),
+     "Mo:Live ơi, em định dùng chất liệu gì để đi nét trên giấy?"),
 ])
 async def test_live_unseen_seller_information_request(category, product, fact, question):
     from livedeal.buyer_context import buyer_statement

@@ -37,7 +37,7 @@ def test_workspace(browser, embed):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     messages = [{
-        "id": 1, "role": "assistant", "text": "Xin chào! Mình là **LiveHunt Agent**.",
+        "id": 1, "role": "assistant", "text": "Xin chào! Mình là **Mo:Live**.",
         "cards": [{"type": "product_card", "name": "Nồi AF-500", "price": 1500000,
                    "stock": 3, "attributes": {"capacity_liter": 5.5, "warranty_months": 12,
                    "material": "Inox", "internal_vendor_id": "secret-id", "color": {"raw": "internal"},
@@ -47,7 +47,10 @@ def test_workspace(browser, embed):
                    "reasons": ["Nội dung tự do", "debug_score", "Đang phát trực tiếp"]}],
     }]
 
+    active_buyer = "sample-buyer"
+
     def route(request):
+        nonlocal active_buyer
         path = urlsplit(request.request.url).path
         if path == "/host":
             return request.fulfill(content_type="text/html", body=(
@@ -58,7 +61,13 @@ def test_workspace(browser, embed):
         if path.startswith("/static/"):
             return request.fulfill(path=STATIC / Path(path).name)
         if path == "/api/v1/auth/status":
-            return request.fulfill(json={"connected": True, "accountId": "sample-buyer", "hasDefaultAddress": True})
+            return request.fulfill(json={"connected": True, "accountId": active_buyer, "hasDefaultAddress": True})
+        if path == "/api/v1/auth/accounts":
+            return request.fulfill(json={"accounts": ["second-buyer"]})
+        if path == "/api/v1/auth/switch":
+            assert request.request.post_data_json == {"accountId": "second-buyer"}
+            active_buyer = "second-buyer"
+            return request.fulfill(json={"accountId": active_buyer})
         if path == "/api/v1/chat/sessions":
             return request.fulfill(json={"sessionId": "sample", "messages": messages})
         if path.endswith("/stream"):
@@ -72,14 +81,17 @@ def test_workspace(browser, embed):
         page.goto("http://livehunt.test/host" if embed else "http://livehunt.test/")
         ui = page.frame_locator("iframe") if embed else page
         expect = pw.expect
-        expect(ui.locator("#messages .bubble")).to_have_text("Xin chào! Mình là LiveHunt Agent.")
-        expect(ui.locator(".brand-title")).to_have_text("LiveHunt")
+        expect(ui.locator("#messages .bubble")).to_have_text("Xin chào! Mình là Mo:Live.")
+        expect(ui.locator(".brand-wordmark")).to_have_attribute("alt", "Mo:Live")
         expect(ui.locator("#reset-btn")).to_have_text("Đặt lại yêu cầu mua sắm")
         ui.locator("#account-menu summary").click()
         expect(ui.locator("#account-identity")).to_contain_text("sample-buyer")
         expect(ui.locator("#conn-text")).to_be_visible()
         ui.locator("#account-menu summary").click()
-        expect(ui.locator(".brand-mark").first).to_have_js_property("naturalWidth", 32)
+        expect(ui.locator(".brand-wordmark")).to_have_js_property("naturalWidth", 451)
+        avatar = ui.locator(".msg-avatar").first
+        expect(avatar).to_have_js_property("naturalWidth", 320)
+        expect(avatar).to_have_css("border-radius", "50%")
         expect(ui.locator(".card-row").first.locator(".tag-row .tag")).to_have_text([
             "Giá hiện tại vượt mức yêu cầu · chờ deal đủ điều kiện", "Đang ghim trên live", "Dung tích: 5,5 lít", "Bảo hành: 12 tháng", "Chất liệu: Inox"])
         expect(ui.locator(".card-row").nth(1).locator(".tag-row .tag")).to_have_text(["Đang phát trực tiếp"])
@@ -101,6 +113,16 @@ def test_workspace(browser, embed):
         expect(control).to_have_attribute("aria-expanded", "false")
         expect(ui.locator("#side-pane")).to_be_hidden()
         expect(ui.locator("#composer")).to_be_visible()
+        ui.locator("#account-menu summary").click()
+        if embed:
+            expect(ui.locator("#switch-account")).to_have_text("Đổi tài khoản trên nền tảng")
+            expect(ui.locator("#saved-accounts button")).to_have_count(0)
+        else:
+            ui.get_by_role("button", name="Khách hàng second-buyer").click()
+            ui.locator("#account-menu summary").click()
+            expect(ui.locator("#account-identity")).to_have_text("Khách hàng second-buyer")
+        ui.locator("#account-menu summary").press("Escape")
+        expect(ui.locator("#account-identity")).to_be_hidden()
         assert not errors
     finally:
         context.close()

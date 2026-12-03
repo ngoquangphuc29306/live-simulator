@@ -17,6 +17,8 @@
         display: flex; align-items: center; justify-content: center;
         font: 700 24px/1 system-ui, sans-serif; transition: transform .18s ease, box-shadow .18s ease;
       }
+      .lh-launcher img { width: 54px; height: 54px; max-width: none; border-radius: 50%; object-fit: cover; }
+      .lh-launcher { padding: 2px; }
       .lh-launcher:hover { transform: translateY(-2px) scale(1.05); box-shadow: 0 14px 32px rgba(165, 0, 100, .48); }
       .lh-panel {
         position: fixed; right: 20px; bottom: 158px; z-index: 2147483000;
@@ -95,7 +97,7 @@
       return this._request("DELETE", `/me/favorites/${encodeURIComponent(creatorId)}`);
     }
 
-    discoverLives({ status = "live,scheduled", q = "", favoriteOnly = false } = {}) {
+    discoverLives({ status = "live", q = "", favoriteOnly = false } = {}) {
       const params = new URLSearchParams({ status, favoriteOnly: String(favoriteOnly) });
       if (q) params.set("q", q);
       return this._request("GET", `/discovery/lives?${params.toString()}`);
@@ -145,22 +147,22 @@
     const launcher = document.createElement("button");
     launcher.type = "button";
     launcher.className = "lh-launcher";
-    launcher.setAttribute("aria-label", "Mở LiveHunt");
-    launcher.title = "LiveHunt — Trợ lý săn deal livestream";
+    launcher.setAttribute("aria-label", "Mở Mo:Live");
+    launcher.title = "Mo:Live, trợ lý săn deal livestream";
     const logo = document.createElement("img");
-    logo.src = agentUrl + "/static/livehunt-icon.svg";
+    logo.src = agentUrl + "/static/mo-live-avatar.webp";
     logo.alt = "";
-    logo.width = logo.height = 36;
+    logo.width = logo.height = 54;
     launcher.appendChild(logo);
 
     const panel = document.createElement("div");
     panel.className = "lh-panel" + (isOpen ? " lh-open" : "");
     panel.setAttribute("role", "dialog");
-    panel.setAttribute("aria-label", "Trợ lý LiveHunt");
+    panel.setAttribute("aria-label", "Trợ lý Mo:Live");
 
     const iframe = document.createElement("iframe");
     iframe.allow = "clipboard-write";
-    iframe.title = "LiveHunt";
+    iframe.title = "Mo:Live";
     panel.appendChild(iframe);
 
     function postToIframe(payload) {

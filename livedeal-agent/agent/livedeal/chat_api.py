@@ -430,7 +430,7 @@ def register_chat_routes(
 
     @app.get("/api/v1/discovery/lives", tags=["livehunt-chat"])
     async def discovery_lives(
-        status: str = "live,scheduled",
+        status: str = "live",
         q: str | None = None,
         favorite_only: bool = Query(default=False, alias="favoriteOnly"),
         grant: Grant = Depends(resolve_grant),

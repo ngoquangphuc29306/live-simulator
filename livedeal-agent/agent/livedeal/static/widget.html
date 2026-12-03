@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LiveHunt | Trợ lý mua sắm livestream</title>
-  <link rel="icon" href="/static/livehunt-icon.svg" type="image/svg+xml">
+  <title>Mo:Live, Trợ lý mua sắm livestream</title>
+  <link rel="icon" href="/static/mo-live-mark.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
@@ -15,43 +15,57 @@
     <!-- Single-line 56px Crisp Header -->
     <header class="topbar">
       <div class="brand">
-        <img class="brand-mark" src="/static/livehunt-icon.svg" alt="">
-        <span class="brand-title">LiveHunt</span>
+        <img class="brand-wordmark" src="/static/mo-live.svg" width="112" height="34" alt="Mo:Live">
       </div>
 
       <div class="topbar-right">
+        <a class="integration-link" href="/static/integration.html" target="_blank" rel="noopener">API &amp; Tích hợp</a>
         <details id="account-menu" hidden>
           <summary>Tài khoản</summary>
-          <div class="account-actions">
-            <strong id="account-identity"></strong>
+          <div class="account-actions" role="region" aria-label="Quản lý tài khoản">
+            <div class="account-title"><h2>Tài khoản</h2><button id="account-close" type="button" aria-label="Đóng bảng tài khoản">×</button></div>
+            <div class="account-heading">
+              <img src="/static/mo-live-mark.svg" width="36" height="36" alt="">
+              <span>Đang sử dụng</span>
+              <strong id="account-identity"></strong>
+            </div>
             <div id="conn-indicator" class="conn-indicator is-idle" aria-live="polite">
-          <span class="status-sq" aria-hidden="true"></span>
-          <button type="button" id="conn-text" title="Chỉnh hạn mức kết nối" disabled>Đang kiểm tra kết nối</button>
-        </div>
-            <button type="button" id="switch-account">Đổi tài khoản</button>
-            <button type="button" id="sign-out">Đăng xuất</button>
-            <button type="button" id="revoke-access">Quản lý và thu hồi quyền</button>
+              <span class="status-sq" aria-hidden="true"></span>
+              <button type="button" id="conn-text" title="Chỉnh hạn mức kết nối" disabled>Đang kiểm tra kết nối</button>
+            </div>
+            <div class="account-group">
+              <strong id="switch-heading">Chuyển tài khoản</strong>
+              <div id="saved-accounts" aria-labelledby="switch-heading"></div>
+              <button type="button" id="switch-account">Thêm tài khoản khác</button>
+              <p id="switch-note">Tài khoản đã thêm có thể mở nhanh trên trình duyệt này.</p>
+              <p id="switch-error" role="alert" hidden></p>
+            </div>
+            <div class="account-group account-tools">
+              <button id="reset-btn" type="button" hidden>Đặt lại yêu cầu mua sắm</button>
+              <button type="button" id="revoke-access">Quản lý và thu hồi quyền</button>
+              <button type="button" id="sign-out">Đăng xuất</button>
+            </div>
           </div>
         </details>
-        <button id="reset-btn" type="button" class="btn ghost sm" hidden>Đặt lại yêu cầu mua sắm</button>
         <button id="close-embed" type="button" class="icon-btn" title="Đóng" hidden>✕</button>
       </div>
     </header>
     <nav class="panel-nav" aria-label="Công cụ mua sắm">
-      <button id="toggle-sdk-btn" class="drawer-tab" type="button" aria-controls="sdk-panel" aria-expanded="false" hidden>Tiến trình mua sắm</button>
+      <button id="toggle-sdk-btn" class="drawer-tab" type="button" aria-controls="sdk-panel" aria-expanded="false" hidden>Tiến trình</button>
       <button id="toggle-orders-btn" class="drawer-tab" type="button" aria-controls="orders-panel" aria-expanded="false" hidden>
         Giỏ &amp; Đơn <span id="orders-toggle-count" class="tab-count">0</span>
       </button>
+      <button id="toggle-profile-btn" class="drawer-tab" type="button" aria-controls="profile-panel" aria-expanded="false" hidden>Cá nhân hóa</button>
       <button id="toggle-koc-btn" class="drawer-tab" type="button" aria-controls="koc-panel" aria-expanded="false" hidden>
-        Cá nhân hóa <span id="koc-toggle-count" class="tab-count">0</span>
+        KOL/KOC <span id="koc-toggle-count" class="tab-count">0</span>
       </button>
     </nav>
 
     <!-- Connect Screen (when unauthenticated) -->
     <section id="connect-view" class="connect-view" hidden>
       <div class="connect-box">
-        <h1>Kết nối Live Simulator để bắt đầu săn deal</h1>
-        <p>Cho phép LiveHunt theo dõi phiên live, nghe báo giá và chuẩn bị đơn trong hạn mức bạn chọn.</p>
+        <h1>Kết nối LiveHunt để bắt đầu săn deal</h1>
+        <p>Cho phép Mo:Live theo dõi phiên live, nghe báo giá và chuẩn bị đơn trong hạn mức bạn chọn.</p>
         <p id="connect-err" class="alert" role="alert" hidden>Kết nối chưa thành công, vui lòng thử lại.</p>
         <div class="connect-actions">
           <button id="connect-btn" type="button" class="btn primary lg">Kết nối tài khoản nền tảng</button>
@@ -78,7 +92,7 @@
           <div class="composer-inner">
             <div id="quick-bar" class="quick-bar" aria-label="Câu lệnh gợi ý nhanh">
               <button id="quick-stop-pill" type="button" class="quick-chip danger" hidden>Ngưng săn deal</button>
-              <button id="quick-pref-chip" type="button" class="quick-chip" data-prompt="Nồi chiên không dầu ít nhất 5 lít dưới 1,5 triệu">Nồi chiên ≥ 5L dưới 1,5tr</button>
+              <button id="quick-pref-chip" type="button" class="quick-chip" hidden></button>
               <button type="button" class="quick-chip" data-action="discover_lives">Live đang phát</button>
               <button type="button" class="quick-chip" data-action="discover_products">Gợi ý deal hợp gu</button>
             </div>
@@ -92,7 +106,7 @@
       </main>
 
       <!-- RIGHT COLUMN (35%, separated by 1px hairline, toggleable between SDK Inspector and KOC Picker) -->
-      <aside id="side-pane" class="side-pane" aria-label="Công cụ LiveHunt">
+      <aside id="side-pane" class="side-pane" aria-label="Công cụ Mo:Live">
 
         <!-- PANEL A: SDK Context + Real-time Log Streaming -->
         <div id="sdk-panel" class="drawer-panel">
@@ -172,8 +186,8 @@
           </section>
         </div>
 
-        <!-- PANEL C: Buyer Personalization Profile + KOL/KOC Favorites Selector -->
-        <div id="koc-panel" class="drawer-panel" hidden>
+        <!-- Buyer preferences -->
+        <div id="profile-panel" class="drawer-panel" hidden>
           <section class="profile-section">
             <div class="section-head">
               <h2 class="section-title">Hồ sơ mua sắm cá nhân</h2>
@@ -229,7 +243,10 @@
             </div>
           </section>
 
+        </div>
+        <div id="koc-panel" class="drawer-panel" hidden>
           <div class="koc-head">
+            <h2>KOL/KOC yêu thích</h2>
             <div class="koc-desc">KOL/KOC yêu thích được ưu tiên đề xuất lịch live và deal khớp nhu cầu.</div>
             <div class="koc-filter-row">
               <input id="creator-q" type="search" placeholder="Lọc theo tên KOC hoặc Brand..." aria-label="Lọc KOC hoặc Brand">
@@ -247,9 +264,9 @@
     <div class="modal-sheet">
       <div class="modal-head">
         <div class="modal-brand">
-          <img class="brand-mark sm" src="/static/livehunt-icon.svg" alt="">
+          <img class="msg-avatar" src="/static/mo-live-avatar.webp" alt="">
           <div>
-            <div class="modal-kicker">LiveHunt</div>
+            <div class="modal-kicker">Mo:Live</div>
             <h3 id="checkout-title" class="modal-title">Xác nhận thanh toán</h3>
           </div>
         </div>

@@ -4,7 +4,7 @@
 
 Mở hai đường dẫn trong `scripts/demo-accounts.local.txt` của stack nền tảng bằng hai hồ sơ trình duyệt. Đăng nhập seller ở trang studio và buyer ở trang live. Studio chỉ mở thiết bị khi seller bấm **Bật mic** hoặc **Bật camera**. Chọn đầu vào, kiểm tra trạng thái phát và mức âm trước khi nói.
 
-Buyer mở **Giao việc cho LiveHunt**, nhập yêu cầu rồi duyệt điều kiện mua, hạn mức và phương thức thanh toán. Có thể rời trang live và mở lại LiveHunt để xem nhiệm vụ hoặc đơn đã tạo. Seller ghim sản phẩm ở cột trái và dùng **Tung mã** để chọn voucher hiện có của shop.
+Buyer mở **Giao việc cho Mo:Live**, nhập yêu cầu rồi duyệt điều kiện mua, hạn mức và phương thức thanh toán. Có thể rời trang live và mở lại Mo:Live để xem nhiệm vụ hoặc đơn đã tạo. Seller ghim sản phẩm ở cột trái và dùng **Tung mã** để chọn voucher hiện có của shop.
 
 ### Khởi động lại môi trường Windows
 
