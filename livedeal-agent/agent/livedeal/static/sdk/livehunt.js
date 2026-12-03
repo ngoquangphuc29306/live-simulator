@@ -145,18 +145,22 @@
     const launcher = document.createElement("button");
     launcher.type = "button";
     launcher.className = "lh-launcher";
-    launcher.setAttribute("aria-label", "Mở LiveHunt AI Agent");
+    launcher.setAttribute("aria-label", "Mở LiveHunt");
     launcher.title = "LiveHunt — Trợ lý săn deal livestream";
-    launcher.textContent = "🤖";
+    const logo = document.createElement("img");
+    logo.src = agentUrl + "/static/livehunt-icon.svg";
+    logo.alt = "";
+    logo.width = logo.height = 36;
+    launcher.appendChild(logo);
 
     const panel = document.createElement("div");
     panel.className = "lh-panel" + (isOpen ? " lh-open" : "");
     panel.setAttribute("role", "dialog");
-    panel.setAttribute("aria-label", "LiveHunt AI Chatbot");
+    panel.setAttribute("aria-label", "Trợ lý LiveHunt");
 
     const iframe = document.createElement("iframe");
     iframe.allow = "clipboard-write";
-    iframe.title = "LiveHunt AI Agent";
+    iframe.title = "LiveHunt";
     panel.appendChild(iframe);
 
     function postToIframe(payload) {
@@ -167,7 +171,9 @@
     function ensureIframe() {
       if (iframeLoaded) return;
       iframeLoaded = true;
-      iframe.src = `${agentUrl}/widget?mode=embed`;
+      const query = new URLSearchParams({mode: "embed"});
+      if (options.accountId) query.set("account", options.accountId);
+      iframe.src = agentUrl + "/widget?" + query;
       iframe.addEventListener("load", () => {
         postToIframe({ type: "livehunt:context", context: currentContext });
       });
@@ -177,18 +183,20 @@
       isOpen = Boolean(next);
       if (isOpen) ensureIframe();
       panel.classList.toggle("lh-open", isOpen);
-      launcher.textContent = isOpen ? "✕" : "🤖";
+      launcher.replaceChildren(isOpen ? "✕" : logo);
       if (isOpen) postToIframe({ type: "livehunt:context", context: currentContext });
     }
 
     launcher.addEventListener("click", () => setOpen(!isOpen));
 
     function onWindowMessage(event) {
-      if (event.origin !== agentOrigin) return;
+      if (event.origin !== agentOrigin || event.source !== iframe.contentWindow) return;
       const msg = event.data;
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "livehunt:ready") {
         postToIframe({ type: "livehunt:context", context: currentContext });
+      } else if (msg.type === "livehunt:logout") {
+        options.onLogout?.();
       } else if (msg.type === "livehunt:close") {
         setOpen(false);
       } else if (msg.type === "livehunt:navigate" && typeof msg.path === "string") {
@@ -213,6 +221,20 @@
         currentContext = Object.assign({}, ctx || {});
         if (iframeLoaded) postToIframe({ type: "livehunt:context", context: currentContext });
       },
+      logout: () => new Promise((resolve, reject) => {
+        panel.classList.remove("lh-open");
+        launcher.disabled = true;
+        if (!iframeLoaded || !iframe.contentWindow) return resolve();
+        const channel = new MessageChannel();
+        const done = (ok) => {
+          clearTimeout(timer);
+          channel.port1.close();
+          if (ok) resolve(); else reject(new Error("Logout not confirmed"));
+        };
+        const timer = setTimeout(() => done(false), 3500);
+        channel.port1.onmessage = event => done(event.data === true);
+        iframe.contentWindow.postMessage({type: "livehunt:end-session"}, agentOrigin, [channel.port2]);
+      }),
       destroy: () => {
         window.removeEventListener("message", onWindowMessage);
         panel.remove();

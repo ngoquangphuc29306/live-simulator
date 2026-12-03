@@ -672,6 +672,7 @@ def _shopping_guard(state: dict[str, Any], *, now: datetime | None = None) -> De
             and not ev.missing
             and all(v == "PASS" for v in ev.specs.values())
             and ev.budget == "FAIL"
+            and not {"OVER_UNIT_PRICE", "UNIT_PRICE_UNVERIFIED"}.intersection(ev.reasons)
         ]
         if over_budget_items:
             if task.interactive_mode:

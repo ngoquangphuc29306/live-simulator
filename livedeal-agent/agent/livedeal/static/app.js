@@ -51,8 +51,9 @@ function render() {
   $('empty').hidden = true
   $('task').hidden = false
   $('status').textContent = `· ${STATUS[status] || status}`
+  const specs = (view.spec_labels || []).map(LiveHuntFormat.condition).filter(Boolean)
   $('summary').textContent = `“${task.text}” — tối đa ${money(task.hard.maxTotalVnd)}, số lượng ${task.quantity}` +
-    (view.spec_labels?.length ? ` · ${view.spec_labels.join(', ')}` : '')
+    (specs.length ? ` · ${specs.join(', ')}` : '')
   $('clarifications').replaceChildren(...task.clarifications.map(listItem))
   $('open-live').href = /^https?:\/\//.test(task.liveUrl) ? task.liveUrl : '#'
   $('start').hidden = status !== 'DRAFT'
@@ -60,7 +61,10 @@ function render() {
   $('stop').hidden = status === 'DRAFT' || FINISHED.includes(status)
   $('cancel-order').hidden = status !== 'ORDERED' || !view.order?.order_id
 
-  const conditions = Object.entries(view.evaluation || {}).map(([key, verdict]) => `${key} ${VERDICT[verdict] || verdict}`)
+  const conditions = Object.entries(view.evaluation || {}).flatMap(([key, verdict]) => {
+    const label = LiveHuntFormat.condition(key)
+    return label ? [`${label} ${VERDICT[verdict] || '⏳'}`] : []
+  })
   $('conditions').textContent = [view.candidate && `Ứng viên: ${view.candidate}`, conditions.join(' · ')].filter(Boolean).join(' — ')
 
   const facts = view.task?.buyerFacts || []
@@ -148,7 +152,7 @@ function listen() {
   source.onmessage = (message) => {
     const entry = JSON.parse(message.data)
     const time = new Date(entry.at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-    const item = listItem(entry.text)
+    const item = listItem(LiveHuntFormat.timeline(entry.text))
     item.prepend(Object.assign(document.createElement('time'), { textContent: `${time} `, dateTime: entry.at }))
     $('timeline').append(item)
     item.scrollIntoView({ block: 'nearest' })

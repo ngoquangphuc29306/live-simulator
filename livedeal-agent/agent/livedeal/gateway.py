@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from livedeal.constraints import _words
+from livedeal.constraints import _words, unit_price_failure
 from livedeal.attribute_registry import ATTRIBUTES
 from livedeal.context import build_dialogue_context
 from livedeal.llm import LlmCallMeter, LlmProtocol, call_llm_json
@@ -674,6 +674,8 @@ class ToolGateway:
             return {}
 
         lp_id = live_product_id or (offer.quote.lines[0].live_product_id if offer.quote.lines else "")
+        if unit_price_failure(task, lp_id, offer.quote):
+            return {}
         attempt = int(state.get("order_attempt") or 1)
         operation_id = f"order:{task.task_id}:{attempt}"
         request_body = {

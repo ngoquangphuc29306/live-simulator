@@ -15,7 +15,7 @@ import pytest
 
 from livedeal.config import Settings
 from livedeal.gateway import compose_question, question_allowed
-from livedeal.llm import LlmGateway, make_chat_model, parse_request
+from livedeal.llm import LlmGateway, make_chat_model, parse_request, parse_request_flexible, price_limits
 from livedeal.models import CartItem, SellerSpeech, TaskState
 from livedeal.perception import extract_seller_facts, understand_seller_turn
 from livedeal.stt import OpenAiSpeechToText
@@ -75,6 +75,23 @@ def _real_gateway() -> LlmGateway:
     if not settings.openai_api_key:
         pytest.skip("OPENAI_API_KEY is empty in livedeal-agent/.env")
     return LlmGateway(make_chat_model(settings.openai_api_key, settings.llm_model))
+
+
+@pytest.mark.parametrize(("text", "objectives", "limits"), [
+    ("Lấy hai chiếc bình giữ nhiệt, xanh hoặc bạc đều được, mỗi chiếc dưới 235k. Tổng cả ship tối đa 480 nghìn.",
+     1, (480_000, 234_999)),
+    ("Mua giúp tôi một cái võng và một đèn đọc sách riêng, ngân sách chung không quá 1tr35.",
+     2, (1_350_000, None)),
+    ("Tôi chỉ cần một món, chọn bếp từ hoặc bếp hồng ngoại, tổng dưới 1 triệu 75 nghìn.",
+     1, (1_074_999, None)),
+])
+async def test_live_held_out_shopping_request(text, objectives, limits):
+    gw = _real_gateway()
+    parsed = await parse_request_flexible(gw, text)
+    assert gw.last_trace and gw.last_trace["ok"]
+    assert len(parsed.product_objectives) == objectives
+    assert price_limits(text, parsed.max_total_vnd) == limits
+    assert not parsed.unresolved_requirements
 
 
 def _af500() -> CartItem:

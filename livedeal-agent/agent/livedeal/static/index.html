@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LiveHunt Console</title>
+  <title>LiveHunt | Nhiệm vụ mua sắm</title>
+  <link rel="icon" href="/static/livehunt-icon.svg" type="image/svg+xml">
   <style>
     :root { --momo: #a50064; --soft: #fdf0f7; }
     * { box-sizing: border-box; }
@@ -34,7 +35,7 @@
 </head>
 <body>
   <header>
-    <strong>LiveHunt — Agent săn deal trong live</strong>
+    <strong><img src="/static/livehunt-icon.svg" width="28" height="28" alt="" style="vertical-align:middle"> LiveHunt</strong>
     <span id="account">Chưa kết nối</span>
   </header>
 
@@ -49,11 +50,12 @@
 
   <main id="app" hidden>
     <section>
-      <h2>Tạo task</h2>
+      <h2>Tạo nhiệm vụ</h2>
+      <p id="mission-help">Mỗi nhiệm vụ theo dõi một mục tiêu mua sắm. Bạn có thể đặt nhiều điều kiện cho cùng một món. Muốn săn món khác, hãy tạo nhiệm vụ riêng.</p>
       <p id="address" class="notice" hidden>Tài khoản chưa có địa chỉ mặc định. Thêm địa chỉ trên nền tảng thì Agent mới đặt được đơn.</p>
       <form id="form">
         <label for="text">Yêu cầu</label>
-        <textarea id="text" rows="3" maxlength="500" required placeholder="Nồi chiên không dầu ít nhất 5 lít, ưu tiên bảo hành 12 tháng"></textarea>
+        <textarea id="text" aria-describedby="mission-help" rows="3" maxlength="500" required placeholder="Nồi chiên không dầu ít nhất 5 lít, ưu tiên bảo hành 12 tháng"></textarea>
         <label for="live_url">Link live</label>
         <input id="live_url" type="url" required>
         <label for="shop_url">Link shop (không bắt buộc)</label>
@@ -70,22 +72,22 @@
           <option value="auto_order">Tự đặt khi đạt điều kiện</option>
         </select>
         <fieldset>
-          <legend>Quyền cho task này</legend>
+          <legend>Quyền cho nhiệm vụ này</legend>
           <label><input type="checkbox" name="askSeller" data-scope="live.comment" checked>Hỏi shop trong chat</label>
           <label><input type="checkbox" name="addToCart" data-scope="cart.write" checked>Thêm vào giỏ</label>
           <label><input type="checkbox" name="placeOrder" data-scope="order" checked>Đặt đơn</label>
           <label><input type="checkbox" name="claimVoucher" data-scope="voucher.claim">Lưu voucher</label>
         </fieldset>
-        <button type="submit">Xem lại task</button>
+        <button type="submit">Xem lại nhiệm vụ</button>
       </form>
     </section>
 
     <section>
-      <h2>Task <span id="status"></span></h2>
+      <h2>Nhiệm vụ <span id="status"></span></h2>
       <p id="error" class="notice" role="alert" hidden></p>
-      <p id="empty">Chưa có task nào. Điền bên trái rồi bấm “Xem lại task”.</p>
+      <p id="empty">Chưa có nhiệm vụ nào. Điền yêu cầu rồi bấm “Xem lại nhiệm vụ”.</p>
       <details id="history" open hidden>
-        <summary>Các task của bạn</summary>
+        <summary>Các nhiệm vụ của bạn</summary>
         <ul id="tasks"></ul>
       </details>
       <div id="task" hidden>
@@ -123,6 +125,7 @@
       </div>
     </section>
   </main>
+  <script src="/static/buyer-format.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

@@ -64,11 +64,15 @@ class AgentApiClient:
         await self._http.aclose()
 
     @staticmethod
-    async def exchange_code(base_url: str, client_id: str, client_secret: str, code: str) -> GrantInfo:
+    async def exchange_code(base_url: str, client_id: str, client_secret: str, code: str,
+                            *, previous_token: str | None = None) -> GrantInfo:
+        headers = {"X-Agent-Client": client_id}
+        if previous_token is not None:
+            headers["Authorization"] = f"Bearer {previous_token}"
         async with httpx.AsyncClient(timeout=15.0) as http:
             response = await http.post(
                 f"{base_url.rstrip('/')}/agent-api/v1/grants/exchange",
-                headers={"X-Agent-Client": client_id},
+                headers=headers,
                 json={"code": code, "clientSecret": client_secret},
             )
         return GrantInfo.model_validate(_unwrap(response))

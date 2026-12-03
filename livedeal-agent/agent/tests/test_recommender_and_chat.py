@@ -154,8 +154,13 @@ async def test_recommender_boosts_favorite_koc_and_ranks_products():
     assert [r.live.live_id for r in fav_only] == [LIVE2]
 
     recs = await recommend_products_in_lives(plat, lives, fav_minh, query="nồi chiên", max_total_vnd=1_500_000, now=T0)
-    assert len(recs) >= 2
+    assert recs and all(r.item.price <= 1_500_000 for r in recs)
     assert recs[0].live.live_id == LIVE2  # Favorite KOC + within budget + discount
+
+    watch = await recommend_products_in_lives(plat, lives, fav_minh, query="nồi chiên", max_total_vnd=1_500_000, now=T0, hunt=True)
+    above = [r for r in watch if r.item.price > 1_500_000]
+    assert above and all("chờ deal" in r.match_reasons[0] for r in above)
+    assert watch[:len(recs)] == recs
 
 
 # ---- Worker-to-Chat message builder ---------------------------------------
