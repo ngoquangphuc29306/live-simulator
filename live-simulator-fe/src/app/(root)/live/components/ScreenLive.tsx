@@ -21,7 +21,7 @@ import Image from "next/image";
 import LoadingScreen from "@/components/common/LoadingScreen";
 import NotFound from "@/components/common/NotFound";
 import Link from "next/link";
-import { Calendar, Clock, Info, Play, Store, Tag } from "lucide-react";
+import { Calendar, Clock, MicOff, VideoOff, Info, Play, Store, Tag } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { formatFullDateTimeVN } from "@/components/common/formatFullDateTimeVN";
 import LiveLayout from "./LiveLayout";
@@ -123,9 +123,7 @@ const CustomerVideoDisplay: React.FC<CustomerVideoDisplayProps> = ({
 
         {micOff && (
           <div className="absolute top-2 right-2 bg-black/60 text-white text-xs px-2 py-1 rounded-full flex items-center gap-1">
-            <span role="img" aria-label="mic-off">
-              🎤
-            </span>
+            <MicOff aria-hidden className="size-4" />
             Tắt mic
           </div>
         )}
@@ -163,16 +161,12 @@ const CustomerVideoDisplay: React.FC<CustomerVideoDisplayProps> = ({
         {/* Badges */}
         <div className="absolute top-2 right-2 flex gap-2 text-white text-xs">
           <div className="bg-black/60 px-2 py-1 rounded-full flex items-center gap-1">
-            <span role="img" aria-label="video-off">
-              🎥
-            </span>
+            <VideoOff aria-hidden className="size-4" />
             Tắt cam
           </div>
           {micOff && (
             <div className="bg-black/60 px-2 py-1 rounded-full flex items-center gap-1">
-              <span role="img" aria-label="mic-off">
-                🎤
-              </span>
+              <MicOff aria-hidden className="size-4" />
               Tắt mic
             </div>
           )}
@@ -201,8 +195,8 @@ const CustomerVideoDisplay: React.FC<CustomerVideoDisplayProps> = ({
         </div>
         <div color="rgba(255,255,255,0.7)">
           {participants?.length > 0
-            ? "Seller đã vào nhưng chưa bật camera. Vui lòng đợi..."
-            : "Livestream sẽ bắt đầu ngay khi seller kết nối"}
+            ? "Người bán đang chuẩn bị camera."
+            : "Livestream sẽ bắt đầu ngay khi người bán kết nối"}
         </div>
       </div>
     );
@@ -211,10 +205,9 @@ const CustomerVideoDisplay: React.FC<CustomerVideoDisplayProps> = ({
   // Fallback: có participants nhưng chưa có video tracks
   return (
     <div className="flex flex-col items-center justify-center h-full text-white text-center p-4">
-      <div className="text-white">🎥 Seller đã vào room!</div>
+      <div className="text-white">Người bán đã tham gia phiên live</div>
       <div color="rgba(255,255,255,0.7)">
-        Đang chờ seller bật camera... ({remoteParticipants.length} người trong
-        room)
+        Đang chờ người bán bật camera… ({remoteParticipants.length} người trong phòng)
       </div>
       {/* Vẫn render audio nếu có (trường hợp chỉ bật micro) */}
       <div style={{ display: "none" }}>
@@ -515,7 +508,7 @@ export default function ScreenLive({ liveStreamId }: ScreenLiveProps) {
           </LiveKitRoom>
         ) : (
           <div>
-            <div>📺 Đang tải livestream...</div>
+            <div>Đang tải livestream...</div>
           </div>
         )}
       </div>

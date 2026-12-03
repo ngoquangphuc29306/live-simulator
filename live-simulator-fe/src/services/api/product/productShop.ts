@@ -122,3 +122,11 @@ export const getProductCountByShop = async (shopId: string, activeOnly = true): 
     throw error;
   }
 };
+
+export async function searchShopCatalog(shopId: string, searchTerm: string, sortBy: string, pageNumber: number): Promise<SearchApiResponse> {
+  const response = await rootApi.get(`products/shop/${shopId}/search`, {
+    params: { searchTerm, sortBy, pageNumber, pageSize: 20, inStockOnly: true },
+  })
+  if (!response.data?.success || !response.data.data?.products) throw new Error('Không thể tải sản phẩm')
+  return response.data.data.products
+}

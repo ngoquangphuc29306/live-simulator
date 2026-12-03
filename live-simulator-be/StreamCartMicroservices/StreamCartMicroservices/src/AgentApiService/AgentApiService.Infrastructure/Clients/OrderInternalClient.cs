@@ -8,6 +8,9 @@ public sealed class OrderInternalClient(HttpClient http, InternalJwt jwt) : Plat
     private static readonly string[] Statuses =
         ["Waiting", "Pending", "Processing", "Shipped", "Delivered", "Cancelled", "Packed", "OnDelivere", "Returning", "Refunded", "Completed"];
 
+    private static readonly string[] PaymentStatuses =
+        ["Pending", "Paid", "Failed", "Refunded", "PartiallyRefunded"];
+
     public async Task<Quote> Quote(Guid account, Guid live, QuoteRequest request, CancellationToken ct) =>
         ReadQuote(await Send(account, HttpMethod.Post, $"/api/orders/livestream/{live}/quote",
             new { items = MapItems(request.Items), request.VoucherCode }, ct));
@@ -16,7 +19,7 @@ public sealed class OrderInternalClient(HttpClient http, InternalJwt jwt) : Plat
     {
         var data = await Send(account, HttpMethod.Post, $"/internal/orders/livestream/{live}/checkout",
             new { request.OperationId, accountId = account, items = MapItems(request.Items), request.VoucherCode,
-                request.PaymentMethod, request.ExpectedTotal }, ct);
+                request.PaymentMethod, request.ExpectedTotal, request.PaymentTransactionId }, ct);
         VerifyAccount(data, account);
         var id = data.Either("orderId", "id").As<Guid>();
         var status = ReadStatus(data);
@@ -66,8 +69,32 @@ public sealed class OrderInternalClient(HttpClient http, InternalJwt jwt) : Plat
         if (string.IsNullOrWhiteSpace(code) || created is null ||
             (data.Field("operationId").Text() is { } supplied && supplied != operation))
             throw ApiException.Unavailable();
+        var paymentMethod = data.Field("paymentMethod").Text() is { Length: > 0 } pm ? pm : "COD";
+        var paymentStatus = ReadPaymentStatus(data);
+        var paymentTx = data.Field("paymentTransactionId").Text() ?? ExtractPaymentTxId(data.Field("customerNotes").Text());
         return new(data.Either("orderId", "id").As<Guid>(), code, operation, ReadStatus(data),
-            data.Either("total", "finalAmount").Vnd(), created.Value);
+            data.Either("total", "finalAmount").Vnd(), created.Value, paymentMethod, paymentStatus, paymentTx);
+    }
+
+    private static string ReadPaymentStatus(JsonElement data)
+    {
+        var raw = data.Field("paymentStatus");
+        if (raw.Text() is { Length: > 0 } text && PaymentStatuses.Contains(text))
+            return text;
+        if (raw.TryInt(out var number) && number >= 0 && number < PaymentStatuses.Length)
+            return PaymentStatuses[number];
+        return "Pending";
+    }
+
+    private static string? ExtractPaymentTxId(string? notes)
+    {
+        if (string.IsNullOrWhiteSpace(notes)) return null;
+        const string prefix = "[payment_tx:";
+        var start = notes.IndexOf(prefix, StringComparison.Ordinal);
+        if (start < 0) return null;
+        var valStart = start + prefix.Length;
+        var end = notes.IndexOf(']', valStart);
+        return end > valStart ? notes[valStart..end].Trim() : null;
     }
 
     private static bool IsComplete(JsonElement data) => data.Field("orderCode").Text() is { Length: > 0 } &&

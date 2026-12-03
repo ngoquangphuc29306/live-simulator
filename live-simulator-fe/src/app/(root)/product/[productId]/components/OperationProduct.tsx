@@ -302,7 +302,7 @@ export default function OperationProduct({
             </div>
             {product.discountPrice > 0 && (
               <p className="text-sm text-red-600 font-medium mt-3">
-                🔥 Ưu đãi hấp dẫn có thời hạn
+                Ưu đãi có thời hạn
               </p>
             )}
           </div>

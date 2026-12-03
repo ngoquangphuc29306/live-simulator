@@ -1,12 +1,9 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect } from "react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { 
-  TrendingUp, 
-  ShoppingCart, 
-  DollarSign, 
   Package,
   BarChart3,
   Eye
@@ -27,62 +24,15 @@ function formatPrice(price: number) {
 
 export default function TabRevenue({ livestreamId }: TabRevenueProps) {
   const [revenueData, setRevenueData] = useState<LivestreamRevenueData | null>(null);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchRevenueData = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError(null);
-      const data = await getLivestreamRevenue(livestreamId);
-      setRevenueData(data);
-    } catch (e) {
-      console.error("Load livestream revenue error", e);
-      setError(e instanceof Error ? e.message : "Có lỗi xảy ra khi tải dữ liệu");
-    } finally {
-      setLoading(false);
-    }
-  }, [livestreamId]);
-
   useEffect(() => {
-    fetchRevenueData();
-  }, [fetchRevenueData]);
-
-  if (loading) {
-    return (
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
-        {/* Stats Cards */}
-        <div className="lg:col-span-1">
-          <div className="space-y-4">
-            {Array.from({ length: 3 }).map((_, index) => (
-              <Card key={index} className="p-6 animate-pulse">
-                <div className="h-4 bg-gray-200 rounded mb-2"></div>
-                <div className="h-8 bg-gray-200 rounded"></div>
-              </Card>
-            ))}
-          </div>
-        </div>
-
-        {/* Products */}
-        <div className="lg:col-span-3">
-          <Card className="p-6">
-            <div className="h-6 bg-gray-200 rounded mb-4"></div>
-            <div className="space-y-4">
-              {Array.from({ length: 3 }).map((_, index) => (
-                <div key={index} className="flex gap-4 animate-pulse">
-                  <div className="w-16 h-16 bg-gray-200 rounded"></div>
-                  <div className="flex-1 space-y-2">
-                    <div className="h-4 bg-gray-200 rounded"></div>
-                    <div className="h-3 bg-gray-200 rounded w-3/4"></div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </Card>
-        </div>
-      </div>
-    );
-  }
+    let active = true;
+    getLivestreamRevenue(livestreamId)
+      .then(data => { if (active) setRevenueData(data); })
+      .catch(() => { if (active) setError("Vui lòng mở lại tab để thử lại."); });
+    return () => { active = false; };
+  }, [livestreamId]);
 
   if (error) {
     return (
@@ -96,80 +46,47 @@ export default function TabRevenue({ livestreamId }: TabRevenueProps) {
     );
   }
 
+  if (!revenueData) return <p role="status" className="py-6 text-sm">Đang tải thống kê phiên live…</p>;
+
+  const { totalRevenue, totalOrders, liveHuntOrderCount, liveHuntOrderValue } = revenueData;
+  const overview = [
+    { label: "Tổng giá trị đơn hàng", value: formatPrice(totalRevenue) },
+    { label: "Tổng đơn hàng", value: totalOrders.toLocaleString("vi-VN") },
+  ];
+  const contribution = [
+    { label: "Lượt nhấp Xem Live gốc", value: "Chưa có dữ liệu" },
+    { label: "Đơn qua LiveHunt", value: liveHuntOrderCount?.toLocaleString("vi-VN") },
+    { label: "Giá trị đơn qua LiveHunt", value: liveHuntOrderValue == null ? undefined : formatPrice(liveHuntOrderValue) },
+  ];
+
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
-      {/* Statistics Cards - 1/4 */}
-      <div className="lg:col-span-1">
-        <div className="space-y-4">
-          {/* Total Revenue */}
-          <Card className="p-6 bg-gradient-to-br from-green-50 to-green-100 border-green-200">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-green-600 text-sm font-medium mb-1">Tổng doanh thu</p>
-                <p className="text-2xl font-bold text-green-800">
-                  {formatPrice(revenueData?.totalRevenue || 0)}
-                </p>
-              </div>
-              <div className="bg-green-200 p-3 rounded-full">
-                <DollarSign className="w-6 h-6 text-green-700" />
-              </div>
+    <div className="space-y-5">
+      <section aria-labelledby="live-overview">
+        <h2 id="live-overview" className="mb-3 text-lg font-semibold">Tổng quan toàn phiên</h2>
+        <dl className="grid gap-3 sm:grid-cols-2">
+          {overview.map(({ label, value }) => (
+            <div key={label} className="rounded-lg border p-4">
+              <dt className="text-sm text-gray-600">{label}</dt>
+              <dd className="mt-1 text-2xl font-semibold tabular-nums">{value}</dd>
             </div>
-          </Card>
+          ))}
+        </dl>
+        <p className="mt-2 text-xs text-gray-600">Giá trị sau giảm giá, chưa gồm phí giao hàng. Loại đơn đã hủy hoặc hoàn tiền.</p>
+      </section>
 
-          {/* Total Orders */}
-          <Card className="p-6 bg-gradient-to-br from-blue-50 to-blue-100 border-blue-200">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-momo text-sm font-medium mb-1">Tổng đơn hàng</p>
-                <p className="text-2xl font-bold text-blue-800">
-                  {revenueData?.totalOrders || 0}
-                </p>
-              </div>
-              <div className="bg-blue-200 p-3 rounded-full">
-                <ShoppingCart className="w-6 h-6 text-blue-700" />
-              </div>
+      <section aria-labelledby="livehunt-contribution" className="rounded-lg bg-pink-50 p-4">
+        <h2 id="livehunt-contribution" className="mb-3 text-lg font-semibold">Đóng góp từ LiveHunt</h2>
+        <dl className="grid gap-4 sm:grid-cols-3">
+          {contribution.map(({ label, value }) => (
+            <div key={label}>
+              <dt className="text-sm text-gray-700">{label}</dt>
+              <dd className="mt-1 text-lg font-semibold tabular-nums">{value ?? "Chưa có dữ liệu"}</dd>
             </div>
-          </Card>
+          ))}
+        </dl>
+      </section>
 
-          {/* Products Sold */}
-          <Card className="p-6 bg-gradient-to-br from-purple-50 to-purple-100 border-purple-200">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-purple-600 text-sm font-medium mb-1">Sản phẩm đã bán</p>
-                <p className="text-2xl font-bold text-purple-800">
-                  {revenueData?.productsWithOrders?.length || 0}
-                </p>
-                <p className="text-xs text-purple-600 mt-1">
-                  {revenueData?.productsWithOrders?.reduce((sum, p) => sum + p.quantitySold, 0) || 0} sản phẩm
-                </p>
-              </div>
-              <div className="bg-purple-200 p-3 rounded-full">
-                <Package className="w-6 h-6 text-purple-700" />
-              </div>
-            </div>
-          </Card>
-
-          {/* Average Order Value */}
-          {revenueData && revenueData.totalOrders > 0 && (
-            <Card className="p-6 bg-gradient-to-br from-orange-50 to-orange-100 border-orange-200">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-momo text-sm font-medium mb-1">Giá trị TB/đơn</p>
-                  <p className="text-xl font-bold text-orange-800">
-                    {formatPrice(revenueData.totalRevenue / revenueData.totalOrders)}
-                  </p>
-                </div>
-                <div className="bg-orange-200 p-3 rounded-full">
-                  <TrendingUp className="w-6 h-6 text-momo" />
-                </div>
-              </div>
-            </Card>
-          )}
-        </div>
-      </div>
-
-      {/* Products with Orders - 3/4 */}
-      <div className="lg:col-span-3">
+      <div>
         <Card className="p-6 bg-gray-50 shadow-md rounded-lg h-full">
           <div className="flex items-center justify-between mb-6">
             <div className="flex items-center">
@@ -181,7 +98,7 @@ export default function TabRevenue({ livestreamId }: TabRevenueProps) {
                   Sản phẩm đã bán
                 </h3>
                 <p className="text-gray-500">
-                  {revenueData?.productsWithOrders?.length || 0} sản phẩm có đơn hàng
+                  {revenueData.productsWithOrders?.length ?? 0} sản phẩm có đơn hàng
                 </p>
               </div>
             </div>
@@ -258,10 +175,10 @@ export default function TabRevenue({ livestreamId }: TabRevenueProps) {
                 <BarChart3 className="w-10 h-10 text-gray-400" />
               </div>
               <h4 className="font-bold text-gray-700 mb-3 text-lg">
-                Chưa có đơn hàng
+                Chưa có dữ liệu sản phẩm đã bán
               </h4>
               <p className="text-gray-500">
-                Livestream này chưa có đơn hàng nào được tạo.
+                {totalOrders === 0 ? "Phiên này chưa có đơn hàng hợp lệ." : "Chưa tải được chi tiết sản phẩm của các đơn trong phiên."}
               </p>
             </div>
           )}

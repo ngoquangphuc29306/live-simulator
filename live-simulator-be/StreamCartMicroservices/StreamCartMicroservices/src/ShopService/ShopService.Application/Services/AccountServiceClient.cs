@@ -60,22 +60,12 @@ namespace ShopService.Application.Services
     }
         public async Task<List<ShopAccountDTO>> GetAccountsByShopIdAsync(Guid shopId)
         {
-            try
-            {
-                var response = await _httpClient.GetFromJsonAsync<Shared.Common.Models.ApiResponse<List<ShopAccountDTO>>>($"api/accounts/by-shop/{shopId}");
-
-                if (response == null || !response.Success || response.Data == null)
-                {
-                    return new List<ShopAccountDTO>();
-                }
-
-                return response.Data;
-            }
-            catch (Exception)
-            {
-                // Trả về danh sách rỗng nếu có lỗi
-                return new List<ShopAccountDTO>();
-            }
+            using var response = await _httpClient.GetAsync($"api/accounts/by-shop/{shopId}");
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return new();
+            response.EnsureSuccessStatusCode();
+            var result = await response.Content.ReadFromJsonAsync<Shared.Common.Models.ApiResponse<List<ShopAccountDTO>>>();
+            return result is { Success: true, Data: not null } ? result.Data
+                : throw new HttpRequestException("Không thể đọc danh sách thành viên của shop.");
         }
     }
 

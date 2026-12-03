@@ -37,10 +37,6 @@ namespace ShopService.Application.Interfaces
         /// </summary>
         Task<bool> IsNameUniqueAsync(string name, Guid? excludeId = null);
 
-        /// <summary>
-        /// Lấy shop theo ID và kiểm tra xem account có quyền truy cập không
-        /// </summary>
-        Task<Shop?> GetByIdForAccountAsync(Guid shopId, Guid accountId);
 
 
         /// <summary>

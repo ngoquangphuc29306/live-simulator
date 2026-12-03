@@ -11,10 +11,12 @@ namespace ShopService.Application.DTOs
 
     public enum RoleType
     {
-        Customer = 0,
-        Seller = 1,
-        Moderator = 2,
-        OperationManager = 3,
-        ITAdmin = 4
+        Admin = 0,
+        Customer = 1,
+        Seller = 2,
+        Moderator = 3,
+        Guest = 4,
+        OperationManager = 5,
+        ITAdmin = 6
     }
 }

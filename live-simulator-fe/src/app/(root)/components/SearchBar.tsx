@@ -30,8 +30,8 @@ export default function SearchBar() {
 
   return (
     <Suspense fallback={null}>
-      <div className="flex items-center gap-2 ml-8">
-        <div className="relative w-2xl max-w-[500px]">
+      <div className="flex min-w-0 flex-1 items-center sm:ml-2 lg:ml-6">
+        <div className="relative w-full max-w-[500px]">
           <Input
             type="text"
             onFocus={() => setTyping(true)}
@@ -40,7 +40,7 @@ export default function SearchBar() {
             value={value}
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={onKeyDown}
-            className="w-full pr-20 py-4 bg-white text-black text-base  rounded-sm focus-visible:ring-1 focus-visible:ring-momo"
+            className="w-full pr-10 sm:pr-20 py-4 bg-white text-black text-base  rounded-sm focus-visible:ring-1 focus-visible:ring-momo"
           />
           {value && (
             <button
@@ -53,7 +53,7 @@ export default function SearchBar() {
           )}
           <button
             onClick={() => triggerSearch(value)}
-            className="absolute top-0 right-0 h-full flex items-center justify-center px-5 bg-gradient-to-r from-momo via-momo-accent to-momo cursor-pointer rounded-r-md hover:brightness-105 active:scale-[0.98] transition text-white"
+            className="absolute top-0 right-0 h-full flex items-center justify-center px-2 sm:px-5 bg-gradient-to-r from-momo via-momo-accent to-momo cursor-pointer rounded-r-md hover:brightness-105 active:scale-[0.98] transition text-white"
             aria-label="Tìm kiếm"
           >
             <Search size={20} className="text-black" />

@@ -31,6 +31,9 @@ import ChatLive from "../../components/ChatLive";
 import ManageProductLive from "../components/ManageProductLive";
 import { ViewerCount } from "@/app/shop/livestream/components/ViewCount";
 import PinProduct from "../../components/PinProduct";
+import { useSellerLiveOrders } from "../../components/useSellerLiveOrders";
+import { SellerOrderToastOverlay } from "../../components/SellerOrderToastOverlay";
+import { SellerLiveOrdersPanel } from "../../components/SellerLiveOrdersPanel";
 import { setLogLevel, LogLevel } from "livekit-client";
 import { useParams } from "next/navigation";
 import PreviewLive from "../components/PreviewLive";
@@ -231,6 +234,8 @@ export default function SupportLive() {
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const [, setPinned] = useState<ProductLiveStream | null>(null);
   const [refreshPin] = useState(false);
+  const [rightTab, setRightTab] = useState<"chat" | "orders">("chat");
+  const liveOrders = useSellerLiveOrders(livestream?.shopId, livestream?.id);
 
   const fetchLivestreamData = useCallback(async () => {
     const datap = await getLivestreamProducts(livestreamId);
@@ -467,6 +472,14 @@ export default function SupportLive() {
                         <div className="absolute bottom-2 left-2 z-10">
                           <PinProduct livestreamId={livestream.id} />
                         </div>
+                        <SellerOrderToastOverlay
+                          toasts={liveOrders.toasts}
+                          onDismiss={liveOrders.dismissToast}
+                          onSelectOrder={() => {
+                            setRightTab("orders");
+                            liveOrders.markOrdersSeen();
+                          }}
+                        />
                       </div>
                     )}
                   </LiveKitRoom>
@@ -556,12 +569,68 @@ export default function SupportLive() {
               isLive={!!livestream.status}
             />
           </div>
-          {/* Right: chat (fixed), input disabled until live starts */}
-          <div className="w-[20%] h-full">
-            <ChatLive
-              livestreamId={livestream.id}
-              disabledInput={!livestream.status}
-            />
+          {/* Right: Chat Live + Live Orders switcher for seller/moderator */}
+          <div className="w-[24%] min-w-[270px] h-full flex flex-col bg-white border-l border-gray-200 min-h-0">
+            <div
+              role="tablist"
+              aria-label="Chat và đơn hàng trong live"
+              className="grid grid-cols-2 border-b border-gray-200 bg-white shrink-0"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === "chat"}
+                onClick={() => setRightTab("chat")}
+                className={`cursor-pointer py-3 text-xs font-semibold border-b-2 transition-colors ${
+                  rightTab === "chat"
+                    ? "border-momo text-momo bg-pink-50/40"
+                    : "border-transparent text-gray-500 hover:text-gray-800"
+                }`}
+              >
+                Chat Live
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === "orders"}
+                onClick={() => {
+                  setRightTab("orders");
+                  liveOrders.markOrdersSeen();
+                }}
+                className={`cursor-pointer py-3 text-xs font-semibold border-b-2 transition-colors flex items-center justify-center gap-1.5 ${
+                  rightTab === "orders"
+                    ? "border-momo text-momo bg-pink-50/40"
+                    : "border-transparent text-gray-500 hover:text-gray-800"
+                }`}
+              >
+                <span>Đơn live</span>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                    liveOrders.unreadCount > 0
+                      ? "bg-momo-accent text-white"
+                      : "bg-gray-100 text-gray-700"
+                  }`}
+                >
+                  {liveOrders.activeOrderCount}
+                </span>
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-hidden">
+              {rightTab === "chat" ? (
+                <ChatLive
+                  livestreamId={livestream.id}
+                  disabledInput={!livestream.status}
+                />
+              ) : (
+                <SellerLiveOrdersPanel
+                  orders={liveOrders.orders}
+                  loading={liveOrders.loading}
+                  activeOrderCount={liveOrders.activeOrderCount}
+                  totalRevenue={liveOrders.totalRevenue}
+                  onRefresh={liveOrders.refresh}
+                />
+              )}
+            </div>
           </div>
         </div>
       </div>

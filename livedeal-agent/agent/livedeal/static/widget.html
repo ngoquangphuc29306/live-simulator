@@ -3,84 +3,332 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LiveHunt — Trợ lý săn deal livestream</title>
+  <title>MoMo Shopping Agent | LiveHunt SDK</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/widget.css">
 </head>
 <body>
   <div id="shell" class="shell">
+    <!-- Single-line 56px Crisp Header -->
     <header class="topbar">
       <div class="brand">
-        <span class="brand-icon" aria-hidden="true">🤖</span>
-        <div>
-          <div class="brand-title">LiveHunt AI Agent</div>
-          <div id="subtitle" class="brand-sub">Săn deal · Đề xuất lịch live · KOL/KOC</div>
-        </div>
+        <span class="brand-mark" aria-hidden="true">M</span>
+        <span class="brand-title">MoMo Shopping Agent</span>
+        <span class="brand-tag">LiveHunt SDK</span>
       </div>
-      <div class="topbar-actions">
-        <a id="legacy-link" class="icon-btn" href="/console" title="Mở Console form cũ" hidden>⚙</a>
+
+      <div class="topbar-right">
+        <div id="conn-indicator" class="conn-indicator is-idle" aria-live="polite">
+          <span class="status-sq" aria-hidden="true"></span>
+          <span id="conn-text">Đang kiểm tra kết nối</span>
+        </div>
+
+        <button id="reset-btn" type="button" class="btn ghost sm" hidden>Đặt lại</button>
+        <button id="toggle-orders-btn" type="button" class="btn ghost sm" aria-expanded="false" hidden>
+          Giỏ &amp; Đơn <span id="orders-toggle-count" class="btn-badge">0</span>
+        </button>
+        <button id="toggle-koc-btn" type="button" class="btn ghost sm" aria-expanded="false" hidden>
+          Cá nhân hóa <span id="koc-toggle-count" class="btn-badge">0</span>
+        </button>
+        <button id="toggle-sdk-btn" type="button" class="btn ghost sm" aria-expanded="true" hidden>
+          Ẩn bảng SDK
+        </button>
         <button id="close-embed" type="button" class="icon-btn" title="Đóng" hidden>✕</button>
       </div>
     </header>
 
-    <div id="tabs" class="tabs" hidden>
-      <button type="button" class="tab active" data-tab="chat">💬 Trò chuyện</button>
-      <button type="button" class="tab" data-tab="creators">⭐ KOL/KOC <span id="fav-badge" class="badge">0</span></button>
-    </div>
-
-    <div id="task-bar" class="task-bar" hidden>
-      <div class="task-bar-top">
-        <div class="task-bar-info">
-          <span id="task-dot" class="pulse"></span>
-          <span id="task-bar-text">Đang theo dõi live...</span>
-        </div>
-        <div class="task-bar-right">
-          <span id="task-audio-pill" class="pill audio-off" hidden>🎧 Đang nối tiếng</span>
-          <button id="task-bar-stop" type="button" class="chip danger small">⏹ Ngưng task</button>
-        </div>
-      </div>
-      <div id="task-bar-detail" class="task-bar-detail" hidden>
-        <div id="task-meta-line" class="task-meta-line" hidden></div>
-        <div id="task-question-line" class="task-question-line" hidden></div>
-        <div id="task-speech-line" class="task-speech-line" hidden></div>
-      </div>
-    </div>
-
+    <!-- Connect Screen (when unauthenticated) -->
     <section id="connect-view" class="connect-view" hidden>
-      <div class="connect-card">
-        <div class="connect-hero">🛍️</div>
-        <h2>Kết nối tài khoản với LiveHunt</h2>
-        <p>Cho phép LiveHunt xem lịch live, tìm sản phẩm, hỏi shop bằng nhãn 🤖 và đặt đơn COD trong đúng hạn mức bạn chọn.</p>
-        <p id="connect-err" class="alert" hidden>Kết nối chưa thành công, vui lòng thử lại.</p>
-        <button id="connect-btn" type="button" class="btn primary full">Kết nối tài khoản nền tảng</button>
-        <p class="hint">Bạn có thể thu hồi quyền bất cứ lúc nào trên nền tảng.</p>
+      <div class="connect-box">
+        <div class="connect-kicker">LIVEHUNT SDK | MOMO TECHDAY</div>
+        <h1>Kết nối Live Simulator để bắt đầu săn deal</h1>
+        <p>Ủy quyền an toàn cho MoMo Shopping Agent theo dõi phiên live, nghe báo giá trực tiếp, đối chiếu yêu cầu và chuẩn bị đơn 1 chạm trong hạn mức bạn chọn.</p>
+        <p id="connect-err" class="alert" role="alert" hidden>Kết nối chưa thành công, vui lòng thử lại.</p>
+        <div class="connect-actions">
+          <button id="connect-btn" type="button" class="btn primary lg">Kết nối tài khoản nền tảng</button>
+        </div>
+        <p class="connect-note">Quyền truy cập giới hạn theo phạm vi và có thể thu hồi bất kỳ lúc nào.</p>
       </div>
     </section>
 
-    <main id="chat-view" class="chat-view" hidden>
-      <div id="address-warn" class="banner" hidden>
-        Chưa có địa chỉ giao hàng mặc định trên nền tảng. Thêm địa chỉ để Agent đặt được đơn COD.
-      </div>
-      <div id="messages" class="messages" aria-live="polite"></div>
-      <div id="quick-bar" class="quick-bar">
-        <button id="quick-stop-pill" type="button" class="quick-pill danger" hidden>⏹ Ngưng task</button>
-        <button type="button" class="quick-pill" data-action="discover_lives">🔴 Live &amp; Lịch phát</button>
-        <button type="button" class="quick-pill" data-action="discover_creators">⭐ KOL/KOC</button>
-        <button type="button" class="quick-pill" data-action="discover_products">🔍 Gợi ý deal</button>
-      </div>
-      <form id="composer" class="composer">
-        <input id="input" type="text" maxlength="800" autocomplete="off" placeholder="Nhắn món muốn săn, ngân sách hoặc hỏi lịch live...">
-        <button id="send-btn" type="submit" class="btn primary">Gửi</button>
-      </form>
-    </main>
+    <!-- Main 2-Column Workspace (65% Chat / 35% Collapsible Drawer; 100% max-w-3xl centered when collapsed) -->
+    <div id="workspace" class="workspace" data-drawer="sdk" hidden>
+      <!-- LEFT COLUMN: Focused Chat & Deal Stream (Claude / ChatGPT clean canvas) -->
+      <main id="chat-pane" class="chat-pane">
+        <div id="address-warn" class="strip warn" hidden>
+          Tài khoản chưa có địa chỉ giao hàng mặc định trên nền tảng. Thêm địa chỉ để Agent đặt được đơn.
+        </div>
 
-    <section id="creators-view" class="creators-view" hidden>
-      <div class="creators-search">
-        <input id="creator-q" type="search" placeholder="Tìm KOL/KOC hoặc shop yêu thích...">
-        <button id="creator-search-btn" type="button" class="btn ghost">Tìm</button>
-      </div>
-      <div id="creators-list" class="creators-list"></div>
-    </section>
+        <!-- Independent Scrollable Chat Feed -->
+        <div id="messages-scroll" class="messages-scroll">
+          <div id="messages" class="messages" aria-live="polite"></div>
+        </div>
+
+        <!-- Bottom Fixed Quick Chips + Composer -->
+        <div class="composer-dock">
+          <div class="composer-inner">
+            <div id="quick-bar" class="quick-bar" aria-label="Câu lệnh gợi ý nhanh">
+              <button id="quick-stop-pill" type="button" class="quick-chip danger" hidden>Ngưng săn deal</button>
+              <button id="quick-pref-chip" type="button" class="quick-chip" data-prompt="Nồi chiên không dầu ít nhất 5 lít dưới 1,5 triệu">Nồi chiên ≥ 5L dưới 1,5tr</button>
+              <button type="button" class="quick-chip" data-action="discover_lives">Live đang phát</button>
+              <button type="button" class="quick-chip" data-action="discover_products">Gợi ý deal hợp gu</button>
+              <button type="button" class="quick-chip" data-action="discover_creators">Cá nhân hóa</button>
+            </div>
+            <form id="composer" class="composer">
+              <input id="input" type="text" maxlength="800" autocomplete="off" placeholder="Nhập nhu cầu mua sắm, ngân sách hoặc yêu cầu săn deal...">
+              <button id="send-btn" type="submit" class="btn primary">Gửi</button>
+            </form>
+          </div>
+        </div>
+      </main>
+
+      <!-- RIGHT COLUMN (35%, separated by 1px hairline, toggleable between SDK Inspector and KOC Picker) -->
+      <aside id="side-pane" class="side-pane" aria-label="Bảng công cụ Agent & SDK">
+        <!-- Compact Flat Drawer Mode Bar -->
+        <div class="drawer-bar" role="tablist" aria-label="Chế độ bảng bên">
+          <button id="drawer-tab-sdk" type="button" class="drawer-tab active" role="tab" aria-selected="true" data-drawer-tab="sdk">
+            Tiến trình SDK
+          </button>
+          <button id="drawer-tab-orders" type="button" class="drawer-tab" role="tab" aria-selected="false" data-drawer-tab="orders">
+            Giỏ &amp; Đơn <span id="drawer-orders-badge" class="tab-count">0</span>
+          </button>
+          <button id="drawer-tab-koc" type="button" class="drawer-tab" role="tab" aria-selected="false" data-drawer-tab="koc">
+            Cá nhân hóa <span id="drawer-koc-badge" class="tab-count">0</span>
+          </button>
+          <button id="drawer-close-btn" type="button" class="drawer-close" title="Thu gọn bảng bên" aria-label="Thu gọn bảng bên">✕</button>
+        </div>
+
+        <!-- PANEL A: SDK Context + Real-time Log Streaming -->
+        <div id="sdk-panel" class="drawer-panel">
+          <!-- Top: Flat Key-Value Tracking Context -->
+          <section class="ctx-section">
+            <div class="section-head">
+              <h2 class="section-title">Ngữ cảnh đang theo dõi</h2>
+              <div class="section-tools">
+                <a id="ctx-open-live" class="link-btn" href="#" target="_blank" rel="noopener noreferrer" hidden>Xem Live gốc</a>
+                <button id="ctx-stop-btn" type="button" class="btn danger xs" hidden>Ngưng task</button>
+              </div>
+            </div>
+
+            <dl class="ctx-list">
+              <div class="ctx-row">
+                <dt>Mục tiêu sản phẩm</dt>
+                <dd id="ctx-target">Chưa thiết lập</dd>
+              </div>
+              <div class="ctx-row">
+                <dt>Ngân sách tối đa</dt>
+                <dd id="ctx-budget" class="num">Chưa giới hạn</dd>
+              </div>
+              <div class="ctx-row">
+                <dt>KOC ưu tiên</dt>
+                <dd id="ctx-koc">Chưa chọn</dd>
+              </div>
+              <div class="ctx-row" id="ctx-status-row" hidden>
+                <dt>Trạng thái phiên</dt>
+                <dd id="ctx-status">Sẵn sàng</dd>
+              </div>
+              <div class="ctx-row" id="ctx-speech-row" hidden>
+                <dt>Lời người bán</dt>
+                <dd id="ctx-speech"></dd>
+              </div>
+            </dl>
+          </section>
+
+          <!-- Bottom: Flat Hairline Real-time Agent & SDK Log Stream -->
+          <section class="log-section">
+            <div class="section-head">
+              <div class="section-title-group">
+                <h2 class="section-title">Tiến trình Agent &amp; SDK</h2>
+                <span id="log-stream-state" class="tag neutral">STANDBY</span>
+              </div>
+              <button id="clear-logs-btn" type="button" class="link-btn">Xóa log</button>
+            </div>
+            <div id="log-stream" class="panel-scroll log-stream" aria-live="polite"></div>
+          </section>
+        </div>
+
+        <!-- PANEL B: Live Cart & Placed Orders -->
+        <div id="orders-panel" class="drawer-panel" hidden>
+          <section class="cart-section">
+            <div class="section-head">
+              <div class="section-title-group">
+                <h2 class="section-title">Giỏ hàng live</h2>
+                <span id="cart-count-tag" class="tag neutral">0</span>
+              </div>
+              <button id="refresh-orders-btn" type="button" class="link-btn">Làm mới</button>
+            </div>
+            <div id="cart-live-meta" class="panel-subnote" hidden></div>
+            <div id="live-cart-list" class="panel-scroll compact-list" aria-live="polite"></div>
+            <div id="live-cart-footer" class="cart-footer" hidden>
+              <span>Tạm tính giỏ live</span>
+              <strong id="live-cart-total" class="num">0đ</strong>
+            </div>
+          </section>
+
+          <section class="orders-section">
+            <div class="section-head">
+              <div class="section-title-group">
+                <h2 class="section-title">Đơn đã đặt thành công</h2>
+                <span id="orders-count-tag" class="tag neutral">0</span>
+              </div>
+            </div>
+            <div id="placed-orders-list" class="panel-scroll orders-list" aria-live="polite"></div>
+          </section>
+        </div>
+
+        <!-- PANEL C: Buyer Personalization Profile + KOL/KOC Favorites Selector -->
+        <div id="koc-panel" class="drawer-panel" hidden>
+          <section class="profile-section">
+            <div class="section-head">
+              <h2 class="section-title">Hồ sơ mua sắm cá nhân</h2>
+              <button id="pref-reset-btn" type="button" class="link-btn">Đặt lại gu</button>
+            </div>
+            <div id="pref-learned-note" class="pref-learned" hidden></div>
+            <div class="pref-cats-wrap">
+              <div class="pref-label">Ngành hàng ưu tiên</div>
+              <div id="pref-cat-chips" class="pref-cats">
+                <button type="button" class="pref-cat-chip" data-pref-cat="Gia dụng">Gia dụng</button>
+                <button type="button" class="pref-cat-chip" data-pref-cat="Thời trang">Thời trang</button>
+                <button type="button" class="pref-cat-chip" data-pref-cat="Mỹ phẩm">Mỹ phẩm</button>
+                <button type="button" class="pref-cat-chip" data-pref-cat="Công nghệ">Công nghệ</button>
+                <button type="button" class="pref-cat-chip" data-pref-cat="Mẹ và bé">Mẹ và bé</button>
+                <button type="button" class="pref-cat-chip" data-pref-cat="Thực phẩm">Thực phẩm</button>
+              </div>
+            </div>
+            <div class="pref-grid">
+              <label class="pref-field">
+                <span>Ngân sách mặc định (đ)</span>
+                <input id="pref-budget" type="number" min="0" step="50000" placeholder="VD: 1500000">
+              </label>
+              <label class="pref-field">
+                <span>Thanh toán ưu tiên</span>
+                <select id="pref-payment">
+                  <option value="COD">COD</option>
+                  <option value="MoMo">Ví MoMo</option>
+                </select>
+              </label>
+              <label class="pref-field">
+                <span>Size quen dùng</span>
+                <input id="pref-size" type="text" maxlength="16" placeholder="VD: M, L, 41">
+              </label>
+              <label class="pref-field">
+                <span>Màu ưa thích</span>
+                <input id="pref-color" type="text" maxlength="24" placeholder="VD: đen, trắng">
+              </label>
+              <label class="pref-field">
+                <span>Dung tích tối thiểu (L)</span>
+                <input id="pref-capacity" type="number" min="0" step="0.5" placeholder="VD: 5">
+              </label>
+              <label class="pref-field">
+                <span>Chế độ chốt mặc định</span>
+                <select id="pref-close-mode">
+                  <option value="confirm_first">Hỏi trước khi đặt</option>
+                  <option value="auto_order">Tự động đặt COD</option>
+                </select>
+              </label>
+            </div>
+            <div class="pref-foot">
+              <span id="pref-save-status" class="pref-status"></span>
+              <button id="pref-save-btn" type="button" class="btn primary xs">Lưu hồ sơ</button>
+            </div>
+          </section>
+
+          <div class="koc-head">
+            <div class="koc-desc">KOL/KOC yêu thích được ưu tiên đề xuất lịch live và deal khớp nhu cầu.</div>
+            <div class="koc-filter-row">
+              <input id="creator-q" type="search" placeholder="Lọc theo tên KOC hoặc Brand..." aria-label="Lọc KOC hoặc Brand">
+              <button id="creator-search-btn" type="button" class="btn ghost xs">Lọc</button>
+            </div>
+          </div>
+          <div id="creators-list" class="panel-scroll koc-list" aria-live="polite"></div>
+        </div>
+      </aside>
+    </div>
   </div>
+
+  <!-- Flat 4px Checkout Modal (Dual-Method: COD default + Ví MoMo demo) -->
+  <div id="checkout-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="checkout-title" hidden>
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <div class="modal-brand">
+          <span class="brand-mark sm" aria-hidden="true">M</span>
+          <div>
+            <div class="modal-kicker">MOMO SHOPPING AGENT | THANH TOÁN 1 CHẠM</div>
+            <h3 id="checkout-title" class="modal-title">Xác nhận thanh toán</h3>
+          </div>
+        </div>
+        <button id="checkout-close" type="button" class="icon-btn" aria-label="Đóng">✕</button>
+      </div>
+
+      <div id="checkout-body" class="modal-body">
+        <div class="checkout-rows">
+          <div class="checkout-row">
+            <span class="checkout-k">Sản phẩm</span>
+            <span id="checkout-product" class="checkout-v strong"></span>
+          </div>
+          <div class="checkout-row">
+            <span class="checkout-k">Người bán</span>
+            <span id="checkout-brand" class="checkout-v"></span>
+          </div>
+          <div class="checkout-row" id="checkout-orig-row" hidden>
+            <span class="checkout-k">Giá gốc</span>
+            <span id="checkout-orig" class="checkout-v strike num"></span>
+          </div>
+          <div class="checkout-row">
+            <span class="checkout-k">Mã voucher áp dụng</span>
+            <span id="checkout-voucher" class="checkout-v voucher-val">Không áp mã</span>
+          </div>
+          <div class="checkout-row">
+            <label class="checkout-k" for="checkout-payment-method">Nguồn tiền</label>
+            <select id="checkout-payment-method" class="checkout-select" aria-label="Phương thức thanh toán">
+              <option value="COD">Thanh toán khi nhận hàng (COD)</option>
+              <option value="MoMo">Ví MoMo</option>
+            </select>
+          </div>
+          <div id="checkout-method-hint" class="checkout-method-hint" hidden></div>
+          <div class="checkout-row total">
+            <span class="checkout-k">Tổng thanh toán</span>
+            <span id="checkout-total" class="total-val"></span>
+          </div>
+        </div>
+
+        <ul id="checkout-evidence" class="checkout-evidence" hidden></ul>
+
+        <div id="checkout-demo-note" class="checkout-demo-note" hidden></div>
+
+        <div id="checkout-status" class="checkout-status" hidden></div>
+
+        <div id="checkout-status-split" class="checkout-status-split" hidden>
+          <div id="checkout-split-payment" class="checkout-status is-ok"></div>
+          <div id="checkout-split-order" class="checkout-status is-warn"></div>
+        </div>
+
+        <div id="checkout-momo-box" class="checkout-momo-box" hidden>
+          <div class="momo-box-head">
+            <span class="tag momo">VÍ MOMO</span>
+            <span id="checkout-momo-op" class="mono momo-op-id"></span>
+          </div>
+          <div id="checkout-momo-text" class="momo-box-text">
+            Đang chờ xác nhận thanh toán qua Ví MoMo. Đơn hàng sẽ được tạo ngay sau khi thanh toán thành công.
+          </div>
+          <div class="momo-box-actions">
+            <button id="momo-action-paid" type="button" class="btn primary sm">Xác nhận thanh toán MoMo</button>
+            <button id="momo-action-cancel" type="button" class="btn ghost sm">Hủy giao dịch</button>
+            <button id="momo-action-fail" type="button" class="btn ghost sm">Thanh toán thất bại</button>
+            <button id="momo-action-expire" type="button" class="btn ghost sm">Hết hạn giao dịch</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button id="checkout-cancel" type="button" class="btn ghost">Để sau</button>
+        <button id="checkout-submit" type="button" class="btn primary">Xác nhận đặt đơn COD</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/static/widget.js"></script>
 </body>
 </html>

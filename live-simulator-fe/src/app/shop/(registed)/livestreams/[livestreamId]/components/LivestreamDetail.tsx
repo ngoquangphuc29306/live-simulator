@@ -5,7 +5,7 @@ import {
   getLivestreamProducts,
 } from "@/services/api/livestream/livestream";
 import { Button } from "@/components/ui/button";
-import { ArrowRight, Eye, Loader2, ShoppingBag } from "lucide-react";
+import { ArrowRight, BarChart3, Eye, Loader2, ShoppingBag } from "lucide-react";
 import Link from "next/link";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/breadcrumb";
 import TabDescripLive from "./TabDescripLive";
 import TabProducts from "./TabProducts";
+import TabRevenue from "./TabRevenue";
 interface LivestreamDetailProps {
   livestreamId: string;
 }
@@ -162,13 +163,13 @@ export default function LivestreamDetail({
         </div>
       </div>
 
-      <div className="mx-10 my-5 flex-1">
-        <Card className="bg-white py-6 px-6 h-full shadow-lg rounded-xl">
+      <div className="mx-2 sm:mx-10 my-5 flex-1 min-w-0">
+        <Card className="bg-white py-6 px-3 sm:px-6 h-full shadow-lg rounded-xl">
           <Tabs
             defaultValue="description"
             className="w-full h-full flex flex-col"
           >
-            <TabsList className="mb-4 bg-gray-100  rounded-none flex-shrink-0">
+            <TabsList className="mb-4 bg-gray-100 rounded-none flex-shrink-0 flex-wrap h-auto max-w-full">
               <TabsTrigger
                 value="description"
                 className="data-[state=active]:bg-momo p-2  data-[state=active]:text-white  rounded-none cursor-pointer font-semibold"
@@ -182,6 +183,10 @@ export default function LivestreamDetail({
               >
                 <ShoppingBag className="w-4 h-4 mr-2" />
                 Sản phẩm trong Live ({products.length})
+              </TabsTrigger>
+              <TabsTrigger value="performance" className="data-[state=active]:bg-momo p-2 data-[state=active]:text-white rounded-none cursor-pointer font-semibold">
+                <BarChart3 className="w-4 h-4 mr-2" />
+                Hiệu quả phiên live
               </TabsTrigger>
             </TabsList>
 
@@ -200,11 +205,13 @@ export default function LivestreamDetail({
 
             <TabsContent value="product" className="mt-0">
               <TabProducts
-                livestreamId={livestreamId}
                 products={products}
                 productsLoading={productsLoading}
                 onProductsUpdate={handleProductsUpdate}
               />
+            </TabsContent>
+            <TabsContent value="performance" className="mt-0">
+              <TabRevenue key={livestreamId} livestreamId={livestreamId} />
             </TabsContent>
           </Tabs>
         </Card>

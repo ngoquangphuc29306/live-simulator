@@ -451,9 +451,8 @@ namespace ShopService.Api.Controllers
             if (accountId == Guid.Empty)
                 return Unauthorized();
 
-            // Kiểm tra người dùng có quyền với shop không
-            //if (!(await HasShopPermission(shopId, accountId)))
-            //    return Forbid();
+            if (!IsStaff() && !await _shopManagementService.HasShopPermissionAsync(shopId, accountId, "Owner"))
+                return Forbid();
 
             var members = await _shopManagementService.GetShopMembersAsync(shopId);
             return Ok(members);
@@ -525,25 +524,11 @@ namespace ShopService.Api.Controllers
         /// <returns>Kết quả thực hiện</returns>
         [HttpPut("{shopId}/members/{memberId}/role")]
         [Authorize(Roles = "Seller")]
-        [ProducesResponseType(StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status501NotImplemented)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status403Forbidden)]
-        public async Task<IActionResult> ChangeShopMemberRole(Guid shopId, Guid memberId, [FromBody] ChangeMemberRoleDto roleDto)
-        {
-            var accountId = GetCurrentUserId();
-            if (accountId == Guid.Empty)
-                return Unauthorized();
-
-            // Kiểm tra người dùng có quyền với shop không
-            //if (!(await HasShopPermission(shopId, accountId)))
-            //    return Forbid();
-
-            var result = await _shopManagementService.ChangeShopMemberRoleAsync(shopId, memberId, roleDto.Role, accountId);
-            if (!result)
-                return BadRequest(new { error = "Không thể thay đổi vai trò của thành viên" });
-
-            return Ok(new { success = true });
-        }
+        public IActionResult ChangeShopMemberRole(Guid shopId, Guid memberId, [FromBody] ChangeMemberRoleDto roleDto) =>
+            StatusCode(StatusCodes.Status501NotImplemented, new { error = "Chưa hỗ trợ thay đổi vai trò trong shop." });
 
         #endregion
 
@@ -557,25 +542,11 @@ namespace ShopService.Api.Controllers
         /// <returns>ID của lời mời</returns>
         [HttpPost("{shopId}/invite")]
         [Authorize(Roles = "Seller")]
-        [ProducesResponseType(StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status501NotImplemented)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status403Forbidden)]
-        public async Task<ActionResult<Guid>> InviteToShop(Guid shopId, [FromBody] SendInvitationDto invitationDto)
-        {
-            var accountId = GetCurrentUserId();
-            if (accountId == Guid.Empty)
-                return Unauthorized();
-
-            // Kiểm tra người dùng có quyền với shop không
-            //if (!(await HasShopPermission(shopId, accountId)))
-            //    return Forbid();
-
-            var invitationId = await _shopManagementService.SendInvitationAsync(shopId, invitationDto.Email, invitationDto.Role, accountId);
-            if (invitationId == Guid.Empty)
-                return BadRequest(new { error = "Không thể gửi lời mời" });
-
-            return Ok(new { invitationId });
-        }
+        public ActionResult<Guid> InviteToShop(Guid shopId, [FromBody] SendInvitationDto invitationDto) =>
+            StatusCode(StatusCodes.Status501NotImplemented, new { error = "Chưa hỗ trợ gửi lời mời vào shop." });
 
         /// <summary>
         /// Chấp nhận lời mời tham gia shop
@@ -584,21 +555,11 @@ namespace ShopService.Api.Controllers
         /// <returns>Kết quả thực hiện</returns>
         [HttpPost("invitations/accept")]
         [Authorize]
-        [ProducesResponseType(StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status501NotImplemented)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
-        public async Task<IActionResult> AcceptInvitation([FromQuery] string token)
-        {
-            var accountId = GetCurrentUserId();
-            if (accountId == Guid.Empty)
-                return Unauthorized();
-
-            var result = await _shopManagementService.AcceptInvitationAsync(token, accountId);
-            if (!result)
-                return BadRequest(new { error = "Không thể chấp nhận lời mời" });
-
-            return Ok(new { success = true });
-        }
+        public IActionResult AcceptInvitation([FromQuery] string token) =>
+            StatusCode(StatusCodes.Status501NotImplemented, new { error = "Chưa hỗ trợ chấp nhận lời mời vào shop." });
 
         /// <summary>
         /// Từ chối lời mời tham gia shop
@@ -607,21 +568,11 @@ namespace ShopService.Api.Controllers
         /// <returns>Kết quả thực hiện</returns>
         [HttpPost("invitations/decline")]
         [Authorize]
-        [ProducesResponseType(StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status501NotImplemented)]
         [ProducesResponseType(StatusCodes.Status401Unauthorized)]
         [ProducesResponseType(StatusCodes.Status400BadRequest)]
-        public async Task<IActionResult> DeclineInvitation([FromQuery] string token)
-        {
-            var accountId = GetCurrentUserId();
-            if (accountId == Guid.Empty)
-                return Unauthorized();
-
-            var result = await _shopManagementService.DeclineInvitationAsync(token, accountId);
-            if (!result)
-                return BadRequest(new { error = "Không thể từ chối lời mời" });
-
-            return Ok(new { success = true });
-        }
+        public IActionResult DeclineInvitation([FromQuery] string token) =>
+            StatusCode(StatusCodes.Status501NotImplemented, new { error = "Chưa hỗ trợ từ chối lời mời vào shop." });
 
         private Guid GetCurrentUserId()
         {

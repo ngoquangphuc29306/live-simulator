@@ -1,22 +1,40 @@
-"""Single-inbox task runtime, timers, Listener wiring, AsyncPostgresSaver helper, and Supervisor (Spec 8.3, B7)."""
+"""Single-inbox task runtime, shared per-live audio hub, timers, Listener wiring, AsyncPostgresSaver helper, and Supervisor (Spec 8.3, B7)."""
 import asyncio
 import logging
-from collections.abc import Callable
+import uuid
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from langgraph.checkpoint.memory import MemorySaver
 
+from livedeal.config import Settings
 from livedeal.gateway import ToolGateway
-from livedeal.graph import GraphDeps, build_graph, initial_state, make_serde
-from livedeal.listener import Listener
+from livedeal.graph import BACKLOG_RECHECK_S, GraphDeps, build_graph, initial_state, make_serde
+from livedeal.listener import AudioProgress, Listener
 from livedeal.models import InboxItem, SellerSpeech, ShoppingTask, TaskState, WorldModel
 from livedeal.platform_client import PlatformError
+from livedeal.stt import stt_prompt
 
 log = logging.getLogger(__name__)
 
 TERMINAL_STATES = frozenset({TaskState.ENDED, TaskState.ORDERED, TaskState.CANCELLED})
+
+
+def _utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
+def _is_auth_error(exc: PlatformError) -> bool:
+    return exc.status in (401, 403) or exc.code in (
+        "GRANT_REVOKED",
+        "GRANT_EXPIRED",
+        "GRANT_INVALID",
+        "SCOPE_MISSING",
+        "FORBIDDEN",
+    )
 
 
 class TaskLimitError(Exception):
@@ -63,8 +81,460 @@ class TaskInbox:
     def empty(self) -> bool:
         return self._queue.empty()
 
+    def pending(self) -> int:
+        return self._queue.qsize()
+
     async def join(self) -> None:
         await self._queue.join()
+
+
+@dataclass
+class _AudioSubscriber:
+    task_id: str
+    client: Any
+    stt: Any
+    room_factory: Callable[[], Any] | None
+    on_speech: Callable[[SellerSpeech], Awaitable[None]]
+    on_status: Callable[[str], None]
+    prompt_provider: Callable[[], str | None]
+    trace: Any
+    listen_started_at: datetime
+    max_listen_minutes: int
+    segment_queue_max: int
+    stt_timeout_s: float
+    authorized: bool = False
+    authorized_until: datetime | None = None
+    initial_token: Any = None
+    auth_retry_task: asyncio.Task | None = None
+    emitted: dict[int, datetime] = field(default_factory=dict)
+    emitted_epoch: str | None = None
+    cap_reached: bool = False
+
+
+class _SharedListenerHandle:
+    """Per-task Listener view backed by a shared per-live Listener, isolating emitted watermarks per subscriber."""
+
+    def __init__(self, channel: "_SharedLiveChannel", sub: _AudioSubscriber) -> None:
+        self._channel = channel
+        self._sub = sub
+
+    def progress(self) -> AudioProgress:
+        if self._channel.listener is None:
+            return AudioProgress(
+                epoch="",
+                listening=False,
+                heard_until=None,
+                vad_open_since=None,
+                pending={},
+                emitted={},
+                gaps=0,
+            )
+        base = self._channel.listener.progress()
+        sub_emitted = dict(self._sub.emitted) if self._sub.emitted_epoch == base.epoch else {}
+        return AudioProgress(
+            epoch=base.epoch,
+            listening=base.listening,
+            heard_until=base.heard_until,
+            vad_open_since=base.vad_open_since,
+            pending=base.pending,
+            emitted=sub_emitted,
+            gaps=base.gaps,
+        )
+
+    def mark_applied(self, epoch: str, seq: int) -> None:
+        if self._sub.emitted_epoch != epoch:
+            return
+        for k in [k for k in self._sub.emitted if k <= seq]:
+            self._sub.emitted.pop(k, None)
+
+
+class _SharedMediaClient:
+    """Fetches LiveKit media tokens using any authorized subscriber's grant, failing over on 401/403."""
+
+    def __init__(self, channel: "_SharedLiveChannel") -> None:
+        self._channel = channel
+
+    async def get_media_token(self, live_id: str):
+        last_auth_err: PlatformError | None = None
+        now = _utc(self._channel._now())
+        for sub in list(self._channel.subscribers.values()):
+            if not sub.authorized:
+                continue
+            if self._channel._is_sub_expired(sub):
+                await self._channel._expire_subscriber(sub)
+                continue
+            if sub.initial_token is not None:
+                cached = sub.initial_token
+                sub.initial_token = None
+                cached_exp = getattr(cached, "expires_at", None)
+                if cached_exp is None or now < _utc(cached_exp):
+                    return cached
+            try:
+                tok = await sub.client.get_media_token(live_id)
+                sub.authorized_until = getattr(tok, "expires_at", None)
+                return tok
+            except PlatformError as exc:
+                if _is_auth_error(exc):
+                    last_auth_err = exc
+                    await self._channel._drop_auth_failed_subscriber(sub, exc.code)
+                    continue
+                raise
+        if last_auth_err is not None:
+            raise last_auth_err
+        raise PlatformError("NO_SUBSCRIBERS", 401)
+
+
+class _FanoutStt:
+    """Delegates STT transcription once per shared utterance to the first authorized subscriber's STT backend."""
+
+    def __init__(self, channel: "_SharedLiveChannel") -> None:
+        self._channel = channel
+
+    async def transcribe(self, pcm: bytes, sample_rate: int, *, prompt: str | None = None) -> str:
+        sub = next((s for s in self._channel.subscribers.values() if s.authorized and s.stt is not None), None)
+        if sub is None or sub.stt is None:
+            return ""
+        if prompt is not None:
+            try:
+                return await sub.stt.transcribe(pcm, sample_rate, prompt=prompt)
+            except TypeError:
+                pass
+        return await sub.stt.transcribe(pcm, sample_rate)
+
+
+class _FanoutTrace:
+    """Mirrors shared listener trace events onto every authorized subscribed task's trace log."""
+
+    def __init__(self, channel: "_SharedLiveChannel") -> None:
+        self._channel = channel
+
+    async def log(self, _task_id: str, node: str, reason_code: str, evidence: list[str], data: dict[str, Any], latency_ms: int | None) -> None:
+        for sub in list(self._channel.subscribers.values()):
+            if sub.authorized and sub.trace is not None:
+                try:
+                    await sub.trace.log(sub.task_id, node, reason_code, evidence, data, latency_ms)
+                except Exception:
+                    pass
+
+
+class _SharedLiveChannel:
+    """Single LiveKit Listener + STT pipeline per live_id fanning out SellerSpeech to all active subscribers."""
+
+    def __init__(self, hub: "LiveAudioHub", live_id: str, now: Callable[[], datetime]) -> None:
+        self._hub = hub
+        self.live_id = live_id
+        self._now = now
+        self.subscribers: dict[str, _AudioSubscriber] = {}
+        self.stop_event = asyncio.Event()
+        self.listener: Listener | None = None
+        self.runner_task: asyncio.Task | None = None
+        self.last_status: str = "connecting"
+
+    def _is_sub_expired(self, sub: _AudioSubscriber) -> bool:
+        return (self._now() - sub.listen_started_at).total_seconds() >= sub.max_listen_minutes * 60
+
+    async def _expire_subscriber(self, sub: _AudioSubscriber) -> None:
+        if sub.cap_reached:
+            return
+        sub.cap_reached = True
+        sub.authorized = False
+        if sub.auth_retry_task is not None and not sub.auth_retry_task.done():
+            sub.auth_retry_task.cancel()
+        self.subscribers.pop(sub.task_id, None)
+        try:
+            sub.on_status("stopped")
+        except Exception:
+            pass
+        if sub.trace is not None:
+            try:
+                await sub.trace.log(sub.task_id, "listener", "LISTEN_CAP_REACHED", [], {"max_listen_minutes": sub.max_listen_minutes}, None)
+            except Exception:
+                pass
+        if not self.subscribers:
+            self.stop_event.set()
+
+    async def _drop_auth_failed_subscriber(self, sub: _AudioSubscriber, code: str) -> None:
+        sub.authorized = False
+        if sub.auth_retry_task is not None and not sub.auth_retry_task.done():
+            sub.auth_retry_task.cancel()
+        self.subscribers.pop(sub.task_id, None)
+        try:
+            sub.on_status("stopped")
+        except Exception:
+            pass
+        if sub.trace is not None:
+            try:
+                await sub.trace.log(sub.task_id, "listener", "LISTENER_STOPPED_AUTH", [], {"code": code}, None)
+            except Exception:
+                pass
+        if not self.subscribers:
+            self.stop_event.set()
+
+    async def _reverify_subscriber(self, sub: _AudioSubscriber) -> bool:
+        """Re-validates a subscriber's listen permission when its cached MediaToken expires."""
+        try:
+            fresh = await sub.client.get_media_token(self.live_id)
+        except PlatformError as exc:
+            if _is_auth_error(exc):
+                await self._drop_auth_failed_subscriber(sub, exc.code)
+                return False
+            # Transient error: fail-closed (skip delivering transcript until re-verified)
+            return False
+        except Exception:
+            return False
+        sub.authorized = True
+        sub.authorized_until = getattr(fresh, "expires_at", None)
+        sub.initial_token = fresh
+        return True
+
+    def _merged_prompt(self) -> str | None:
+        for sub in list(self.subscribers.values()):
+            if not sub.authorized:
+                continue
+            try:
+                p = sub.prompt_provider()
+            except Exception:
+                p = None
+            if p:
+                return p
+        return None
+
+    def _on_status(self, status: str) -> None:
+        self.last_status = status
+        for sub in list(self.subscribers.values()):
+            if not sub.authorized:
+                continue
+            try:
+                sub.on_status(status)
+            except Exception:
+                pass
+
+    async def _on_speech(self, speech: SellerSpeech) -> None:
+        now_utc = _utc(self._now())
+        for sub in list(self.subscribers.values()):
+            if not sub.authorized:
+                continue
+            if self._is_sub_expired(sub):
+                await self._expire_subscriber(sub)
+                continue
+            if sub.authorized_until is not None and now_utc >= _utc(sub.authorized_until):
+                if not await self._reverify_subscriber(sub):
+                    continue
+            if speech.epoch is not None and speech.seq is not None:
+                if sub.emitted_epoch != speech.epoch:
+                    sub.emitted.clear()
+                    sub.emitted_epoch = speech.epoch
+                sub.emitted[speech.seq] = speech.started_at
+            try:
+                await sub.on_speech(speech)
+            except Exception:
+                log.warning("Shared audio fan-out failed for task %s on live %s", sub.task_id, self.live_id)
+        # Clear internal Listener._emitted after per-subscriber tracking to keep memory bounded.
+        if self.listener is not None:
+            self.listener._emitted.clear()
+
+    def ensure_started(self, first_sub: _AudioSubscriber, *, resume_gap_from: datetime | None = None) -> None:
+        if self.runner_task is not None and not self.runner_task.done():
+            return
+        self.stop_event = asyncio.Event()
+        self.listener = Listener(
+            _SharedMediaClient(self),
+            _FanoutStt(self),
+            self._on_speech,
+            max_listen_minutes=10**6,  # enforced per-subscriber so newer tasks outlive older caps
+            segment_queue_max=first_sub.segment_queue_max,
+            stt_timeout_s=first_sub.stt_timeout_s,
+            prompt_provider=self._merged_prompt,
+            room_factory=first_sub.room_factory,
+            trace=_FanoutTrace(self),
+            task_id=self.live_id,
+            on_status=self._on_status,
+            now=self._now,
+        )
+
+        async def _run_channel() -> None:
+            assert self.listener is not None
+            try:
+                await self.listener.run(
+                    self.live_id,
+                    stop_event=self.stop_event,
+                    listen_started_at=first_sub.listen_started_at,
+                    resume_gap_from=resume_gap_from,
+                )
+            finally:
+                if not self.subscribers:
+                    self._hub._channels.pop(self.live_id, None)
+
+        self.runner_task = asyncio.create_task(_run_channel())
+
+    async def stop(self) -> None:
+        self.stop_event.set()
+        task = self.runner_task
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self.runner_task = None
+
+
+class LiveAudioHub:
+    """Shares one LiveKit Listener + STT pipeline per live_id across all concurrent TaskWorkers."""
+
+    def __init__(self, now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+        self._now = now
+        self._channels: dict[str, _SharedLiveChannel] = {}
+
+    def active_live_count(self) -> int:
+        return len(self._channels)
+
+    def subscriber_count(self, live_id: str) -> int:
+        ch = self._channels.get(live_id)
+        return len(ch.subscribers) if ch is not None else 0
+
+    async def subscribe(
+        self,
+        *,
+        live_id: str,
+        task_id: str,
+        client: Any,
+        stt: Any,
+        room_factory: Callable[[], Any] | None,
+        on_speech: Callable[[SellerSpeech], Awaitable[None]],
+        on_status: Callable[[str], None],
+        prompt_provider: Callable[[], str | None],
+        trace: Any,
+        listen_started_at: datetime,
+        max_listen_minutes: int,
+        segment_queue_max: int,
+        stt_timeout_s: float,
+        resume_gap_from: datetime | None = None,
+    ) -> _SharedListenerHandle:
+        sub = _AudioSubscriber(
+            task_id=task_id,
+            client=client,
+            stt=stt,
+            room_factory=room_factory,
+            on_speech=on_speech,
+            on_status=on_status,
+            prompt_provider=prompt_provider,
+            trace=trace,
+            listen_started_at=listen_started_at,
+            max_listen_minutes=max_listen_minutes,
+            segment_queue_max=segment_queue_max,
+            stt_timeout_s=stt_timeout_s,
+        )
+
+        # Verify listen permission for EVERY subscriber BEFORE enabling transcript delivery,
+        # even when joining an already-active shared LiveKit room / STT pipeline.
+        try:
+            tok = await client.get_media_token(live_id)
+            sub.authorized = True
+            sub.authorized_until = getattr(tok, "expires_at", None)
+            sub.initial_token = tok
+        except PlatformError as exc:
+            if _is_auth_error(exc):
+                try:
+                    sub.on_status("stopped")
+                except Exception:
+                    pass
+                if trace is not None:
+                    try:
+                        await trace.log(task_id, "listener", "LISTENER_STOPPED_AUTH", [], {"code": exc.code}, None)
+                    except Exception:
+                        pass
+                # Return a detached handle without adding sub or disrupting existing authorized subscribers
+                existing_ch = self._channels.get(live_id)
+                return _SharedListenerHandle(existing_ch or _SharedLiveChannel(self, live_id, self._now), sub)
+            # Transient error (e.g. LIVE_NOT_STARTED / 5xx): keep sub.authorized=False (fail-closed)
+            # and retry authorization in the background without delivering unauthorized transcripts.
+        except Exception:
+            pass
+
+        ch = self._channels.get(live_id)
+        joining_existing = ch is not None and ch.runner_task is not None and not ch.runner_task.done()
+        if ch is None:
+            ch = _SharedLiveChannel(self, live_id, self._now)
+            self._channels[live_id] = ch
+
+        ch.subscribers[task_id] = sub
+        handle = _SharedListenerHandle(ch, sub)
+
+        if not sub.authorized:
+            async def _retry_sub_auth() -> None:
+                while task_id in ch.subscribers and not ch.stop_event.is_set():
+                    await asyncio.sleep(0.5)
+                    if task_id not in ch.subscribers:
+                        return
+                    try:
+                        fresh = await sub.client.get_media_token(live_id)
+                    except PlatformError as exc:
+                        if _is_auth_error(exc):
+                            await ch._drop_auth_failed_subscriber(sub, exc.code)
+                            return
+                        continue
+                    except asyncio.CancelledError:
+                        return
+                    except Exception:
+                        continue
+                    sub.authorized = True
+                    sub.authorized_until = getattr(fresh, "expires_at", None)
+                    sub.initial_token = fresh
+                    if ch.runner_task is None or ch.runner_task.done():
+                        ch.ensure_started(sub, resume_gap_from=resume_gap_from)
+                    else:
+                        try:
+                            sub.on_status(ch.last_status)
+                        except Exception:
+                            pass
+                    return
+
+            sub.auth_retry_task = asyncio.create_task(_retry_sub_auth())
+            return handle
+
+        if not joining_existing:
+            ch.ensure_started(sub, resume_gap_from=resume_gap_from)
+        else:
+            try:
+                sub.on_status(ch.last_status)
+            except Exception:
+                pass
+            if resume_gap_from is not None:
+                gap_end = max(_utc(resume_gap_from), _utc(self._now()))
+                gap_speech = SellerSpeech(
+                    speech_id=f"g_{uuid.uuid4().hex[:8]}",
+                    text="",
+                    started_at=resume_gap_from,
+                    ended_at=gap_end,
+                    epoch=ch.listener.epoch if ch.listener is not None else None,
+                    seq=0,
+                    gap=True,
+                    gap_reason="RESTART",
+                )
+                try:
+                    await sub.on_speech(gap_speech)
+                except Exception:
+                    pass
+        return handle
+
+    async def unsubscribe(self, live_id: str, task_id: str) -> None:
+        ch = self._channels.get(live_id)
+        if ch is None:
+            return
+        removed = ch.subscribers.pop(task_id, None)
+        if removed is not None and removed.auth_retry_task is not None and not removed.auth_retry_task.done():
+            removed.auth_retry_task.cancel()
+        if not ch.subscribers:
+            self._channels.pop(live_id, None)
+            await ch.stop()
+
+    async def stop_all(self) -> None:
+        channels = list(self._channels.values())
+        self._channels.clear()
+        for ch in channels:
+            for s in list(ch.subscribers.values()):
+                if s.auth_retry_task is not None and not s.auth_retry_task.done():
+                    s.auth_retry_task.cancel()
+            ch.subscribers.clear()
+            await ch.stop()
 
 
 class TaskWorker:
@@ -78,17 +548,26 @@ class TaskWorker:
         *,
         stt: Any = None,
         room_factory: Callable[[], Any] | None = None,
+        audio_hub: LiveAudioHub | None = None,
         trace: Any = None,
         order_retry_s: float = 5.0,
+        segment_queue_max: int | None = None,
+        stt_timeout_s: float | None = None,
+        dialogue_mode: str = "legacy",
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ):
+        settings = Settings()
         self.task = task
         self.graph = graph
         self.client = client
         self.stt = stt
         self._room_factory = room_factory
+        self._audio_hub = audio_hub
         self._trace = trace
         self.order_retry_s = order_retry_s
+        self._segment_queue_max = settings.segment_queue_max if segment_queue_max is None else segment_queue_max
+        self._stt_timeout_s = settings.stt_timeout_s if stt_timeout_s is None else stt_timeout_s
+        self.dialogue_mode = dialogue_mode
         self._now = now
 
         self.inbox = TaskInbox()
@@ -98,6 +577,9 @@ class TaskWorker:
         self._seen_event_ids: set[str] = set()
         self._bg_tasks: list[asyncio.Task] = []
         self._timers: dict[str, asyncio.Task] = {}
+        self._timer_deadlines: dict[str, datetime | None] = {}
+        self._listener: Listener | _SharedListenerHandle | None = None
+        self._last_state: dict[str, Any] = {}
         self._listener_stop = asyncio.Event()
         self._stopping = False
         self._started = asyncio.Event()
@@ -107,7 +589,39 @@ class TaskWorker:
         self.last_speech_at: datetime | None = None
         self.last_speech_text: str | None = None
 
+    def audio_watermark(self, state: dict[str, Any]) -> datetime | None:
+        if self._listener is None:
+            return None
+        prog = self._listener.progress()
+        if prog.heard_until is None:
+            return None
+        candidates: list[datetime] = [prog.heard_until]
+        if prog.vad_open_since is not None:
+            candidates.append(prog.vad_open_since)
+        if prog.pending:
+            candidates.append(min(prog.pending.values()))
+        applied = state.get("speech_applied") if isinstance(state, dict) else None
+        applied_seq = (
+            int(applied["seq"])
+            if isinstance(applied, dict)
+            and applied.get("epoch") == prog.epoch
+            and applied.get("seq") is not None
+            else 0
+        )
+        unapplied = [ts for seq, ts in prog.emitted.items() if seq > applied_seq]
+        if unapplied:
+            candidates.append(min(unapplied))
+        return min(candidates)
+
     def get_telemetry(self) -> dict[str, Any]:
+        prog = self._listener.progress() if self._listener is not None else None
+        w = self.audio_watermark(self._last_state)
+        lag_s: float | None = None
+        if w is not None:
+            now = self._now()
+            w_utc = w if w.tzinfo is not None else w.replace(tzinfo=UTC)
+            now_utc = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+            lag_s = max(0.0, (now_utc - w_utc).total_seconds())
         return {
             "watching": not self._stopping,
             "sse_connected": self.sse_connected,
@@ -115,11 +629,24 @@ class TaskWorker:
             "last_sse_at": self.last_sse_at.isoformat() if self.last_sse_at else None,
             "last_speech_at": self.last_speech_at.isoformat() if self.last_speech_at else None,
             "last_speech_text": self.last_speech_text,
+            "audio_watermark_lag_s": lag_s,
+            "stt_pending": len(prog.pending) if prog is not None else 0,
+            "gaps": prog.gaps if prog is not None else 0,
+            "llm_budget": self._last_state.get("llm_budget"),
         }
 
     @property
     def config(self) -> dict[str, Any]:
-        return {"configurable": {"thread_id": self.task.task_id}}
+        return {
+            "configurable": {"thread_id": self.task.task_id},
+            "metadata": {
+                "thread_id": self.task.task_id,
+                "live_id": self.task.live_id,
+                "dialogue_mode": self.dialogue_mode,
+                "close_mode": self.task.close_mode,
+            },
+            "tags": [f"mode:{self.dialogue_mode}", f"close:{self.task.close_mode}"],
+        }
 
     def get_committed_cursor(self) -> str | None:
         return self._committed_cursor
@@ -149,24 +676,42 @@ class TaskWorker:
         self.last_speech_text = speech.text
         await self.inbox.put(InboxItem(kind="speech", payload=speech, received_at=self._now()))
 
-    def _schedule_timer(self, key: str, delay_s: float, payload: dict[str, Any]) -> None:
+    def _schedule_timer(
+        self,
+        key: str,
+        delay_s: float,
+        payload: dict[str, Any],
+        *,
+        due_at: datetime | None = None,
+    ) -> None:
         if key in self._timers and not self._timers[key].done():
-            return
+            if due_at is not None and self._timer_deadlines.get(key) != due_at:
+                self._cancel_timer(key)
+            else:
+                return
+
+        self._timer_deadlines[key] = due_at
 
         async def _fire():
+            me = asyncio.current_task()
             try:
                 if delay_s > 0:
                     await asyncio.sleep(delay_s)
-                self._timers.pop(key, None)
+                if self._timers.get(key) is me:
+                    self._timers.pop(key, None)
+                    self._timer_deadlines.pop(key, None)
                 if not self._stopping:
                     await self.inbox.put(InboxItem(kind="timer", payload=payload, received_at=self._now()))
             except asyncio.CancelledError:
-                self._timers.pop(key, None)
+                if self._timers.get(key) is me:
+                    self._timers.pop(key, None)
+                    self._timer_deadlines.pop(key, None)
                 return
 
         self._timers[key] = asyncio.create_task(_fire())
 
     def _cancel_timer(self, key: str) -> None:
+        self._timer_deadlines.pop(key, None)
         t = self._timers.pop(key, None)
         if t is not None and not t.done():
             t.cancel()
@@ -178,19 +723,19 @@ class TaskWorker:
         # 1. Task deadline timer
         if task.deadline_at is not None and not state.get("stopped"):
             delay = max(0.0, (task.deadline_at - now).total_seconds())
-            self._schedule_timer("deadline", delay, {"type": "TASK_DEADLINE"})
+            self._schedule_timer("deadline", delay, {"type": "TASK_DEADLINE"}, due_at=task.deadline_at)
         else:
             self._cancel_timer("deadline")
 
-        # 2. Question timeout timers (recreated from asked_at on restart)
+        # 2. Question timeout timers (uses Question.deadline so wait_request extensions reschedule cleanly)
         active_q_keys: set[str] = set()
         for q in state.get("questions") or []:
             if q.status == "waiting":
                 k = f"question:{q.question_id}"
                 active_q_keys.add(k)
-                due = q.asked_at + timedelta(seconds=task.limits.reply_timeout_s)
+                due = q.deadline(task.limits.reply_timeout_s)
                 delay = max(0.0, (due - now).total_seconds())
-                self._schedule_timer(k, delay, {"type": "QUESTION_TIMEOUT", "question_id": q.question_id})
+                self._schedule_timer(k, delay, {"type": "QUESTION_TIMEOUT", "question_id": q.question_id}, due_at=due)
         for k in list(self._timers.keys()):
             if k.startswith("question:") and k not in active_q_keys:
                 self._cancel_timer(k)
@@ -201,17 +746,58 @@ class TaskWorker:
         if card is not None:
             active_card_key = f"confirm:{card.card_id}"
             delay = max(0.0, (card.expires_at - now).total_seconds())
-            self._schedule_timer(active_card_key, delay, {"type": "CONFIRM_TIMEOUT", "card_id": card.card_id})
+            self._schedule_timer(active_card_key, delay, {"type": "CONFIRM_TIMEOUT", "card_id": card.card_id}, due_at=card.expires_at)
         for k in list(self._timers.keys()):
             if k.startswith("confirm:") and k != active_card_key:
                 self._cancel_timer(k)
 
-        # 4. Order reconciliation/retry timer when ORDERING
-        if state.get("status") == TaskState.ORDERING or state.get("pending_order") is not None:
-            delay = 0.0 if on_restart else self.order_retry_s
-            self._schedule_timer("order_retry", delay, {"type": "ORDER_RETRY"})
+        # 4. Order reconciliation/retry timer when ORDERING (distinct key from MoMo PENDING expiry timer so
+        # transitioning PENDING -> PAID + transient 503 never stays shadowed behind the 5-minute payment expiry timer!)
+        pending_order = state.get("pending_order")
+        if state.get("status") == TaskState.ORDERING or pending_order is not None:
+            payment_info = (pending_order or {}).get("payment") if isinstance(pending_order, dict) else None
+            if (
+                isinstance(pending_order, dict)
+                and pending_order.get("payment_method") == "MoMo"
+                and isinstance(payment_info, dict)
+                and payment_info.get("status") == "PENDING"
+                and payment_info.get("expires_at")
+            ):
+                self._cancel_timer("order_retry")
+                try:
+                    exp_dt = _utc(datetime.fromisoformat(str(payment_info["expires_at"])))
+                    delay = max(0.0, (exp_dt - _utc(now)).total_seconds())
+                    self._schedule_timer("order_payment_expiry", delay, {"type": "ORDER_RETRY"}, due_at=exp_dt)
+                except ValueError:
+                    delay = 0.0 if on_restart else self.order_retry_s
+                    self._schedule_timer("order_payment_expiry", delay, {"type": "ORDER_RETRY"})
+            else:
+                self._cancel_timer("order_payment_expiry")
+                delay = 0.0 if on_restart else self.order_retry_s
+                self._schedule_timer("order_retry", delay, {"type": "ORDER_RETRY"})
         else:
             self._cancel_timer("order_retry")
+            self._cancel_timer("order_payment_expiry")
+
+        # 5. Audio backlog recheck timer when transaction gate is waiting
+        if state.get("gate_since") and not state.get("stopped"):
+            self._schedule_timer("backlog", BACKLOG_RECHECK_S, {"type": "BACKLOG_RECHECK"})
+        else:
+            self._cancel_timer("backlog")
+
+        # 6. Dialogue retry timer (adaptive mode only — cancelled automatically on rollback to legacy)
+        raw_dial = state.get("next_dialogue_at")
+        if self.dialogue_mode == "adaptive" and raw_dial and not state.get("stopped"):
+            try:
+                due = datetime.fromisoformat(raw_dial)
+                due = due if due.tzinfo is not None else due.replace(tzinfo=UTC)
+                now_utc = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+                delay = max(0.0, (due - now_utc).total_seconds())
+                self._schedule_timer("dialogue", delay, {"type": "DIALOGUE_RETRY"}, due_at=due)
+            except ValueError:
+                self._cancel_timer("dialogue")
+        else:
+            self._cancel_timer("dialogue")
 
     async def _sse_producer(self, initial_cursor: str | None) -> None:
         cursor = initial_cursor
@@ -229,6 +815,8 @@ class TaskWorker:
                         cursor = ev.cursor
                     if ev.type in ("LIVE_ENDED", "GRANT_REVOKED"):
                         self.sse_connected = False
+                        if ev.type == "GRANT_REVOKED":
+                            self._listener_stop.set()
                         return
                 self.sse_connected = False
                 return
@@ -239,7 +827,8 @@ class TaskWorker:
                     cursor = snap.cursor
                     await self.inbox.put(InboxItem(kind="snapshot", payload=snap, received_at=self._now()))
                     continue
-                if exc.status == 401 or exc.code in ("GRANT_REVOKED", "GRANT_EXPIRED"):
+                if _is_auth_error(exc):
+                    self._listener_stop.set()
                     await self.inbox.put(
                         InboxItem(kind="user", payload={"type": "USER_STOPPED", "reason": exc.code}, received_at=self._now())
                     )
@@ -257,22 +846,58 @@ class TaskWorker:
     def _on_audio_status(self, status: str) -> None:
         self.audio_status = status
 
-    async def _listener_producer(self, listen_started_at: datetime | None) -> None:
+    async def _listener_producer(
+        self,
+        listen_started_at: datetime | None,
+        resume_gap_from: datetime | None = None,
+    ) -> None:
+        if self._audio_hub is not None:
+            handle = await self._audio_hub.subscribe(
+                live_id=self.task.live_id,
+                task_id=self.task.task_id,
+                client=self.client,
+                stt=self.stt,
+                room_factory=self._room_factory,
+                on_speech=self.submit_speech,
+                on_status=self._on_audio_status,
+                prompt_provider=lambda: stt_prompt(self._last_state.get("world")),
+                trace=self._trace,
+                listen_started_at=listen_started_at or self._now(),
+                max_listen_minutes=self.task.limits.max_listen_minutes,
+                segment_queue_max=self._segment_queue_max,
+                stt_timeout_s=self._stt_timeout_s,
+                resume_gap_from=resume_gap_from,
+            )
+            self._listener = handle
+            try:
+                await self._listener_stop.wait()
+            except asyncio.CancelledError:
+                pass
+            finally:
+                await self._audio_hub.unsubscribe(self.task.live_id, self.task.task_id)
+                self._on_audio_status("stopped")
+            return
+
         listener = Listener(
             self.client,
             self.stt,
             self.submit_speech,
             max_listen_minutes=self.task.limits.max_listen_minutes,
+            segment_queue_max=self._segment_queue_max,
+            stt_timeout_s=self._stt_timeout_s,
+            prompt_provider=lambda: stt_prompt(self._last_state.get("world")),
             room_factory=self._room_factory,
             trace=self._trace,
             task_id=self.task.task_id,
             on_status=self._on_audio_status,
             now=self._now,
         )
+        self._listener = listener
         await listener.run(
             self.task.live_id,
             stop_event=self._listener_stop,
             listen_started_at=listen_started_at,
+            resume_gap_from=resume_gap_from,
         )
 
     async def _invoke(self, item: InboxItem, graph_input: dict[str, Any]) -> dict[str, Any] | None:
@@ -328,6 +953,7 @@ class TaskWorker:
         if not has_checkpoint and current_state.get("listen_started_at") is None:
             current_state["listen_started_at"] = self._now()
 
+        self._last_state = current_state
         self._committed_cursor = current_state.get("sse_cursor")
         self._seen_event_ids = set(current_state.get("seen_event_ids") or [])
 
@@ -355,8 +981,40 @@ class TaskWorker:
             self._bg_tasks.append(sse_task)
 
             if self.stt is not None and initial_live_status == "live":
+                resume_gap_from: datetime | None = None
+                if has_checkpoint:
+                    applied = current_state.get("speech_applied")
+                    if isinstance(applied, dict) and applied.get("ended_at"):
+                        try:
+                            resume_gap_from = datetime.fromisoformat(applied["ended_at"])
+                        except ValueError:
+                            resume_gap_from = None
+                    if resume_gap_from is None:
+                        lsa = current_state.get("listen_started_at")
+                        if isinstance(lsa, datetime):
+                            resume_gap_from = lsa
+                        elif isinstance(lsa, str):
+                            try:
+                                resume_gap_from = datetime.fromisoformat(lsa)
+                            except ValueError:
+                                resume_gap_from = None
+                if resume_gap_from is not None:
+                    # Queue RESTART gap BEFORE _started.set() so pre-outage spoken facts & ConfirmCards
+                    # are ALWAYS invalidated ahead of any USER_CONFIRMED (COD or MoMo) on recovery.
+                    gap_end = max(_utc(resume_gap_from), _utc(self._now()))
+                    restart_gap = SellerSpeech(
+                        speech_id=f"g_restart_{uuid.uuid4().hex[:8]}",
+                        text="",
+                        started_at=resume_gap_from,
+                        ended_at=gap_end,
+                        epoch=None,
+                        seq=0,
+                        gap=True,
+                        gap_reason="RESTART",
+                    )
+                    await self.inbox.put(InboxItem(kind="speech", payload=restart_gap, received_at=self._now()))
                 listen_task = asyncio.create_task(
-                    self._listener_producer(current_state.get("listen_started_at"))
+                    self._listener_producer(current_state.get("listen_started_at"), resume_gap_from=None)
                 )
                 self._bg_tasks.append(listen_task)
                 listener_started = True
@@ -409,8 +1067,16 @@ class TaskWorker:
                     self._ack(item, True)
                     failures = 0
                     current_state = dict(result)
+                    self._last_state = current_state
                     self._committed_cursor = current_state.get("sse_cursor")
                     self._seen_event_ids = set(current_state.get("seen_event_ids") or [])
+
+                    if item.kind == "speech" and self._listener is not None:
+                        sp = item.payload
+                        sp_epoch = getattr(sp, "epoch", None) if not isinstance(sp, dict) else sp.get("epoch")
+                        sp_seq = getattr(sp, "seq", None) if not isinstance(sp, dict) else sp.get("seq")
+                        if sp_epoch is not None and sp_seq is not None:
+                            self._listener.mark_applied(sp_epoch, int(sp_seq))
 
                     if current_state.get("stopped"):
                         self._listener_stop.set()
@@ -456,6 +1122,12 @@ class Supervisor:
         llm: Any = None,
         trace: Any = None,
         speech_needs_confirm: bool | None = None,
+        dialogue_mode: Literal["legacy", "shadow", "adaptive"] = "legacy",
+        segment_queue_max: int = 8,
+        stt_timeout_s: float = 10.0,
+        llm_budget_capacity: int = 30,
+        llm_budget_refill_per_min: float = 4.0,
+        llm_budget_reserve_p0: int = 10,
         order_retry_s: float = 5.0,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ):
@@ -463,15 +1135,32 @@ class Supervisor:
         self.llm = llm
         self.trace = trace
         self.speech_needs_confirm = speech_needs_confirm
+        self.dialogue_mode: Literal["legacy", "shadow", "adaptive"] = dialogue_mode
+        self.segment_queue_max = segment_queue_max
+        self.stt_timeout_s = stt_timeout_s
+        self.llm_budget_capacity = llm_budget_capacity
+        self.llm_budget_refill_per_min = llm_budget_refill_per_min
+        self.llm_budget_reserve_p0 = llm_budget_reserve_p0
         self.order_retry_s = order_retry_s
         self._now = now
         self._reader_graph = build_graph(
-            GraphDeps(client=None, llm=llm, trace=trace, now=now, speech_needs_confirm=speech_needs_confirm),
+            GraphDeps(
+                client=None,
+                llm=llm,
+                trace=trace,
+                now=now,
+                speech_needs_confirm=speech_needs_confirm,
+                dialogue_mode=dialogue_mode,
+                llm_budget_capacity=llm_budget_capacity,
+                llm_budget_refill_per_min=llm_budget_refill_per_min,
+                llm_budget_reserve_p0=llm_budget_reserve_p0,
+            ),
             checkpointer=self.checkpointer,
         )
         self._workers: dict[str, TaskWorker] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._account_tasks: dict[str, str] = {}
+        self._audio_hub = LiveAudioHub(now=now)
 
     def active_count(self) -> int:
         return len(self._workers)
@@ -487,6 +1176,8 @@ class Supervisor:
         stt: Any = None,
         room_factory: Callable[[], Any] | None = None,
         grant_scopes: set[str] | None = None,
+        allowed_payment_methods: set[str] | None = None,
+        momo_provider: Any = None,
         order_retry_s: float | None = None,
     ) -> TaskWorker:
         if account_id in self._account_tasks:
@@ -495,7 +1186,14 @@ class Supervisor:
             raise TaskLimitError("SYSTEM_LIMIT_EXCEEDED", "Hệ thống đã đạt giới hạn 10 task đồng thời.")
 
         effective_llm = llm if llm is not None else self.llm
-        effective_gw = gateway or ToolGateway(client, llm=effective_llm, trace=self.trace, now=self._now)
+        effective_gw = gateway or ToolGateway(
+            client,
+            llm=effective_llm,
+            trace=self.trace,
+            momo_provider=momo_provider,
+            allowed_payment_methods=allowed_payment_methods,
+            now=self._now,
+        )
         deps = GraphDeps(
             client=client,
             llm=effective_llm,
@@ -504,6 +1202,13 @@ class Supervisor:
             now=self._now,
             speech_needs_confirm=self.speech_needs_confirm,
             grant_scopes=grant_scopes,
+            audio_mode="on" if stt is not None else "off",
+            dialogue_mode=self.dialogue_mode,
+            llm_budget_capacity=self.llm_budget_capacity,
+            llm_budget_refill_per_min=self.llm_budget_refill_per_min,
+            llm_budget_reserve_p0=self.llm_budget_reserve_p0,
+            allowed_payment_methods=allowed_payment_methods,
+            momo_provider=momo_provider,
         )
         graph = build_graph(deps, checkpointer=self.checkpointer)
         worker = TaskWorker(
@@ -512,10 +1217,16 @@ class Supervisor:
             client,
             stt=stt,
             room_factory=room_factory,
+            audio_hub=self._audio_hub,
             trace=self.trace,
             order_retry_s=self.order_retry_s if order_retry_s is None else order_retry_s,
+            segment_queue_max=self.segment_queue_max,
+            stt_timeout_s=self.stt_timeout_s,
+            dialogue_mode=self.dialogue_mode,
             now=self._now,
         )
+        deps.audio_watermark = worker.audio_watermark
+        deps.inbox_pending = worker.inbox.pending
         self._workers[task.task_id] = worker
         self._account_tasks[account_id] = task.task_id
 
@@ -595,3 +1306,4 @@ class Supervisor:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await self._audio_hub.stop_all()

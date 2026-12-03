@@ -1,7 +1,7 @@
 {
   "meta": {
     "contract": "LiveDeal Agent API",
-    "version": "1.3.0",
+    "version": "1.4.0",
     "frozen": "2026-12-02",
     "changes": [
       "1.1.0: GET /lives/{liveId}/snapshot (live + giỏ + voucher + cursor, cùng khoá với poller); GET /cart bỏ cursor.",
@@ -12,7 +12,8 @@
       "1.1.0: khoá giỏ có số lần thêm; response giỏ có quantity; mỗi endpoint có scope; thêm schemas; sửa UUID và dòng thời gian.",
       "1.2.0: voucher riêng (targetAccountId) và trạng thái ví không vào log chung của live; LIVE_VOUCHER_* của mã riêng chỉ gửi cho grant của người nhận; voucher trong event có inWallet = null.",
       "1.2.0: token nghe hết hạn 10 phút; /cart trả object CartItem thật; Idempotency chỉ lưu kết quả cuối (không lưu 429, 5xx, IN_PROGRESS); grant_orders giữ chỗ theo operationId trước khi gọi checkout.",
-      "1.3.0: mở rộng Live thêm hostId, hostName, scheduledStartTime, thumbnailUrl, tags; thêm schema Creator và 2 endpoint discovery GET /lives, GET /creators dưới scope live.read để đề xuất lịch live, sản phẩm live và cá nhân hoá KOL/KOC."
+      "1.3.0: mở rộng Live thêm hostId, hostName, scheduledStartTime, thumbnailUrl, tags; thêm schema Creator và 2 endpoint discovery GET /lives, GET /creators dưới scope live.read để đề xuất lịch live, sản phẩm live và cá nhân hoá KOL/KOC.",
+      "1.4.0: hỗ trợ phương thức thanh toán MoMo (demo/sandbox) trong Limits.allowedPaymentMethods và POST /lives/{liveId}/orders (thêm paymentTransactionId tuỳ chọn); mở rộng schema Order thêm paymentMethod, paymentStatus, paymentTransactionId để phân biệt đơn COD chưa thu tiền (Pending) và đơn MoMo đã thanh toán (Paid)."
     ],
     "spec": "docs/superpowers/specs/2026-11-26-livedeal-agent-architecture-design.md (mục 6)",
     "baseUrl": "https://<platform>/agent-api/v1",
@@ -67,7 +68,7 @@
       "fields": {
         "maxOrderTotalVnd": "int",
         "maxOrdersPerDay": "int",
-        "allowedPaymentMethods": "string[] (COD | BankTransfer)",
+        "allowedPaymentMethods": "string[] (COD | BankTransfer | MoMo)",
         "maxCommentsPerLivePerMinute": "int"
       }
     },
@@ -244,6 +245,9 @@
         "operationId",
         "status",
         "total",
+        "paymentMethod",
+        "paymentStatus",
+        "paymentTransactionId",
         "createdAt"
       ],
       "fields": {
@@ -252,6 +256,9 @@
         "operationId": "string",
         "status": "Waiting | Pending | Processing | Packed | Shipped | OnDelivere | Delivered | Completed | Cancelled | Returning | Refunded",
         "total": "int",
+        "paymentMethod": "COD | BankTransfer | MoMo",
+        "paymentStatus": "Pending | Paid | Failed | Refunded | PartiallyRefunded",
+        "paymentTransactionId": "string | null (mã giao dịch thanh toán demo/sandbox nếu có; null với COD chưa thu tiền)",
         "createdAt": "datetime"
       }
     },
@@ -1108,9 +1115,48 @@
           "operationId": "order:task_01J9:2",
           "status": "Pending",
           "total": 1410000,
+          "paymentMethod": "COD",
+          "paymentStatus": "Pending",
+          "paymentTransactionId": null,
           "createdAt": "2026-11-27T09:17:30Z"
         },
         "error": null
+      },
+      "momoDemoExample": {
+        "note": "Đặt đơn bằng Ví MoMo (demo/sandbox). Backend lưu paymentMethod=MoMo, paymentStatus=Paid và trả mã giao dịch demo.",
+        "request": {
+          "headers": {
+            "Idempotency-Key": "order:task_01J9:3"
+          },
+          "body": {
+            "operationId": "order:task_01J9:3",
+            "items": [
+              {
+                "liveProductId": "a1000000-0000-4000-8000-000000000002",
+                "quantity": 1
+              }
+            ],
+            "voucherCode": "LIVE200K",
+            "paymentMethod": "MoMo",
+            "paymentTransactionId": "MOMO-DEMO-20261202-0001",
+            "expectedTotal": 1410000
+          }
+        },
+        "response": {
+          "success": true,
+          "data": {
+            "orderId": "f1000000-0000-4000-8000-000000000002",
+            "orderCode": "SC-20261127-0002",
+            "operationId": "order:task_01J9:3",
+            "status": "Pending",
+            "total": 1410000,
+            "paymentMethod": "MoMo",
+            "paymentStatus": "Paid",
+            "paymentTransactionId": "MOMO-DEMO-20261202-0001",
+            "createdAt": "2026-11-27T09:18:00Z"
+          },
+          "error": null
+        }
       },
       "priceChangedExample": {
         "note": "Lần thử 1 (order:task_01J9:1) lúc 09:16:20, ngay sau khi giá lên 1.700.000 (seq 9). Agent hiện thẻ mới; giá về lại 1.590.000 (seq 10); người dùng xác nhận; lần thử 2 thành công.",
@@ -1190,6 +1236,9 @@
           "operationId": "order:task_01J9:2",
           "status": "Pending",
           "total": 1410000,
+          "paymentMethod": "COD",
+          "paymentStatus": "Pending",
+          "paymentTransactionId": null,
           "createdAt": "2026-11-27T09:17:30Z"
         },
         "error": null
@@ -1213,6 +1262,9 @@
           "operationId": "order:task_01J9:2",
           "status": "Pending",
           "total": 1410000,
+          "paymentMethod": "COD",
+          "paymentStatus": "Pending",
+          "paymentTransactionId": null,
           "createdAt": "2026-11-27T09:17:30Z"
         },
         "error": null

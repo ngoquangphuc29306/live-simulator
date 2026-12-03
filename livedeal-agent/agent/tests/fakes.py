@@ -12,6 +12,7 @@ import httpx
 
 from livedeal.models import (
     CartItem,
+    CategorySummary,
     Creator,
     Event,
     Live,
@@ -340,6 +341,21 @@ class FakePlatform:
             ]
         return [c.model_copy(deep=True) for c in creators[:limit]]
 
+    async def list_categories(self, *, q: str | None = None, limit: int = 100, use_cache: bool = True) -> list[CategorySummary]:
+        del use_cache
+        self._check_auth()
+        cats = list(getattr(self, "categories", []))
+        if not cats:
+            seen: set[str] = set()
+            for item in self.items.values():
+                if item.category and item.category.lower() not in seen:
+                    seen.add(item.category.lower())
+                    cats.append(CategorySummary(category_id=f"cat-{len(cats)+1}", name=item.category, slug=item.category))
+        if q:
+            term = q.strip().lower()
+            cats = [c for c in cats if term in c.name.lower() or term in c.slug.lower()]
+        return [c.model_copy(deep=True) for c in cats[:limit]]
+
     async def get_live(self, live_id: str) -> Live:
         self._check_auth()
         if live_id == self.live.live_id:
@@ -388,6 +404,7 @@ class FakePlatform:
             raise PlatformError("LIVE_NOT_STARTED", 409)
         data = copy.deepcopy(ENDPOINTS["GET /lives/{liveId}/media-token"]["response"]["data"])
         data["token"] = f"tok-{self.media_token_calls}"
+        data["expiresAt"] = (self._now() + timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
         return MediaToken.model_validate(data)
 
     async def post_comment(self, live_id: str, text: str, idem_key: str) -> dict[str, Any]:
@@ -525,6 +542,7 @@ class FakePlatform:
         voucher_code: str | None,
         payment_method: str,
         expected_total: int,
+        payment_transaction_id: str | None = None,
     ) -> Order:
         self._check_auth()
         req = {
@@ -534,6 +552,7 @@ class FakePlatform:
             "voucher_code": voucher_code,
             "payment_method": payment_method,
             "expected_total": expected_total,
+            "payment_transaction_id": payment_transaction_id,
         }
         self.order_requests.append(req)
 
@@ -541,7 +560,7 @@ class FakePlatform:
             effect = self.order_side_effects.pop(0)
             if effect == "CREATE_THEN_NETWORK_ERROR":
                 # Simulates response lost after server committed the order.
-                self._commit_order(operation_id, items, voucher_code, payment_method, expected_total)
+                self._commit_order(operation_id, items, voucher_code, payment_method, expected_total, payment_transaction_id)
                 raise PlatformError("NETWORK_ERROR", 0)
             if isinstance(effect, Exception):
                 raise effect
@@ -549,7 +568,7 @@ class FakePlatform:
         if operation_id in self.orders_by_op:
             return self.orders_by_op[operation_id]
 
-        return self._commit_order(operation_id, items, voucher_code, payment_method, expected_total)
+        return self._commit_order(operation_id, items, voucher_code, payment_method, expected_total, payment_transaction_id)
 
     def _commit_order(
         self,
@@ -558,6 +577,7 @@ class FakePlatform:
         voucher_code: str | None,
         payment_method: str,
         expected_total: int,
+        payment_transaction_id: str | None = None,
     ) -> Order:
         if payment_method not in self.allowed_payment_methods:
             raise PlatformError("PAYMENT_NOT_ALLOWED", 403)
@@ -587,12 +607,16 @@ class FakePlatform:
         if voucher_code and voucher_code in self.vouchers:
             v = self.vouchers[voucher_code]
             self.vouchers[voucher_code] = v.model_copy(update={"remaining": max(0, v.remaining - 1)})
+        is_paid_momo = payment_method == "MoMo" and bool(payment_transaction_id)
         order = Order(
             order_id=str(uuid.uuid4()),
             order_code=f"SC-FAKE-{len(self.orders_by_op) + 1:04d}",
             operation_id=operation_id,
-            status="Pending",
+            status="Pending" if (payment_method == "COD" or is_paid_momo) else "Waiting",
             total=q.total,
+            payment_method=payment_method,
+            payment_status="Paid" if is_paid_momo else "Pending",
+            payment_transaction_id=payment_transaction_id if payment_method == "MoMo" else None,
             created_at=self._now(),
         )
         self.orders_by_op[operation_id] = order

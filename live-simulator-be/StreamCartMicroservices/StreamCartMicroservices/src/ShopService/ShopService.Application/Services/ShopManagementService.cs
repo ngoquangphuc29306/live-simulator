@@ -146,7 +146,7 @@ namespace ShopService.Application.Services
                     var shop = await _shopRepository.GetByIdAsync(shopId.ToString());
                     if (shop != null)
                     {
-                        var enhancedResult = await MapShopToDtoAsync(shop);
+                        var enhancedResult = MapShopToDto(shop);
                         return enhancedResult;
                     }
                 }
@@ -168,7 +168,7 @@ namespace ShopService.Application.Services
 
                 foreach (var shop in shops)
                 {
-                    var shopDto = await MapShopToDtoAsync(shop);
+                    var shopDto = MapShopToDto(shop);
                     shopDtos.Add(shopDto);
                 }
 
@@ -239,7 +239,7 @@ namespace ShopService.Application.Services
                 var shopDtos = new List<ShopDto>();
                 foreach (var shop in pagedShops.Items)
                 {
-                    var shopDto = await MapShopToDtoAsync(shop);
+                    var shopDto = MapShopToDto(shop);
                     shopDtos.Add(shopDto);
                 }
 
@@ -270,11 +270,10 @@ namespace ShopService.Application.Services
             {
                 var shops = await _shopRepository.GetByStatusAsync(status);
 
-                // ✅ FIX: Sử dụng MapShopToDtoAsync thay vì MapShopToDto
                 var shopDtos = new List<ShopDto>();
                 foreach (var shop in shops)
                 {
-                    var shopDto = await MapShopToDtoAsync(shop);
+                    var shopDto = MapShopToDto(shop);
                     shopDtos.Add(shopDto);
                 }
 
@@ -300,7 +299,7 @@ namespace ShopService.Application.Services
                     var shop = await _shopRepository.GetByIdAsync(shopDto.Id.ToString());
                     if (shop != null)
                     {
-                        var enhancedShop = await MapShopToDtoAsync(shop);
+                        var enhancedShop = MapShopToDto(shop);
                         enhancedResults.Add(enhancedShop);
                     }
                     else
@@ -333,7 +332,7 @@ namespace ShopService.Application.Services
                     var shop = await _shopRepository.GetByIdAsync(shopDto.Id.ToString());
                     if (shop != null)
                     {
-                        var enhancedShop = await MapShopToDtoAsync(shop);
+                        var enhancedShop = MapShopToDto(shop);
                         enhancedResults.Add(enhancedShop);
                     }
                     else
@@ -363,7 +362,7 @@ namespace ShopService.Application.Services
                     var shop = await _shopRepository.GetByIdAsync(shopDto.Id.ToString());
                     if (shop != null)
                     {
-                        var enhancedShop = await MapShopToDtoAsync(shop);
+                        var enhancedShop = MapShopToDto(shop);
                         enhancedResults.Add(enhancedShop);
                     }
                     else
@@ -473,7 +472,8 @@ namespace ShopService.Application.Services
                 }
 
                 // Không cho phép xóa Owner
-                if (await HasShopPermissionAsync(shopId, accountId, "Owner"))
+                if (!await IsShopMemberAsync(shopId, accountId) ||
+                    (Guid.TryParse(shop.CreatedBy, out var owner) && owner == accountId))
                 {
                     _logger.LogWarning("Không thể xóa chủ sở hữu khỏi shop {ShopId}", shopId);
                     return false;
@@ -492,193 +492,41 @@ namespace ShopService.Application.Services
             }
         }
 
-        public async Task<bool> ChangeShopMemberRoleAsync(Guid shopId, Guid accountId, string newRole, Guid updatedByAccountId)
-        {
-            try
-            {
-                // Kiểm tra shop tồn tại
-                var shop = await _shopRepository.GetByIdAsync(shopId.ToString());
-                if (shop == null)
-                {
-                    _logger.LogWarning("Không thể thay đổi vai trò: Shop {ShopId} không tồn tại", shopId);
-                    return false;
-                }
-
-                // Kiểm tra người thực hiện có quyền thay đổi vai trò
-                if (!await HasShopPermissionAsync(shopId, updatedByAccountId, "Owner"))
-                {
-                    _logger.LogWarning("Tài khoản {AccountId} không có quyền thay đổi vai trò trong shop {ShopId}", updatedByAccountId, shopId);
-                    return false;
-                }
-
-                // Không cho phép thay đổi vai trò Owner
-                if (await HasShopPermissionAsync(shopId, accountId, "Owner") && newRole != "Owner")
-                {
-                    _logger.LogWarning("Không thể thay đổi vai trò của chủ sở hữu shop {ShopId}", shopId);
-                    return false;
-                }
-
-                // TODO: Cập nhật vai trò trong bảng liên kết Account-Shop
-
-                _logger.LogInformation("Đã thay đổi vai trò của thành viên {AccountId} trong shop {ShopId} thành {Role}", accountId, shopId, newRole);
-                return true;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Lỗi khi thay đổi vai trò của thành viên {AccountId} trong shop {ShopId}", accountId, shopId);
-                return false;
-            }
-        }
-
         public async Task<IEnumerable<ShopMemberDto>> GetShopMembersAsync(Guid shopId)
         {
-            try
+            var shop = await _shopRepository.GetByIdAsync(shopId.ToString());
+            if (shop == null || shop.IsDeleted) return Array.Empty<ShopMemberDto>();
+            var accounts = await _accountServiceClient.GetAccountsByShopIdAsync(shopId);
+            Guid.TryParse(shop.CreatedBy, out var owner);
+            return accounts.Select(a => new ShopMemberDto
             {
-                // Kiểm tra shop tồn tại
-                var shop = await _shopRepository.GetByIdAsync(shopId.ToString());
-                if (shop == null)
-                {
-                    _logger.LogWarning("Không thể lấy danh sách thành viên: Shop {ShopId} không tồn tại", shopId);
-                    return Enumerable.Empty<ShopMemberDto>();
-                }
-
-                // TODO: Lấy danh sách thành viên từ bảng liên kết Account-Shop
-                // Hiện tại trả về danh sách rỗng cho đến khi triển khai
-                return Enumerable.Empty<ShopMemberDto>();
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Lỗi khi lấy danh sách thành viên của shop {ShopId}", shopId);
-                return Enumerable.Empty<ShopMemberDto>();
-            }
+                AccountId = a.Id,
+                FullName = a.Fullname,
+                Role = a.Id == owner ? "Owner" : a.Role.ToString()
+            }).ToList();
         }
 
         public async Task<bool> IsShopMemberAsync(Guid shopId, Guid accountId)
         {
-            try
-            {
-                // Kiểm tra shop tồn tại
-                var shop = await _shopRepository.GetByIdAsync(shopId.ToString());
-                if (shop == null)
-                {
-                    return false;
-                }
-
-                // Kiểm tra account có phải là thành viên của shop không
-                var shopForAccount = await _shopRepository.GetByIdForAccountAsync(shopId, accountId);
-                return shopForAccount != null;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Lỗi khi kiểm tra thành viên {AccountId} trong shop {ShopId}", accountId, shopId);
-                return false;
-            }
+            if (shopId == Guid.Empty || accountId == Guid.Empty) return false;
+            var account = await _accountServiceClient.GetAccountByAccountIdAsync(accountId);
+            return account.Id == accountId && account.IsActive &&
+                Guid.TryParse(account.ShopId, out var linkedShop) && linkedShop == shopId;
         }
 
         public async Task<bool> HasShopPermissionAsync(Guid shopId, Guid accountId, string requiredRole)
         {
-            try
-            {
-                // Kiểm tra shop tồn tại
-                var shop = await _shopRepository.GetByIdAsync(shopId.ToString());
-                if (shop == null)
-                {
-                    return false;
-                }
+            // Owner is the only shop-level role currently persisted, via the shop creator.
+            if (string.IsNullOrWhiteSpace(requiredRole) || !requiredRole.Split(',', StringSplitOptions.TrimEntries)
+                .Contains("Owner", StringComparer.OrdinalIgnoreCase)) return false;
 
-                // Kiểm tra account có phải là thành viên của shop không
-                var shopForAccount = await _shopRepository.GetByIdForAccountAsync(shopId, accountId);
-                if (shopForAccount == null)
-                {
-                    return false;
-                }
-
-                // TODO: Kiểm tra vai trò của account trong shop
-                // Hiện tại giả định account chỉ có quyền nếu là Owner
-                // Cần triển khai kiểm tra vai trò chi tiết sau
-                return true; // Tạm thời luôn trả về true để test
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Lỗi khi kiểm tra quyền của thành viên {AccountId} trong shop {ShopId}", accountId, shopId);
-                return false;
-            }
+            var shop = await _shopRepository.GetByIdAsync(shopId.ToString());
+            return shop is { IsDeleted: false } && Guid.TryParse(shop.CreatedBy, out var owner) &&
+                owner == accountId && await IsShopMemberAsync(shopId, accountId);
         }
 
         #endregion
 
-        #region Invitation Management
-
-        public async Task<Guid> SendInvitationAsync(Guid shopId, string email, string role, Guid invitedByAccountId)
-        {
-            try
-            {
-                // Kiểm tra shop tồn tại
-                var shop = await _shopRepository.GetByIdAsync(shopId.ToString());
-                if (shop == null)
-                {
-                    _logger.LogWarning("Không thể gửi lời mời: Shop {ShopId} không tồn tại", shopId);
-                    return Guid.Empty;
-                }
-
-                // Kiểm tra người mời có quyền mời thành viên
-                if (!await HasShopPermissionAsync(shopId, invitedByAccountId, "Owner"))
-                {
-                    _logger.LogWarning("Tài khoản {AccountId} không có quyền mời thành viên vào shop {ShopId}", invitedByAccountId, shopId);
-                    return Guid.Empty;
-                }
-
-                // TODO: Tạo lời mời và lưu vào database
-                
-                // TODO: Gửi email thông báo
-
-                _logger.LogInformation("Đã gửi lời mời đến {Email} tham gia shop {ShopId} với vai trò {Role}", email, shopId, role);
-                return Guid.NewGuid(); // Tạm thời trả về một ID ngẫu nhiên
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Lỗi khi gửi lời mời đến {Email} tham gia shop {ShopId}", email, shopId);
-                return Guid.Empty;
-            }
-        }
-
-        public async Task<bool> AcceptInvitationAsync(string invitationToken, Guid accountId)
-        {
-            try
-            {
-                // TODO: Tìm lời mời dựa trên token và kiểm tra tính hợp lệ
-                
-                // TODO: Thêm thành viên vào shop
-
-                _logger.LogInformation("Tài khoản {AccountId} đã chấp nhận lời mời tham gia shop", accountId);
-                return true;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Lỗi khi chấp nhận lời mời tham gia shop của tài khoản {AccountId}", accountId);
-                return false;
-            }
-        }
-
-        public async Task<bool> DeclineInvitationAsync(string invitationToken, Guid accountId)
-        {
-            try
-            {
-                // TODO: Tìm lời mời dựa trên token và kiểm tra tính hợp lệ
-                
-                // TODO: Từ chối lời mời
-
-                _logger.LogInformation("Tài khoản {AccountId} đã từ chối lời mời tham gia shop", accountId);
-                return true;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Lỗi khi từ chối lời mời tham gia shop của tài khoản {AccountId}", accountId);
-                return false;
-            }
-        }
-
-        #endregion
 
         #region Shop Status Management
 
@@ -862,7 +710,7 @@ namespace ShopService.Application.Services
                 await _shopRepository.ReplaceAsync(shop.Id.ToString(), shop);
 
                 // Chuyển đổi sang DTO
-                var shopDto = await MapShopToDtoWithAccountIdAsync(shop);
+                var shopDto = MapShopToDto(shop);
 
                 _logger.LogInformation("Đã đồng bộ số lượng sản phẩm của shop {ShopId} thành {TotalProduct}", shopId, productCount);
                 return shopDto;
@@ -889,7 +737,7 @@ namespace ShopService.Application.Services
                 _logger.LogInformation("Updated shop {ShopId} rating. New average: {NewRating}, Total reviews: {TotalReviews}",
                     shopId, shop.RatingAverage, shop.TotalReview);
 
-                return await MapShopToDtoAsync(shop);
+                return MapShopToDto(shop);
             }
             catch (Exception ex)
             {
@@ -898,69 +746,7 @@ namespace ShopService.Application.Services
             }
         }
         #region Helper Methods
-        #region Helper Methods
 
-        private async Task<ShopDto> MapShopToDtoAsync(Shop shop)
-        {
-            var shopDto = new ShopDto
-            {
-                Id = shop.Id,
-                ShopName = shop.ShopName,
-                Description = shop.Description,
-                LogoURL = shop.LogoURL,
-                CoverImageURL = shop.CoverImageURL,
-                BusinessLicenseImageURL = shop.BusinessLicenseImageURL,
-                RatingAverage = shop.RatingAverage,
-                TotalReview = shop.TotalReview,
-                RegistrationDate = shop.RegistrationDate,
-                ApprovalStatus = shop.ApprovalStatus.ToString(),
-                ApprovalDate = shop.ApprovalDate,
-                BankAccountNumber = shop.BankAccountNumber,
-                BankName = shop.BankName,
-                TaxNumber = shop.TaxNumber,
-                TotalProduct = shop.TotalProduct,
-                CompleteRate = shop.CompleteRate,
-                Status = shop.Status == ShopStatus.Active,
-                CreatedAt = shop.CreatedAt,
-                CreatedBy = shop.CreatedBy,
-                LastModifiedAt = shop.LastModifiedAt,
-                LastModifiedBy = shop.LastModifiedBy,
-                AccountId = Guid.Empty
-            };
-
-            try
-            {
-                // Lấy thông tin account từ Account Service
-                var accounts = await _accountServiceClient.GetAccountsByShopIdAsync(shop.Id);
-                if (accounts?.Any() == true)
-                {
-                    // Ưu tiên lấy account đầu tiên (thường là owner)
-                    shopDto.AccountId = accounts.First().Id;
-                }
-                else
-                {
-                    // Fallback: thử parse từ CreatedBy nếu không tìm được qua Account Service
-                    if (Guid.TryParse(shop.CreatedBy, out var createdByGuid))
-                    {
-                        shopDto.AccountId = createdByGuid;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Không thể lấy AccountId cho shop {ShopId}", shop.Id);
-
-                // Fallback: thử parse từ CreatedBy
-                if (Guid.TryParse(shop.CreatedBy, out var createdByGuid))
-                {
-                    shopDto.AccountId = createdByGuid;
-                }
-            }
-
-            return shopDto;
-        }
-
-        #endregion
         private ShopDto MapShopToDto(Shop shop)
         {
             return new ShopDto
@@ -985,39 +771,8 @@ namespace ShopService.Application.Services
                 CreatedBy = shop.CreatedBy,
                 LastModifiedAt = shop.LastModifiedAt,
                 LastModifiedBy = shop.LastModifiedBy,
-                AccountId = Guid.Empty
+                AccountId = Guid.TryParse(shop.CreatedBy, out var owner) ? owner : Guid.Empty
             };
-        }
-        private async Task<ShopDto> MapShopToDtoWithAccountIdAsync(Shop shop)
-        {
-            var shopDto = MapShopToDto(shop);
-
-            try
-            {
-                // Lấy thông tin account từ repository dựa trên shop
-                var accountShop = await _shopRepository.GetByIdForAccountAsync(shop.Id, Guid.Empty);
-                if (accountShop != null)
-                {
-                    // Tìm account ID từ CreatedBy hoặc thông qua Account Service
-                    if (Guid.TryParse(shop.CreatedBy, out var createdByGuid))
-                    {
-                        shopDto.AccountId = createdByGuid;
-                    }
-                    else
-                    {
-                        // Nếu không parse được, có thể dùng Account Service để tìm
-                        // Tạm thời để Guid.Empty
-                        shopDto.AccountId = Guid.Empty;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Không thể lấy AccountId cho shop {ShopId}", shop.Id);
-                shopDto.AccountId = Guid.Empty;
-            }
-
-            return shopDto;
         }
         #endregion
     }

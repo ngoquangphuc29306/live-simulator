@@ -24,6 +24,9 @@ import ChatLive from "../components/ChatLive";
 import ProductLiveStream from "../components/ProductLiveStream";
 import PinProductHost from "../components/PinProductHost";
 import { LaunchVoucher } from "../components/LaunchVoucher";
+import { useSellerLiveOrders } from "../components/useSellerLiveOrders";
+import { SellerOrderToastOverlay } from "../components/SellerOrderToastOverlay";
+import { SellerLiveOrdersPanel } from "../components/SellerLiveOrdersPanel";
 
 export default function SellerLiveStream() {
   const { livestreamId } = useParams<{ livestreamId: string }>();
@@ -36,6 +39,9 @@ export default function SellerLiveStream() {
   const [isConnected, setIsConnected] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [devicesChecked, setDevicesChecked] = useState(false);
+  const [leftTab, setLeftTab] = useState<"products" | "orders">("products");
+
+  const liveOrders = useSellerLiveOrders(livestream?.shopId, livestream?.id);
 
   useEffect(() => {
     const fetchLivestreamData = async () => {
@@ -153,24 +159,87 @@ export default function SellerLiveStream() {
               audio={localStorage.getItem("live_mic_on") !== "false"}
               video={localStorage.getItem("live_cam_on") !== "false"}
             >
-              <div className="flex w-full bg-black  h-full">
+              <div className="flex w-full bg-black h-full">
                 {!isFullscreen && (
-                  <div className="w-[20%]">
-                    <ProductLiveStream livestreamId={livestream.id} />
+                  <div className="w-[23%] min-w-[270px] flex flex-col bg-white border-r border-gray-200 h-full min-h-0">
+                    <div
+                      role="tablist"
+                      aria-label="Sản phẩm và đơn live"
+                      className="grid grid-cols-2 border-b border-gray-200 bg-white shrink-0"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={leftTab === "products"}
+                        onClick={() => setLeftTab("products")}
+                        className={`cursor-pointer py-3 text-xs font-semibold border-b-2 transition-colors ${
+                          leftTab === "products"
+                            ? "border-momo text-momo bg-pink-50/40"
+                            : "border-transparent text-gray-500 hover:text-gray-800"
+                        }`}
+                      >
+                        Sản phẩm
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={leftTab === "orders"}
+                        onClick={() => {
+                          setLeftTab("orders");
+                          liveOrders.markOrdersSeen();
+                        }}
+                        className={`cursor-pointer py-3 text-xs font-semibold border-b-2 transition-colors flex items-center justify-center gap-1.5 ${
+                          leftTab === "orders"
+                            ? "border-momo text-momo bg-pink-50/40"
+                            : "border-transparent text-gray-500 hover:text-gray-800"
+                        }`}
+                      >
+                        <span>Đơn live</span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                            liveOrders.unreadCount > 0
+                              ? "bg-momo-accent text-white"
+                              : "bg-gray-100 text-gray-700"
+                          }`}
+                        >
+                          {liveOrders.activeOrderCount}
+                        </span>
+                      </button>
+                    </div>
+                    <div className="flex-1 min-h-0 overflow-hidden">
+                      {leftTab === "products" ? (
+                        <ProductLiveStream livestreamId={livestream.id} />
+                      ) : (
+                        <SellerLiveOrdersPanel
+                          orders={liveOrders.orders}
+                          loading={liveOrders.loading}
+                          activeOrderCount={liveOrders.activeOrderCount}
+                          totalRevenue={liveOrders.totalRevenue}
+                          onRefresh={liveOrders.refresh}
+                        />
+                      )}
+                    </div>
                   </div>
                 )}
 
-                {/* <VideoConference /> */}
-                <div
-                  className={`${
-                    isFullscreen ? "flex-1" : "w-[60%]"
-                  } bg-black relative mb-28`}
-                >
-                  <div className="bg-black w-full flex justify-between">
-                    <div className=" py-4">
+                {/* Center video broadcast area */}
+                <div className="flex-1 min-w-0 bg-black relative flex flex-col h-full overflow-hidden">
+                  <div className="bg-black w-full flex justify-between items-center shrink-0">
+                    <div className="py-3 flex items-center gap-2">
                       <ViewerCount livestreamId={livestream.id} />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsFullscreen(false);
+                          setLeftTab("orders");
+                          liveOrders.markOrdersSeen();
+                        }}
+                        className="cursor-pointer rounded border border-white/20 bg-white/10 px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/20"
+                      >
+                        Đơn chốt: {liveOrders.activeOrderCount}
+                      </button>
                     </div>
-                    <div className="flex gap-2 py-4">
+                    <div className="flex gap-2 py-3">
                       <Button
                         className="cursor-pointer"
                         variant="secondary"
@@ -191,35 +260,57 @@ export default function SellerLiveStream() {
                     </div>
                   </div>
                   {isConnected ? (
-                    <div className="flex-1 relative h-full ">
+                    <div className="flex-1 relative min-h-0 overflow-hidden">
                       <HostOnlyView isFullscreen={isFullscreen} />
                       <RoomAudioRenderer />
-                      <div className="top-10 left-4  absolute z-10">
+                      <div className="top-4 left-4 absolute z-10">
                         <PinProductHost livestreamId={livestream.id} />
                       </div>
 
-                      <div className="absolute bottom-0 left-0 px-4 w-full bg-gradient-to-t from-black/70 to-transparent py-4 text-white">
-                        <h3 className="text-2xl font-bold mb-3">
+                      {/* Real-time translucent popup ONLY for seller/host */}
+                      <SellerOrderToastOverlay
+                        toasts={liveOrders.toasts}
+                        onDismiss={liveOrders.dismissToast}
+                        onSelectOrder={() => {
+                          setIsFullscreen(false);
+                          setLeftTab("orders");
+                          liveOrders.markOrdersSeen();
+                        }}
+                      />
+
+                      <div className="absolute bottom-0 left-0 px-4 w-full bg-gradient-to-t from-black/75 to-transparent py-4 text-white">
+                        <h3 className="text-xl font-bold mb-1.5">
                           {livestream.title}
                         </h3>
-                        <p className="text-base mb-5 opacity-80">
+                        <p className="text-sm mb-2 opacity-80">
                           {livestream.description}
                         </p>
-                        <p className="text-sm bg-white text-black opacity-80 px-5 py-1 rounded-full w-fit">
-                          #{livestream.tags}
-                        </p>
+                        {livestream.tags && (
+                          <p className="text-xs bg-white text-black opacity-85 px-3 py-0.5 rounded w-fit">
+                            #{livestream.tags}
+                          </p>
+                        )}
                       </div>
                     </div>
                   ) : (
-                    <div className="flex flex-col items-center justify-center text-white h-[70vh] p-4 text-center">
+                    <div className="flex flex-1 flex-col items-center justify-center text-white p-4 text-center relative">
                       <h2 className="text-xl font-bold">
                         🔴 Đang kết nối livestream
                       </h2>
                       <p className="mt-2">Vui lòng đợi trong giây lát...</p>
+                      <SellerOrderToastOverlay
+                        toasts={liveOrders.toasts}
+                        onDismiss={liveOrders.dismissToast}
+                        onSelectOrder={() => {
+                          setIsFullscreen(false);
+                          setLeftTab("orders");
+                          liveOrders.markOrdersSeen();
+                        }}
+                      />
                     </div>
                   )}
                 </div>
-                <div className="w-[20%] ">
+                <div className="w-[22%] min-w-[260px] h-full">
                   <ChatLive livestreamId={livestream.id} />
                 </div>
               </div>

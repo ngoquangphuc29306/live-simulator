@@ -316,3 +316,59 @@ async def test_a_rejection_that_cannot_change_ends_the_task(code):
     result, patch = await gw.send_order(st)
     assert result.status == "REJECTED" and result.code == code
     assert patch["status"] == TaskState.ENDED and patch["stopped"] is True
+
+
+async def test_composer_input_has_only_name_labels_two_lines_and_intent():
+    item = FakePlatform().items[AF500_ID]
+    llm = FakeLlm({ASK_SELLER_PROMPT_ID: {"question": "Shop ơi, cho mình hỏi chính xác Nồi AF-500 dung tích bao nhiêu lít ạ?"}})
+    text, src = await compose_question(
+        llm,
+        item,
+        "capacity_liter",
+        ["lời rất cũ", "lời gần 1", "lời gần 2"],
+        intent="clarify",
+    )
+    assert src == "model"
+    assert len(llm.calls) == 1
+    user = llm.calls[0]["user"]
+    assert item.name in user
+    assert "dung tích bao nhiêu lít" in user
+    assert "Kiểu hỏi: clarify" in user
+    assert "lời rất cũ" not in user
+    assert "lời gần 1" in user and "lời gần 2" in user
+    assert "1500000" not in user and "1590000" not in user
+
+
+async def test_clarify_question_contains_no_number():
+    item = FakePlatform().items[AF500_ID]
+    # Model suggests a number ("5 lít") -> rejected by clarify guardrail -> fallback without number
+    llm = FakeLlm({ASK_SELLER_PROMPT_ID: {"question": "Shop ơi, Nồi AF-500 đúng 5 lít không ạ?"}})
+    text, src = await compose_question(llm, item, "capacity_liter", [], intent="clarify")
+    assert src == "fallback"
+    assert text == fallback_question(item, "capacity_liter", intent="clarify")
+    assert not question_allowed("Shop ơi, Nồi AF-500 đúng 5 lít không ạ?", item, "capacity_liter", intent="clarify")
+    assert question_allowed(text, item, "capacity_liter", intent="clarify")
+
+
+def test_fallback_has_a_template_per_intent():
+    item = FakePlatform().items[AF500_ID]
+    q_ask = fallback_question(item, "capacity_liter", intent="ask")
+    q_clar = fallback_question(item, "capacity_liter", intent="clarify")
+    q_reask = fallback_question(item, "capacity_liter", intent="reask_with_name")
+    assert len({q_ask, q_clar, q_reask}) == 3
+    for intent, text in (("ask", q_ask), ("clarify", q_clar), ("reask_with_name", q_reask)):
+        assert question_allowed(text, item, "capacity_liter", intent=intent)
+
+
+async def test_cooldown_rejection_reports_ceil_retry_after_s():
+    fp = FakePlatform()
+    task = make_task()
+    # 12.8s elapsed out of 30s -> 17.2s remaining -> retry_after_s == 18
+    prior = [
+        Question(question_id="q1", live_product_id=AF500_ID, attribute="warranty_months", text="?", asked_at=T0 - timedelta(seconds=12.8)),
+    ]
+    st = make_state(fp, task, questions=prior)
+    gw = ToolGateway(fp, now=lambda: T0)
+    res, _ = await gw.ask_seller(st, fp.items[AF500_ID], "capacity_liter")
+    assert res.status == "REJECTED" and res.code == "COOLDOWN_ACTIVE"
+    assert res.retry_after_s == 18

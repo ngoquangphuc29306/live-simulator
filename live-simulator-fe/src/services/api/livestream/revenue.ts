@@ -15,6 +15,8 @@ export interface LivestreamRevenueData {
   livestreamId: string;
   totalRevenue: number;
   totalOrders: number;
+  liveHuntOrderCount?: number;
+  liveHuntOrderValue?: number;
   productsWithOrders: LivestreamRevenueProduct[];
 }
 
@@ -38,7 +40,12 @@ export const getLivestreamRevenue = async (livestreamId: string): Promise<Livest
       throw new Error(response.data.message || "Không thể lấy thống kê doanh thu");
     }
 
-    return response.data.data;
+    const data = response.data.data;
+    if (data?.livestreamId?.toLowerCase() !== livestreamId.toLowerCase() ||
+        !Number.isFinite(data.totalRevenue) || !Number.isInteger(data.totalOrders)) {
+      throw new Error("Dữ liệu tổng quan phiên live chưa đầy đủ.");
+    }
+    return data;
   } catch (error) {
     console.error("Error fetching livestream revenue:", error);
     

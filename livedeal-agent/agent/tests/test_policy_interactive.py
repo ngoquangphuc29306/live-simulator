@@ -274,3 +274,169 @@ async def test_open_category_flexible_parse_and_match():
     other = _item("lp-case", "Hộp đựng son môi mini", 90_000, category="Phụ kiện")
     assert evaluate(task, lip, [], None).category == "PASS"
     assert evaluate(task, other, [], None).category == "FAIL"
+
+
+async def test_confirm_quote_is_shown_to_the_buyer_with_the_approx_quote():
+    from livedeal.console_runtime import adapt_state_for_console
+    from livedeal.perception import UNDERSTAND_PROMPT_ID
+
+    platform = FakePlatform(now=lambda: T0)
+    platform.pin(AF500_ID)
+    llm = FakeLlm({
+        UNDERSTAND_PROMPT_ID: [
+            {
+                "acts": [{
+                    "kind": "approx",
+                    "live_product_id": AF500_ID,
+                    "attribute": "capacity_liter",
+                    "value": 5.5,
+                    "unit": "lít",
+                    "quote": "tầm 5,5 lít",
+                    "speech_ids": ["sp1"],
+                }],
+                "next_action": {"type": "wait", "wait_s": 10, "reason": "chờ xem thêm"},
+            },
+            {
+                "acts": [{
+                    "kind": "confirm",
+                    "live_product_id": AF500_ID,
+                    "attribute": "capacity_liter",
+                    "quote": "đúng rồi em",
+                    "speech_ids": ["sp2"],
+                }],
+                "next_action": None,
+            },
+        ],
+    })
+    task = _task(interactive=True, target_lp_id=AF500_ID, max_total=1_700_000)
+    clock = [T0]
+    graph = build_graph(GraphDeps(client=platform, llm=llm, now=lambda: clock[0], dialogue_mode="adaptive"))
+    snap = await platform.get_snapshot(LIVE_ID)
+    s0 = await graph.ainvoke({**initial_state(task), "item": InboxItem(kind="snapshot", payload=snap, received_at=clock[0])})
+
+    # 1. Seller says approx "tầm 5,5 lít" -> observation recorded, wait chosen
+    clock[0] = T0 + timedelta(seconds=10)
+    sp1 = SellerSpeech(speech_id="sp1", text="con này tầm 5,5 lít nha", started_at=clock[0], ended_at=clock[0] + timedelta(seconds=1), epoch="ep1", seq=1)
+    s1 = await graph.ainvoke({**s0, "item": InboxItem(kind="speech", payload=sp1, received_at=clock[0])})
+    assert len(s1["pending_approx"]) == 1
+    obs_id = s1["pending_approx"][0]["observation_id"]
+
+    # 2. Seller gives short confirmation "đúng rồi em" -> NEVER creates a verified fact; attaches confirm_quote and surfaces to buyer
+    clock[0] = T0 + timedelta(seconds=20)
+    sp2 = SellerSpeech(speech_id="sp2", text="đúng rồi em", started_at=clock[0], ended_at=clock[0] + timedelta(seconds=1), epoch="ep1", seq=2)
+    s2 = await graph.ainvoke({**s1, "item": InboxItem(kind="speech", payload=sp2, received_at=clock[0])})
+    assert not any(f.source == "seller_speech" and f.status == "verified" for f in s2["facts"])
+    assert s2["pending_approx"][0]["confirm_quote"] == "đúng rồi em"
+    assert s2["status"] == TaskState.ASKING_USER
+    assert s2["user_question"]["reason_code"] == "CONFIRM_APPROX_FACT"
+    assert s2["user_question"]["data"]["confirm_quote"] == "đúng rồi em"
+    assert s2["user_question"]["data"]["observation"]["observation_id"] == obs_id
+
+    view = adapt_state_for_console(s2)
+    assert "tầm 5,5 lít" in view["question_for_user"]["text"]
+    assert "đúng rồi em" in view["question_for_user"]["text"]
+
+
+async def test_buyer_accept_creates_user_confirmed_speech_fact():
+    from livedeal.perception import UNDERSTAND_PROMPT_ID
+
+    platform = FakePlatform(now=lambda: T0)
+    platform.pin(AF500_ID)
+    llm = FakeLlm({
+        UNDERSTAND_PROMPT_ID: [{
+            "acts": [{
+                "kind": "confirm",
+                "live_product_id": AF500_ID,
+                "attribute": "capacity_liter",
+                "quote": "đúng rồi em",
+                "speech_ids": ["sp2"],
+            }],
+            "next_action": None,
+        }],
+    })
+    task = _task(interactive=True, target_lp_id=AF500_ID, max_total=1_700_000)
+    clock = [T0 + timedelta(seconds=20)]
+    graph = build_graph(GraphDeps(client=platform, llm=llm, now=lambda: clock[0], dialogue_mode="adaptive"))
+    snap = await platform.get_snapshot(LIVE_ID)
+    st0 = initial_state(task)
+    st0["pending_approx"] = [{
+        "observation_id": "obs_c1",
+        "live_product_id": AF500_ID,
+        "attribute": "capacity_liter",
+        "value": 5.5,
+        "quote": "tầm 5,5 lít",
+        "speech_id": "sp1",
+        "observed_at": (T0 + timedelta(seconds=10)).isoformat(),
+    }]
+    s0 = await graph.ainvoke({**st0, "item": InboxItem(kind="snapshot", payload=snap, received_at=T0)})
+    s1 = await graph.ainvoke({
+        **s0,
+        "item": InboxItem(
+            kind="user",
+            payload={"type": "USER_ANSWERED", "question_id": s0["user_question"]["question_id"], "choice": "accept"},
+            received_at=clock[0],
+        ),
+    })
+    assert any(f.source == "user_confirmed_speech" and f.status == "verified" and f.value == 5.5 for f in s1["facts"])
+    assert s1["card"] is not None
+
+
+async def test_confirm_without_observation_changes_nothing():
+    from livedeal.perception import UNDERSTAND_PROMPT_ID
+
+    platform = FakePlatform(now=lambda: T0)
+    platform.pin(AF500_ID)
+    llm = FakeLlm({
+        UNDERSTAND_PROMPT_ID: {
+            "acts": [{"kind": "confirm", "live_product_id": AF500_ID, "attribute": "capacity_liter", "quote": "đúng rồi em", "speech_ids": ["sp1"]}],
+            "next_action": {"type": "wait", "wait_s": 0, "reason": "no obs"},
+        },
+    })
+    task = _task(interactive=True, target_lp_id=AF500_ID, max_total=1_700_000)
+    clock = [T0]
+    graph = build_graph(GraphDeps(client=platform, llm=llm, now=lambda: clock[0], dialogue_mode="adaptive"))
+    snap = await platform.get_snapshot(LIVE_ID)
+    s0 = await graph.ainvoke({**initial_state(task), "item": InboxItem(kind="snapshot", payload=snap, received_at=clock[0])})
+
+    clock[0] = T0 + timedelta(seconds=15)
+    sp = SellerSpeech(speech_id="sp1", text="đúng rồi em", started_at=clock[0], ended_at=clock[0] + timedelta(seconds=1), epoch="ep1", seq=1)
+    s1 = await graph.ainvoke({**s0, "item": InboxItem(kind="speech", payload=sp, received_at=clock[0])})
+    assert s1["facts"] == []
+    assert s1["pending_approx"] == []
+    assert s1["card"] is None
+
+
+async def test_confirm_after_pin_change_is_not_attached():
+    from livedeal.perception import UNDERSTAND_PROMPT_ID
+
+    platform = FakePlatform(now=lambda: T0)
+    platform.pin(AF500_ID)
+    llm = FakeLlm({
+        UNDERSTAND_PROMPT_ID: {
+            "acts": [{"kind": "confirm", "live_product_id": AF500_ID, "attribute": "capacity_liter", "quote": "đúng rồi em", "speech_ids": ["sp2"]}],
+            "next_action": {"type": "wait", "wait_s": 0, "reason": "wait"},
+        },
+    })
+    task = _task(interactive=False, target_lp_id=None, max_total=1_700_000)
+    clock = [T0]
+    graph = build_graph(GraphDeps(client=platform, llm=llm, now=lambda: clock[0], dialogue_mode="adaptive"))
+    snap = await platform.get_snapshot(LIVE_ID)
+    st0 = initial_state(task)
+    st0["pending_approx"] = [{
+        "observation_id": "obs_pin",
+        "live_product_id": AF500_ID,
+        "attribute": "capacity_liter",
+        "value": 5.5,
+        "quote": "tầm 5,5 lít",
+        "speech_id": "sp1",
+        "observed_at": (T0 + timedelta(seconds=5)).isoformat(),
+    }]
+    s0 = await graph.ainvoke({**st0, "item": InboxItem(kind="snapshot", payload=snap, received_at=clock[0])})
+    # Pin changed at T0+10s to K1 and back to AF500 at T0+12s -> pin changed since obs_at (T0+5s)!
+    s0["world"].pinned_history.append((T0 + timedelta(seconds=10), "a1000000-0000-4000-8000-000000000001"))
+    s0["world"].pinned_history.append((T0 + timedelta(seconds=12), AF500_ID))
+
+    clock[0] = T0 + timedelta(seconds=20)
+    sp2 = SellerSpeech(speech_id="sp2", text="đúng rồi em", started_at=clock[0], ended_at=clock[0] + timedelta(seconds=1), epoch="ep1", seq=2)
+    s1 = await graph.ainvoke({**s0, "item": InboxItem(kind="speech", payload=sp2, received_at=clock[0])})
+    assert "confirm_quote" not in s1["pending_approx"][0]

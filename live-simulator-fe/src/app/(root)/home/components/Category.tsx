@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Image from "next/image";
+import Link from "next/link";
 import {
   Carousel,
   CarouselContent,
@@ -68,8 +69,9 @@ function CategoryComponent() {
                         className="grid grid-cols-8 gap-4 justify-items-center"
                       >
                         {row.map((cat) => (
-                          <div
+                          <Link
                             key={cat.categoryId}
+                            href={`/search?q=${encodeURIComponent(cat.categoryName)}`}
                             className="flex flex-col w-full items-center justify-center cursor-pointer hover:scale-105 transition border border-gray-300 rounded-md p-2 hover:shadow-lg hover:font-medium"
                           >
                             <div className="w-20 h-20 mb-2 bg-white flex items-center justify-center overflow-hidden">
@@ -89,7 +91,7 @@ function CategoryComponent() {
                             <span className="text-base text-center text-gray-700">
                               {cat.categoryName}
                             </span>
-                          </div>
+                          </Link>
                         ))}
 
                         {/* Thêm ô trống nếu thiếu item để đủ 8 cột */}

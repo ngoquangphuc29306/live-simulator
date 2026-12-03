@@ -136,15 +136,6 @@ namespace ShopService.Application.Interfaces
         /// <returns>Kết quả thực hiện</returns>
         Task<bool> RemoveShopMemberAsync(Guid shopId, Guid accountId, Guid removedByAccountId);
 
-        /// <summary>
-        /// Thay đổi vai trò thành viên trong shop
-        /// </summary>
-        /// <param name="shopId">ID của shop</param>
-        /// <param name="accountId">ID của tài khoản được thay đổi</param>
-        /// <param name="newRole">Vai trò mới</param>
-        /// <param name="updatedByAccountId">ID của người cập nhật</param>
-        /// <returns>Kết quả thực hiện</returns>
-        Task<bool> ChangeShopMemberRoleAsync(Guid shopId, Guid accountId, string newRole, Guid updatedByAccountId);
 
         /// <summary>
         /// Lấy danh sách thành viên của shop
@@ -169,36 +160,6 @@ namespace ShopService.Application.Interfaces
         /// <param name="requiredRole">Vai trò yêu cầu tối thiểu</param>
         /// <returns>true nếu có quyền, false nếu không có quyền</returns>
         Task<bool> HasShopPermissionAsync(Guid shopId, Guid accountId, string requiredRole);
-
-        #endregion
-
-        #region Invitation Management
-
-        /// <summary>
-        /// Gửi lời mời tham gia shop
-        /// </summary>
-        /// <param name="shopId">ID của shop</param>
-        /// <param name="email">Email của người được mời</param>
-        /// <param name="role">Vai trò được mời</param>
-        /// <param name="invitedByAccountId">ID của người mời</param>
-        /// <returns>ID của lời mời</returns>
-        Task<Guid> SendInvitationAsync(Guid shopId, string email, string role, Guid invitedByAccountId);
-
-        /// <summary>
-        /// Chấp nhận lời mời tham gia shop
-        /// </summary>
-        /// <param name="invitationToken">Token lời mời</param>
-        /// <param name="accountId">ID của người chấp nhận</param>
-        /// <returns>Kết quả thực hiện</returns>
-        Task<bool> AcceptInvitationAsync(string invitationToken, Guid accountId);
-
-        /// <summary>
-        /// Từ chối lời mời tham gia shop
-        /// </summary>
-        /// <param name="invitationToken">Token lời mời</param>
-        /// <param name="accountId">ID của người từ chối</param>
-        /// <returns>Kết quả thực hiện</returns>
-        Task<bool> DeclineInvitationAsync(string invitationToken, Guid accountId);
 
         #endregion
 

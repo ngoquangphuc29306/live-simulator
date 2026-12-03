@@ -16,20 +16,25 @@ function DescriptionProduct({ product }: DescriptionProductProps) {
       <div className="p-4 space-y-8 mt-2">
         <div>
           <h5 className="text-lg font-bold mb-5 text-gray-900">
-            ⭐ Mô tả sản phẩm:
+            Mô tả sản phẩm
           </h5>
           <span className="text-gray-700">{product.description}</span>
         </div>
         <div>
           <h5 className="text-lg font-bold mb-5 text-gray-900">
-            ⭐ Thông số sản phẩm:
+            Thông số sản phẩm
           </h5>
           <div className="grid grid-cols-2 gap-20">
             <div className="space-y-4">
               {[
-                { label: "Danh mục", value: product.categoryName },
-
-                { label: "Chất liệu", value: "số lượng trong kho" },
+                { label: "Danh mục", value: product.categoryName || "Đang cập nhật" },
+                {
+                  label: "Tồn kho",
+                  value:
+                    product.stockQuantity > 0
+                      ? `${product.stockQuantity} sản phẩm`
+                      : "Hết hàng",
+                },
               ].map((spec, index) => (
                 <div
                   key={index}

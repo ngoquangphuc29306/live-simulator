@@ -14,7 +14,7 @@ public class ContractTests
         using var api = new TestPlatform();
         using var contract = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "agent-api-examples.json")));
         var root = contract.RootElement;
-        Assert.Equal("1.3.0", root.GetProperty("meta").GetProperty("version").GetString());
+        Assert.Equal("1.4.0", root.GetProperty("meta").GetProperty("version").GetString());
         var connect = root.GetProperty("connect");
         var endpoints = root.GetProperty("endpoints");
         var events = root.GetProperty("events");
@@ -147,7 +147,7 @@ public class ContractTests
                 ["hostName"] = JsonValueKind.String, ["scheduledStartTime"] = JsonValueKind.String,
                 ["startedAt"] = JsonValueKind.String, ["endedAt"] = JsonValueKind.String,
                 ["thumbnailUrl"] = JsonValueKind.String, ["avatarUrl"] = JsonValueKind.String,
-                ["rating"] = JsonValueKind.Number
+                ["rating"] = JsonValueKind.Number, ["paymentTransactionId"] = JsonValueKind.String
             };
             var field = path.Split('.').Last();
             Assert.True(nullable.TryGetValue(field, out var valueType) &&

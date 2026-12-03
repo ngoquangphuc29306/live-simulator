@@ -5,6 +5,11 @@ const nextConfig: NextConfig = {
     remotePatterns: [
       {
         protocol: "https",
+        hostname: "cdn.shopify.com",
+        pathname: "/s/files/1/**",
+      },
+      {
+        protocol: "https",
         hostname: "i.pinimg.com",
       },
       {

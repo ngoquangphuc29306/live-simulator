@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -19,6 +20,14 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-5.4-mini"
     stt_model: str = "gpt-transcribe"
     speech_needs_confirm: bool = False
+    dialogue_mode: Literal["legacy", "shadow", "adaptive"] = "legacy"
+    segment_queue_max: int = 8
+    stt_timeout_s: float = 10.0
+    llm_budget_capacity: int = 30
+    llm_budget_refill_per_min: float = 4.0
+    llm_budget_reserve_p0: int = 10
+    shadow_budget_capacity: int = 20
+    shadow_budget_refill_per_min: float = 3.0
     # Lets typed text stand in for the seller's voice, for the scenario runner only. Never on when public.
     allow_speech_injection: bool = False
     # Drafting a task calls the language model before any task limit applies, and anyone can register.

@@ -20,21 +20,6 @@ namespace ShopService.Infrastructure.Repositories
         {
             _context = context;
         }
-        public async Task<Shop?> GetByIdForAccountAsync(Guid shopId, Guid accountId)
-        {
-            // Lấy shop
-            var shop = await _context.Shops.FirstOrDefaultAsync(s => s.Id == shopId && !s.IsDeleted);
-            if (shop == null)
-                return null;
-
-            // Kiểm tra account có thuộc về shop này không bằng EF Core thay vì SQL raw
-            var accountBelongsToShop = await _context.Database
-                .ExecuteSqlRawAsync(
-                    "SELECT COUNT(1) FROM accounts WHERE id = {0} AND shop_id = {1} AND is_deleted = false",
-                    accountId, shopId) > 0;
-
-            return accountBelongsToShop ? shop : null;
-        }
         public async Task<IEnumerable<Shop>> GetByApprovalStatusAsync(ApprovalStatus status)
         {
             return await _context.Shops

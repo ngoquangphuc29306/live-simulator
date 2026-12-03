@@ -3,9 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Image from "next/image";
 import { Card } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
 import { getLivestreamActive } from "@/services/api/livestream/livestream";
-import { ArrowRight, Play } from "lucide-react";
 import { Livestream } from "@/types/livestream/livestream";
 import LoadingCard from "./LoadingCard";
 import { useAuth } from "@/lib/AuthContext";
@@ -48,29 +46,10 @@ function LiveStreaming() {
   };
 
   return (
-    <div className="flex flex-col px-10 py-5 w-full bg-white rounded-xl shadow">
-      <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center space-x-3">
-          <div className="w-12 h-12 bg-gradient-to-r from-momo to-momo-accent rounded-xl flex items-center justify-center shadow-lg">
-            <Play className="w-6 h-6 text-white" />
-          </div>
-          <div>
-            <h2 className="text-2xl font-bold text-gray-900">
-              🔴 Xem LiveStream
-            </h2>
-            <p className="text-gray-600 text-sm">
-              Xem trực tiếp các sản phẩm kèm theo deal hời
-            </p>
-          </div>
-        </div>
-        <Button className="bg-gradient-to-r from-momo to-momo-accent hover:from-momo-accent hover:to-momo text-white font-bold px-12 py-3 rounded-md shadow hover:shadow-lg transition-all cursor-pointer duration-300 transform hover:scale-105">
-          Xem thêm
-          <ArrowRight className="w-4 h-4 ml-2" />
-        </Button>
-      </div>
-
+    <div className="w-full rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
+      <h2 className="mb-5 text-xl font-semibold text-slate-900">Đang phát trực tiếp</h2>
       {loading ? (
-        <div className="grid grid-cols-4 gap-x-5 gap-y-10 pt-2 mb-5">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 pt-2 mb-5">
           {Array.from({ length: 4 }).map((_, index) => (
             <LoadingCard key={index} />
           ))}
@@ -83,10 +62,12 @@ function LiveStreaming() {
             </div>
           )}
 
-          <div className="grid grid-cols-5 justify-between pt-2 gap-2 mb-5">
-            {liveStreamList.map((live, index) => (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 pt-2 gap-2 mb-5">
+            {liveStreamList.map((live) => (
               <Card
-                key={index}
+                key={live.id}
+                role="link" tabIndex={0}
+                onKeyDown={event => { if (event.key === "Enter") handleGoLive(live.id); }}
                 onClick={() => handleGoLive(live.id)}
                 className="p-0 hover:shadow-lg transition-all duration-300 cursor-pointer rounded-none hover:scale-102 shadow-none"
               >

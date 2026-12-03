@@ -16,23 +16,15 @@ export default function StorePage() {
   const [shop, setShop] = useState<Shop | null>(null);
   const [loading, setLoading] = useState(true);
   const [openShop, setOpenShop] = useState(false);
-  const handleOpenShop = () => {
-    setOpenShop((prev) => !prev);
-  };
   useEffect(() => {
-    const fetchProduct = async () => {
-      try {
-        const res = await getshopById(shopId);
-        setShop(res);
-        console.log("Gọi shopId:", shopId);
-      } catch (err) {
-        console.error("Lỗi khi gọi API sản phẩm:", err);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchProduct();
+    let active = true;
+    setLoading(true);
+    setShop(null);
+    getshopById(shopId)
+      .then(data => { if (active) setShop(data); })
+      .catch(() => { if (active) setShop(null); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
   }, [shopId]);
 
   if (loading)
@@ -53,12 +45,12 @@ export default function StorePage() {
       <div className="max-w-7xl mx-auto">
         {/* Shop Profile */}
         <div className="mb-6">
-          <ProfileStore shop={shop} onOpenShop={() => handleOpenShop()} />
+          <ProfileStore shop={shop} onOpenShop={() => setOpenShop(true)} />
         </div>
 
         {/* Products Grid */}
         <div className="mb-20">
-          <ProductsGrid shopId={shopId} />
+          <ProductsGrid key={shopId} shopId={shopId} />
         </div>
       </div>
       <ChatWithShop open={openShop} setOpen={setOpenShop} shopId={shopId} />

@@ -170,7 +170,7 @@ export default function ChatBot({ open, setOpen }: ChatBotProps) {
                 )}
                 {!loading && history.length === 0 && !error && (
                   <div className="self-start bg-gray-200 p-2 rounded-lg w-fit max-w-[70%]">
-                    Xin chào, mình có thể giúp gì cho bạn? 🤖
+                    Xin chào, mình có thể giúp gì cho bạn?
                   </div>
                 )}
                 {history.map((m, idx) => (

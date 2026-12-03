@@ -1,8 +1,7 @@
 "use client";
 import React, { useEffect, useState } from "react";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { ArrowRight, ImageIcon, Zap } from "lucide-react";
+import { ImageIcon } from "lucide-react";
 import Image from "next/image";
 import { getFlashSaleCurrent } from "@/services/api/product/flashSale";
 import { FlashSaleProductHome } from "@/types/product/flashSale";
@@ -65,26 +64,10 @@ function FlashSale() {
   }, []);
 
   return (
-    <div className="flex flex-col px-10 py-5 w-full bg-white rounded-xl shadow">
-      <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center space-x-3">
-          <div className="w-12 h-12 bg-gradient-to-r from-momo-accent to-momo rounded-xl flex items-center justify-center shadow-lg text-white">
-            <Zap className="w-6 h-6 text-white" />
-          </div>
-          <div>
-            <h2 className="text-2xl font-bold text-gray-900">⚡ Flash Sale</h2>
-            <p className="text-gray-600 text-sm">
-              Giảm giá sốc - Số lượng có hạn
-            </p>
-          </div>
-        </div>
-        <Button className="bg-gradient-to-r from-momo-accent to-momo hover:from-momo hover:to-momo-accent text-white font-bold px-12 py-3 rounded-md shadow hover:shadow-lg transition-all cursor-pointer duration-300 transform hover:scale-105">
-          Xem thêm
-          <ArrowRight className="w-4 h-4 ml-2" />
-        </Button>
-      </div>
+    <div className="w-full rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
+      <h2 className="mb-5 text-xl font-semibold text-slate-900">Ưu đãi trong ngày</h2>
       {loading ? (
-        <div className="grid grid-cols-6 gap-x-5 gap-y-10 pt-2 mb-5">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 pt-2 mb-5">
           {Array.from({ length: 6 }).map((_, index) => (
             <LoadingCard key={index} />
           ))}
@@ -96,7 +79,7 @@ function FlashSale() {
               Không có sản phẩm Flash Sale nào.
             </div>
           )}
-          <div className="grid grid-cols-6 gap-x-5 gap-y-10 pt-2 mb-5">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 pt-2 mb-5">
             {flashSaleList.slice(0, 6).map((saleItem, index) => {
               const product = productList[index];
               const combos = combinationList[index] || [];
@@ -179,14 +162,7 @@ function FlashSale() {
                           </div>
                         </div>
 
-                        {/* Button đẩy xuống cuối */}
-                        <Button
-                          className="w-full mt-auto rounded-none cursor-pointer bg-gradient-to-r from-momo to-momo-accent hover:from-momo-accent hover:to-momo text-white font-medium shadow-md hover:shadow-lg transition-all duration-300 hover:text-white"
-                          size="sm"
-                        >
-                          Đã bán {saleItem.quantitySold}/
-                          {saleItem.quantityAvailable}
-                        </Button>
+                        <span className="text-sm font-medium text-momo">Xem sản phẩm</span>
                       </div>
                     </CardContent>
                   </Card>

@@ -59,12 +59,12 @@ export interface ListShop {
 }
 export interface ShopMember {
   accountId: string
-  username: string
+  username: string | null
   fullName: string
-  email: string
+  email: string | null
   role: string
-  isActive: boolean
-  joinedDate: string
+  isActive: boolean | null
+  joinedDate: string | null
 }
 export interface ShopSearchResult {
   id: string

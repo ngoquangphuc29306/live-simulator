@@ -1,130 +1,51 @@
-"use client";
 import Image from "next/image";
-import React from "react";
-import { type CarouselApi } from "@/components/ui/carousel";
-import {
-  Carousel,
-  CarouselContent,
-  CarouselItem,
-  CarouselNext,
-  CarouselPrevious,
-} from "@/components/ui/carousel";
-import Autoplay from "embla-carousel-autoplay";
+import Link from "next/link";
+import { ArrowRight, ArrowUpRight } from "lucide-react";
 
-function Advertisement() {
-  const [api, setApi] = React.useState<CarouselApi>();
-  const [current, setCurrent] = React.useState(0);
-  const [count, setCount] = React.useState(0);
+const features = [
+  {
+    title: "Túi đeo hằng ngày",
+    query: "túi",
+    image: "https://cdn.shopify.com/s/files/1/0603/2094/0289/files/B1793612285060.jpg?width=480",
+    tone: "bg-[#f1e9e5] text-[#412e33]",
+  },
+  {
+    title: "Góc tập yoga",
+    query: "yoga",
+    image: "https://cdn.shopify.com/s/files/1/0132/3529/0170/products/111011460-Mats-Pro71-Elderberry-01.jpg?width=480",
+    tone: "bg-[#efe8f1] text-[#423047]",
+  },
+];
 
-  React.useEffect(() => {
-    if (!api) return;
-
-    const onSelect = () => setCurrent(api.selectedScrollSnap());
-    setCount(api.scrollSnapList().length);
-    setCurrent(api.selectedScrollSnap());
-
-    api.on("select", onSelect);
-    return () => {
-      api.off("select", onSelect);
-    };
-  }, [api]);
-
-  const plugin = React.useRef(
-    Autoplay({ delay: 5000, stopOnInteraction: true })
-  );
-
+export default function Advertisement() {
   return (
-    <div className="flex justify-center my-2 py-5 mx-auto bg-white shadow rounded-xl w-full">
-      {/* Carousel bên trái */}
-      <div className="flex-1 mx-5 group relative">
-        <Carousel
-          setApi={setApi}
-          plugins={[plugin.current]}
-          onMouseEnter={plugin.current.stop}
-          onMouseLeave={plugin.current.reset}
-        >
-          <CarouselContent>
-            <CarouselItem className="cursor-pointer">
-              <div className="relative w-full aspect-[16/5]">
-                <Image
-                  src="/2.png"
-                  alt="Banner 1"
-                  fill
-                  quality={100}
-                  className="object-cover object-center rounded-md"
-                  sizes="(min-width: 1024px) 75vw, 100vw"
-                  priority
-                />
-              </div>
-            </CarouselItem>
-            <CarouselItem className="cursor-pointer">
-              <div className="relative w-full aspect-[16/5]">
-                <Image
-                  src="/3.png"
-                  alt="Banner 2"
-                  fill
-                  quality={100}
-                  className="object-cover object-center rounded-md"
-                  sizes="(min-width: 1024px) 75vw, 100vw"
-                />
-              </div>
-            </CarouselItem>
-            <CarouselItem className="cursor-pointer">
-              <div className="relative w-full aspect-[16/5]">
-                <Image
-                  src="/4.png"
-                  alt="Banner 3"
-                  fill
-                  quality={100}
-                  className="object-cover object-center rounded-md"
-                  sizes="(min-width: 1024px) 75vw, 100vw"
-                />
-              </div>
-            </CarouselItem>
-          </CarouselContent>
-
-          <CarouselPrevious className="absolute left-0 top-1/2 -translate-y-1/2 z-10 group-hover:block" />
-          <CarouselNext className="absolute right-0 top-1/2 -translate-y-1/2 z-10 group-hover:block" />
-
-          {/* Dot indicator */}
-          <div className="absolute left-1/2 -translate-x-1/2 bottom-4 flex gap-2 z-10">
-            {Array.from({ length: count }).map((_, idx) => (
-              <button
-                key={idx}
-                onClick={() => api && api.scrollTo(idx)}
-                className={`w-3 h-3 rounded-full transition-all duration-300 ${
-                  current === idx ? "bg-white" : "bg-white/40 hover:bg-white/70"
-                }`}
-                aria-label={`Go to slide ${idx + 1}`}
-              />
-            ))}
-          </div>
-        </Carousel>
-      </div>
-
-      {/* Quảng cáo bên phải */}
-      <div className="w-[25%] mr-5 flex flex-col gap-3">
-        <div className="relative flex-1 rounded-md overflow-hidden cursor-pointer">
-          <Image
-            src="/qc11.jpg"
-            alt="QC1"
-            fill
-            className="object-cover object-center"
-            quality={100}
-          />
+    <section aria-label="Bộ sưu tập nổi bật" className="my-2 grid min-w-0 gap-3 lg:grid-cols-[1.9fr_1fr]">
+      <Link href={{ pathname: "/search", query: { q: "cà phê" } }}
+        className="group relative isolate flex min-h-64 items-end overflow-hidden rounded-xl bg-[#38272d] p-6 text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-momo sm:min-h-72 sm:p-8 lg:min-h-80 lg:p-10">
+        <Image src="https://cdn.shopify.com/s/files/1/0057/6235/1219/files/Web_Navigation_ElectricKit_Desktop_18eb563b-793e-4b8d-ad4d-ccacfbb303f1.jpg?width=1600"
+          alt="" fill priority sizes="(min-width: 1024px) 55vw, 94vw" className="-z-20 object-cover object-[61%_center]" />
+        <div aria-hidden className="absolute inset-0 -z-10 bg-gradient-to-r from-[#2c1726]/95 via-[#382131]/70 to-transparent" />
+        <div className="max-w-[65%]">
+          <p className="mb-3 text-xs font-semibold tracking-wide text-rose-100">Dụng cụ pha chế</p>
+          <h2 className="text-3xl font-semibold leading-tight tracking-tight sm:text-4xl lg:text-5xl">Cà phê tại nhà</h2>
+          <span className="mt-5 inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#76164e] group-hover:bg-rose-50">
+            Xem sản phẩm <ArrowRight aria-hidden className="size-4" />
+          </span>
         </div>
-        <div className="relative flex-1 rounded-md overflow-hidden cursor-pointer">
-          <Image
-            src="/qc22.jpg"
-            alt="QC1"
-            fill
-            className="object-cover object-center"
-            quality={100}
-          />
-        </div>
+      </Link>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1">
+        {features.map((feature) => (
+          <Link key={feature.query} href={{ pathname: "/search", query: { q: feature.query } }}
+            className={`group relative isolate flex min-h-28 items-center overflow-hidden rounded-xl px-5 py-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-momo sm:min-h-32 ${feature.tone}`}>
+            <Image src={feature.image} alt="" fill sizes="(min-width: 1024px) 16vw, 34vw"
+              className="!left-auto !w-[43%] object-contain p-2 mix-blend-multiply" />
+            <div className="relative w-[58%]">
+              <h3 className="text-lg font-semibold leading-tight sm:text-xl">{feature.title}</h3>
+              <span className="mt-2 inline-flex items-center gap-1.5 text-sm">Xem sản phẩm <ArrowUpRight aria-hidden className="size-4" /></span>
+            </div>
+          </Link>
+        ))}
       </div>
-    </div>
+    </section>
   );
 }
-
-export default Advertisement;

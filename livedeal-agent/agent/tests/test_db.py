@@ -1,4 +1,5 @@
 """Needs the Agent's PostgreSQL: `docker compose up -d` in livedeal-agent/."""
+import asyncio
 import uuid
 
 import pytest
@@ -34,9 +35,40 @@ def test_the_default_database_is_postgres(monkeypatch):
     assert Settings(_env_file=None, agent_db_password="secret", database_url="postgresql+asyncpg://u:p@db:5432/x").database_url == "postgresql+asyncpg://u:p@db:5432/x"
 
 
-def test_schema_only_keeps_summary_tables():
-    assert set(Base.metadata.tables.keys()) == {"grants", "tasks", "trace"}
+def test_schema_keeps_task_summaries_and_buyer_chat_tables():
+    assert set(Base.metadata.tables.keys()) == {
+        "grants", "tasks", "trace", "buyer_preferences", "chat_sessions", "chat_messages", "buyer_learned_orders",
+    }
     assert not hasattr(Database, "mark_processed")
+
+
+@pytest.mark.postgres
+async def test_profile_records_distinct_orders_once_under_concurrency(db):
+    from livedeal.chat_orchestrator import ChatOrchestrator
+
+    orch = ChatOrchestrator(db, runtime=None)
+    await asyncio.gather(*(orch.learn_from_order("buyer", order_id=str(i), total_vnd=100)
+                           for i in [1, 2, 1, 3, 2, 3]))
+    profile = await orch.get_preferences("buyer")
+    assert profile.learned_stats["totalOrders"] == 3
+    assert {p["orderId"] for p in profile.recent_purchases} == {"1", "2", "3"}
+
+
+@pytest.mark.postgres
+async def test_profile_upgrade_remembers_existing_order_after_eviction(db):
+    from livedeal.chat_orchestrator import ChatOrchestrator
+    from livedeal.db import BuyerPreference
+
+    async with db.session.begin() as s:
+        s.add(BuyerPreference(account_id="old", profile_data={
+            "recent_purchases": [{"orderId": "legacy"}], "learned_stats": {"totalOrders": 1},
+        }))
+    await db.init()
+    orch = ChatOrchestrator(db, runtime=None)
+    for i in range(10):
+        await orch.learn_from_order("old", order_id=str(i))
+    profile = await orch.learn_from_order("old", order_id="legacy")
+    assert profile.learned_stats["totalOrders"] == 11
 
 
 @pytest.mark.postgres

@@ -1,7 +1,4 @@
 import {
-  Facebook,
-  Instagram,
-  Youtube,
   Mail,
   Phone,
   Shield,
@@ -11,127 +8,106 @@ import {
   MessageCircleQuestion,
 } from "lucide-react";
 import Image from "next/image";
+import Link from "next/link";
 
 export function Footer() {
   return (
     <footer className="bg-gradient-to-b from-gray-900 to-black text-white">
       {/* Main Footer Content */}
-      <div className="px-6 md:px-12 lg:px-24 py-16">
-        <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-12">
+      <div className="px-6 md:px-12 lg:px-24 py-14">
+        <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-10">
           {/* Cột 1: Logo và mô tả */}
           <div className="lg:col-span-1">
-            <div className="flex items-center space-x-3 mb-6">
+            <div className="flex items-center space-x-3 mb-5">
               <Image
                 src="/logo2 .png"
-                alt="Stream Card Logo"
+                alt="LiveHunt Logo"
                 width={96}
                 height={96}
                 className="w-10 h-10 object-contain"
               />
-              <h2 className="text-2xl font-bold text-momo-light ">StreamCard</h2>
+              <h2 className="text-2xl font-bold text-momo-light">LiveHunt</h2>
             </div>
-            <p className="text-gray-300 leading-relaxed mb-6">
-              Nền tảng livestream bán hàng hiện đại, kết nối người mua và người
-              bán một cách nhanh chóng, tiện lợi và an toàn.
+            <p className="text-gray-300 text-sm leading-relaxed">
+              Nền tảng livestream thương mại tích hợp trợ lý AI săn deal, kết nối
+              người mua và người bán nhanh chóng, minh bạch và tiện lợi.
             </p>
-
-            {/* Social Media */}
-            <div className="flex items-center space-x-4">
-              <a
-                href="#"
-                className="w-10 h-10 bg-momo rounded-full flex items-center justify-center hover:bg-momo transition-colors text-white hover:text-white"
-              >
-                <Facebook className="w-5 h-5" />
-              </a>
-              <a
-                href="#"
-                className="w-10 h-10 bg-gradient-to-r from-purple-500 to-pink-500 rounded-full flex items-center justify-center hover:from-purple-600 hover:to-pink-600 transition-colors"
-              >
-                <Instagram className="w-5 h-5" />
-              </a>
-              <a
-                href="#"
-                className="w-10 h-10 bg-red-600 rounded-full flex items-center justify-center hover:bg-red-700 transition-colors"
-              >
-                <Youtube className="w-5 h-5" />
-              </a>
-            </div>
           </div>
 
-          {/* Cột 2: Dịch vụ khách hàng */}
+          {/* Cột 2: Điều hướng nhanh */}
           <div>
-            <h3 className="text-xl font-semibold mb-6 text-momo-light  flex items-center">
+            <h3 className="text-lg font-semibold mb-5 text-momo-light flex items-center">
               <MessageCircleQuestion className="w-5 h-5 mr-2" />
-              Dịch vụ khách hàng
+              Khám phá
             </h3>
-            <ul className="space-y-3">
+            <ul className="space-y-3 text-sm">
               <li>
-                <a
-                  href="#"
-                  className="text-gray-300 hover:text-momo-light  transition-colors flex items-center"
+                <Link
+                  href="/home"
+                  className="text-gray-300 hover:text-momo-light transition-colors flex items-center"
                 >
-                  <span className="w-2 h-2 bg-momo  rounded-full mr-3 text-white"></span>
-                  Hướng dẫn mua hàng
-                </a>
+                  <span className="w-1.5 h-1.5 bg-momo mr-3 shrink-0" />
+                  Trang chủ &amp; Phiên live
+                </Link>
               </li>
               <li>
-                <a
-                  href="#"
-                  className="text-gray-300 hover:text-momo-light  transition-colors flex items-center"
+                <Link
+                  href="/search"
+                  className="text-gray-300 hover:text-momo-light transition-colors flex items-center"
                 >
-                  <span className="w-2 h-2 bg-momo  rounded-full mr-3 text-white"></span>
-                  Chính sách đổi trả
-                </a>
+                  <span className="w-1.5 h-1.5 bg-momo mr-3 shrink-0" />
+                  Tìm kiếm sản phẩm
+                </Link>
               </li>
               <li>
-                <a
-                  href="#"
-                  className="text-gray-300 hover:text-momo-light  transition-colors flex items-center"
+                <Link
+                  href="/customer/manage-orders"
+                  className="text-gray-300 hover:text-momo-light transition-colors flex items-center"
                 >
-                  <span className="w-2 h-2 bg-momo  rounded-full mr-3 text-white"></span>
-                  Chính sách bảo mật
-                </a>
+                  <span className="w-1.5 h-1.5 bg-momo mr-3 shrink-0" />
+                  Quản lý đơn hàng
+                </Link>
               </li>
               <li>
-                <a
-                  href="#"
-                  className="text-gray-300 hover:text-momo-light  transition-colors flex items-center"
+                <Link
+                  href="/customer/connected-apps"
+                  className="text-gray-300 hover:text-momo-light transition-colors flex items-center"
                 >
-                  <span className="w-2 h-2 bg-momo  rounded-full mr-3 text-white"></span>
-                  Điều khoản sử dụng
-                </a>
+                  <span className="w-1.5 h-1.5 bg-momo mr-3 shrink-0" />
+                  Ứng dụng AI đã kết nối
+                </Link>
               </li>
               <li>
-                <a
-                  href="#"
-                  className="text-gray-300 hover:text-momo-light  transition-colors flex items-center"
+                <Link
+                  href="/shop"
+                  className="text-gray-300 hover:text-momo-light transition-colors flex items-center"
                 >
-                  <span className="w-2 h-2 bg-momo  rounded-full mr-3 text-white"></span>
-                  Câu hỏi thường gặp
-                </a>
+                  <span className="w-1.5 h-1.5 bg-momo mr-3 shrink-0" />
+                  Kênh người bán
+                </Link>
               </li>
             </ul>
           </div>
 
           {/* Cột 3: Thông tin liên hệ */}
           <div>
-            <h3 className="text-xl font-semibold mb-6 text-momo-light  flex items-center">
+            <h3 className="text-lg font-semibold mb-5 text-momo-light flex items-center">
               <Headset className="w-5 h-5 mr-2" />
-              Liên hệ
+              Hỗ trợ
             </h3>
-            <div className="space-y-4">
+            <div className="space-y-4 text-sm">
               <div className="flex items-start space-x-3">
-                <Phone className="w-5 h-5 text-momo-light  mt-1 flex-shrink-0" />
+                <Phone className="w-5 h-5 text-momo-light mt-0.5 flex-shrink-0" />
                 <div>
                   <p className="text-white font-medium">Hotline</p>
                   <p className="text-gray-300">1900 1234</p>
                 </div>
               </div>
               <div className="flex items-start space-x-3">
-                <Mail className="w-5 h-5 text-momo-light  mt-1 flex-shrink-0" />
+                <Mail className="w-5 h-5 text-momo-light mt-0.5 flex-shrink-0" />
                 <div>
                   <p className="text-white font-medium">Email</p>
-                  <p className="text-gray-300">support@streamcard.vn</p>
+                  <p className="text-gray-300">support@livehunt.vn</p>
                 </div>
               </div>
             </div>
@@ -139,36 +115,32 @@ export function Footer() {
 
           {/* Cột 4: Cam kết dịch vụ */}
           <div>
-            {/* <h3 className="text-xl font-semibold mb-6 text-momo-light  flex items-center">
-              <Shield className="w-5 h-5 mr-2" />
-              Cam kết
-            </h3> */}
-            <div className="space-y-4">
-              <div className="flex items-center space-x-3 p-3 bg-gray-800 rounded-lg">
-                <Shield className="w-6 h-6 text-momo-light  flex-shrink-0" />
+            <div className="space-y-3">
+              <div className="flex items-center space-x-3 p-3 bg-gray-800 rounded">
+                <Shield className="w-5 h-5 text-momo-light flex-shrink-0" />
                 <div>
                   <p className="text-white font-medium text-sm">
-                    Bảo mật thông tin
+                    Ủy quyền an toàn
                   </p>
-                  <p className="text-gray-400 text-xs">100% an toàn</p>
+                  <p className="text-gray-400 text-xs">Kiểm soát hạn mức &amp; thu hồi tức thì</p>
                 </div>
               </div>
-              <div className="flex items-center space-x-3 p-3 bg-gray-800 rounded-lg">
-                <Truck className="w-6 h-6 text-momo-light  flex-shrink-0" />
+              <div className="flex items-center space-x-3 p-3 bg-gray-800 rounded">
+                <Truck className="w-5 h-5 text-momo-light flex-shrink-0" />
                 <div>
                   <p className="text-white font-medium text-sm">
-                    Giao hàng nhanh
+                    Giao hàng toàn quốc
                   </p>
-                  <p className="text-gray-400 text-xs">Toàn quốc</p>
+                  <p className="text-gray-400 text-xs">Theo dõi trạng thái đơn trực tiếp</p>
                 </div>
               </div>
-              <div className="flex items-center space-x-3 p-3 bg-gray-800 rounded-lg">
-                <CreditCard className="w-6 h-6 text-momo-light  flex-shrink-0" />
+              <div className="flex items-center space-x-3 p-3 bg-gray-800 rounded">
+                <CreditCard className="w-5 h-5 text-momo-light flex-shrink-0" />
                 <div>
                   <p className="text-white font-medium text-sm">
-                    Thanh toán đa dạng
+                    Thanh toán linh hoạt
                   </p>
-                  <p className="text-gray-400 text-xs">Visa, MasterCard, ATM</p>
+                  <p className="text-gray-400 text-xs">Ví MoMo, Thanh toán khi nhận hàng (COD)</p>
                 </div>
               </div>
             </div>
@@ -178,23 +150,23 @@ export function Footer() {
 
       {/* Bottom Bar */}
       <div className="border-t border-gray-800 bg-black">
-        <div className="px-6 md:px-12 lg:px-24 py-6">
-          <div className="max-w-7xl mx-auto flex flex-col md:flex-row justify-between items-center space-y-4 md:space-y-0">
+        <div className="px-6 md:px-12 lg:px-24 py-5">
+          <div className="max-w-7xl mx-auto flex flex-col md:flex-row justify-between items-center space-y-3 md:space-y-0">
             <div className="text-gray-400 text-sm">
-              © {new Date().getFullYear()} StreamCard. All rights reserved.
+              © {new Date().getFullYear()} LiveHunt. All rights reserved.
             </div>
-            <div className="flex items-center space-x-6 text-sm text-gray-400">
-              <a href="#" className="hover:text-momo-light  transition-colors">
-                Chính sách bảo mật
-              </a>
+            <div className="flex items-center space-x-5 text-sm text-gray-400">
+              <Link href="/home" className="hover:text-momo-light transition-colors">
+                Phiên live
+              </Link>
               <span>|</span>
-              <a href="#" className="hover:text-momo-light  transition-colors">
-                Điều khoản sử dụng
-              </a>
+              <Link href="/customer/manage-orders" className="hover:text-momo-light transition-colors">
+                Đơn hàng
+              </Link>
               <span>|</span>
-              <a href="#" className="hover:text-momo-light  transition-colors">
-                Sitemap
-              </a>
+              <Link href="/customer/connected-apps" className="hover:text-momo-light transition-colors">
+                Quyền truy cập AI
+              </Link>
             </div>
           </div>
         </div>

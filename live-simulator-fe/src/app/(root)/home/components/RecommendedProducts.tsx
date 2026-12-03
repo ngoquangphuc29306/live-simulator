@@ -2,11 +2,10 @@
 import React, { useEffect, useState } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import Image from "next/image";
-import { Button } from "@/components/ui/button";
 import Link from "next/link";
 import { Product } from "@/types/product/product";
 import { getBestSellingProducts } from "@/services/api/product/product";
-import { ArrowRight, ShoppingCart, Sparkles, ImageIcon } from "lucide-react";
+import { ImageIcon } from "lucide-react";
 import LoadingCard from "./LoadingCard";
 import PriceTag from "@/components/common/PriceTag";
 function RecommendedProducts() {
@@ -26,39 +25,20 @@ function RecommendedProducts() {
 
     fetchProducts();
   }, []);
+  const hasSales = products.some((item) => Number(item.quantitySold || 0) > 0);
   return (
-    <div className="flex flex-col px-10 py-5 w-full bg-white rounded-xl shadow">
-      <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center space-x-3">
-          <div className="w-12 h-12 bg-gradient-to-r from-momo-accent to-momo-accent rounded-xl flex items-center justify-center shadow-lg text-white">
-            <Sparkles className="w-6 h-6 text-white" />
-          </div>
-          <div>
-            <h2 className="text-2xl font-bold text-gray-900 flex items-center space-x-2">
-              <span>✨ Đề xuất cho bạn</span>
-            </h2>
-            <p className="text-gray-600 text-sm">
-              Sản phẩm được chọn lọc đặc biệt
-            </p>
-          </div>
-        </div>
-        <Button
-          size="lg"
-          className="bg-gradient-to-r from-momo-accent to-momo-accent hover:from-momo-accent hover:to-momo-accent text-white font-bold px-12 py-3 rounded-md shadow hover:shadow-lg transition-all cursor-pointer duration-300 transform hover:scale-105 hover:text-white"
-        >
-          Xem thêm
-          <ArrowRight className="w-5 h-5 ml-2" />
-        </Button>
-      </div>
-
+    <div className="w-full rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
+      <h2 className="mb-5 text-xl font-semibold text-slate-900">
+        {hasSales ? "Sản phẩm bán chạy" : "Khám phá sản phẩm"}
+      </h2>
       {loading ? (
-        <div className="grid grid-cols-6 gap-x-5 gap-y-10 pt-2 mb-5">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 pt-2 mb-5">
           {Array.from({ length: 6 }).map((_, index) => (
             <LoadingCard key={index} />
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-6 gap-x-5 gap-y-10 pt-2 mb-5">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 pt-2 mb-5">
           {products.map((item) => (
             <Link href={`/product/${item.id}`} key={item.id}>
               <Card
@@ -92,9 +72,9 @@ function RecommendedProducts() {
                     </div> */}
 
                     {/* Discount */}
-                    {item.discountPrice > 0 && (
+                    {item.basePrice > item.finalPrice && item.basePrice > 0 && (
                       <div className="absolute top-2 right-2 bg-momo-accent text-white px-2 py-1 rounded text-xs font-bold">
-                        -{item.discountPrice.toFixed(0)}%
+                        -{Math.round(100 * (1 - item.finalPrice / item.basePrice))}%
                       </div>
                     )}
                   </div>
@@ -119,14 +99,6 @@ function RecommendedProducts() {
                       </div>
                     </div>
                   </div>
-                  {/* Add to Cart Button */}
-                  <Button
-                    className="w-full cursor-pointer bg-momo-accent hover:bg-momo-accent  text-white font-medium shadow-md rounded-none hover:shadow-lg transition-all duration-300 hover:text-white"
-                    size="sm"
-                  >
-                    <ShoppingCart className="w-3 h-3 mr-1" />
-                    Thêm vào giỏ
-                  </Button>
                 </CardContent>
               </Card>
             </Link>

@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { StartAudio } from "@livekit/components-react";
-import { Heart, Megaphone, Pin, Send, Share2, ShoppingBag, X } from "lucide-react";
+import { Heart, Megaphone, Package, Pin, Send, Share2, ShoppingBag, ShoppingCart, X } from "lucide-react";
 import type { Livestream } from "@/types/livestream/livestream";
 import { chatHubService, LivestreamMessagePayload } from "@/services/signalr/chatHub";
 import { getChatLiveStream } from "@/services/api/livestream/chatsignalR";
@@ -61,7 +61,6 @@ export default function LiveLayout({ livestream, video, notice }: LiveLayoutProp
   const [sheet, setSheet] = useState<SheetView>("products");
   const [draft, setDraft] = useState("");
   const [status, setStatus] = useState("");
-  const [following, setFollowing] = useState(false);
   const [likes, setLikes] = useState(0);
   const listRef = useRef<HTMLUListElement>(null);
 
@@ -97,8 +96,15 @@ export default function LiveLayout({ livestream, video, notice }: LiveLayoutProp
   return (
     // three regions: products | video | chat (stacked on narrow screens)
     <div className="flex w-full flex-col bg-white lg:h-[calc(100vh-8vh)] lg:flex-row">
-      <aside className="order-3 h-[70vh] border-gray-200 lg:order-1 lg:h-full lg:w-[24%] lg:min-w-[300px] lg:border-r">
-        <LiveSheet view={sheet} shopName={livestream.shopName} products={products} cart={cart} onView={setSheet} />
+      <aside className="order-3 h-[70vh] border-gray-200 lg:order-1 lg:h-full lg:w-[26%] lg:min-w-[320px] lg:border-r">
+        <LiveSheet
+          view={sheet}
+          livestreamId={livestream.id}
+          shopName={livestream.shopName}
+          products={products}
+          cart={cart}
+          onView={setSheet}
+        />
       </aside>
 
       <div className="relative order-1 h-[60vh] min-w-0 overflow-hidden bg-black text-white lg:order-2 lg:h-full lg:flex-1">
@@ -115,23 +121,17 @@ export default function LiveLayout({ livestream, video, notice }: LiveLayoutProp
                 <span className="block truncate text-sm font-semibold">{livestream.shopName}</span>
                 <span className="block text-[11px] text-white/80">{viewers} người xem</span>
               </span>
-              <button
-                aria-pressed={following}
-                onClick={() => setFollowing((f) => !f)}
-                className="shrink-0 cursor-pointer rounded-full bg-momo-accent px-3 py-1.5 text-xs font-semibold"
-              >
-                {following ? "Đã theo dõi" : "+ Theo dõi"}
-              </button>
+              <Link href={`/store/${livestream.shopId}`} className="shrink-0 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-slate-900">Xem gian hàng</Link>
             </div>
             <Link href="/home" aria-label="Rời phòng live" className={`${round} ml-auto`}>
               <X className="h-5 w-5" />
             </Link>
           </div>
           <p className="mt-2 w-fit max-w-full truncate rounded-full bg-momo/80 px-3 py-0.5 text-xs">
-            <span className="mr-1 font-bold">● LIVE</span>
+            <span className="mr-1 font-bold">Trực tiếp</span>
             {livestream.title}
           </p>
-          <StartAudio label="🔊 Bấm để nghe tiếng" className="mt-2 cursor-pointer rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-momo" />
+          <StartAudio label="Bật âm thanh" className="mt-2 cursor-pointer rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-momo" />
           {notice && <p role="alert" className="mt-2 rounded-lg bg-black/70 px-3 py-1.5 text-xs">{notice}</p>}
         </div>
 
@@ -174,7 +174,7 @@ export default function LiveLayout({ livestream, video, notice }: LiveLayoutProp
               const isShop = m.senderType === "Seller" || m.senderId === livestream.sellerId;
               return (
                 <li key={`${m.senderId}-${m.timestamp}-${i}`} className={`w-fit max-w-full break-words rounded-xl px-2.5 py-1 ${m.isAgent ? "bg-sky-100" : isShop ? "bg-momo text-white" : "bg-gray-100"}`}>
-                  {m.isAgent && <span role="img" aria-label="Agent" className="mr-1">🤖</span>}
+                  {m.isAgent && <span className="mr-1 rounded bg-slate-100 px-1 text-xs text-slate-700">Trợ lý AI</span>}
                   {isShop && <span className="mr-1 rounded bg-white px-1 text-[10px] font-bold text-momo">Shop</span>}
                   <span className={`mr-1 font-semibold ${isShop ? "text-white" : "text-momo"}`}>{m.senderName}:</span>
                   {m.message}
@@ -197,10 +197,19 @@ export default function LiveLayout({ livestream, video, notice }: LiveLayoutProp
             ))}
           </div>
           <p role="status" className="min-h-4 text-[11px] text-momo">{status}</p>
-          <div className="flex items-center gap-2">
-            <button aria-label="Mở danh sách sản phẩm" onClick={() => setSheet("products")} className="relative flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-momo text-white">
-              <ShoppingBag className="h-6 w-6" />
-              <span className="absolute -bottom-1 rounded-full border border-momo bg-white px-1.5 text-[10px] font-bold text-momo">{products.length}</span>
+          <div className="flex items-center gap-1.5">
+            <button aria-label="Mở danh sách sản phẩm" onClick={() => setSheet("products")} className="relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded bg-momo text-white" title="Sản phẩm">
+              <ShoppingBag className="h-5 w-5" />
+              <span className="absolute -bottom-1 rounded border border-momo bg-white px-1 text-[10px] font-bold text-momo">{products.length}</span>
+            </button>
+            <button aria-label="Mở giỏ hàng live" onClick={() => setSheet("cart")} className="relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded border border-momo bg-momo-soft text-momo" title="Giỏ hàng live">
+              <ShoppingCart className="h-5 w-5" />
+              {(cart.cart?.totalItems ?? 0) > 0 && (
+                <span className="absolute -bottom-1 rounded bg-momo-accent px-1 text-[10px] font-bold text-white">{cart.cart?.totalItems}</span>
+              )}
+            </button>
+            <button aria-label="Mở đơn hàng đã đặt" onClick={() => setSheet("orders")} className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded border border-gray-200 bg-white text-gray-700 hover:border-momo hover:text-momo" title="Đơn đã đặt">
+              <Package className="h-5 w-5" />
             </button>
             <form
               className="flex min-w-0 flex-1 items-center rounded-full bg-gray-100 pr-1 focus-within:ring-2 focus-within:ring-momo-accent"

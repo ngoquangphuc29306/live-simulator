@@ -6,7 +6,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace AgentApiService.Api.Controllers;
 
 public sealed class LivesController(ILivestreamInternalClient livestream, LiveReader reader,
-    IAccountInternalClient accounts, IShopInternalClient shops, CommentLimiter limiter) : AgentController
+    IAccountInternalClient accounts, IShopInternalClient shops, IProductInternalClient products, CommentLimiter limiter) : AgentController
 {
     private static readonly HashSet<string> ValidStatuses = new(StringComparer.OrdinalIgnoreCase) { "live", "scheduled", "ended" };
 
@@ -113,6 +113,25 @@ public sealed class LivesController(ILivestreamInternalClient livestream, LiveRe
             .ToArray();
 
         return Result(new { creators = filtered });
+    }
+
+    [RequireScope("live.read")]
+    [HttpGet("categories")]
+    public async Task<IActionResult> ListCategories(
+        [FromQuery] string? q = null,
+        [FromQuery] int limit = 100,
+        CancellationToken ct = default)
+    {
+        var all = await products.ListCategories(Grant.AccountId, ct);
+        var term = q?.Trim();
+        var filtered = all
+            .Where(c => string.IsNullOrEmpty(term) ||
+                        c.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                        c.Slug.Contains(term, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(Math.Clamp(limit, 1, 200))
+            .ToArray();
+        return Result(new { categories = filtered });
     }
 
     private static bool Matches(Live l, string term) =>

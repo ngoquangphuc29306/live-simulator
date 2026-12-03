@@ -7,7 +7,7 @@ import {
 import { getChatLiveStream } from "@/services/api/livestream/chatsignalR";
 import { CardContent, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Send, Store, UserRound } from "lucide-react";
+import { Bot, Send, Store, UserRound } from "lucide-react";
 import Image from "next/image";
 import { getLivestreamById } from "@/services/api/livestream/livestream";
 
@@ -191,7 +191,7 @@ const ChatCommon: React.FC<ChatCommonProps> = ({ livestreamId }) => {
                 {/* Avatar / Icon */}
                 {m.isAgent ? (
                   <div role="img" aria-label="Agent" className="h-6 w-6 flex items-center justify-center rounded-full bg-sky-100 shrink-0">
-                    🤖
+                    <Bot aria-hidden className="size-4" />
                   </div>
                 ) : m.senderType === "Shop" ||
                 m.senderType === "Moderator" ||

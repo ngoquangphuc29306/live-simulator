@@ -4,6 +4,7 @@ using OrderService.Application.DTOs.OrderDTOs;
 using OrderService.Application.Interfaces.IRepositories;
 using OrderService.Application.Interfaces.IServices;
 using OrderService.Application.Queries.OrderQueries;
+using OrderService.Domain.Enums;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -44,7 +45,8 @@ namespace OrderService.Application.Handlers.OrderQueryHandlers
 
                 // 1. Lấy tất cả đơn hàng từ livestream
                 var livestreamOrders = await _orderRepository.GetByLivestreamAsync(request.LivestreamId);
-                var ordersList = livestreamOrders.ToList();
+                var ordersList = livestreamOrders.Where(o => o.OrderStatus is not
+                    (OrderStatus.Draft or OrderStatus.Failed or OrderStatus.Cancelled or OrderStatus.Refunded)).ToList();
 
                 _logger.LogInformation("🔍 Found {OrderCount} orders for livestream {LivestreamId}", ordersList.Count, request.LivestreamId);
 
@@ -63,6 +65,10 @@ namespace OrderService.Application.Handlers.OrderQueryHandlers
                 // 2. Tính tổng doanh thu và số đơn hàng
                 var totalRevenue = ordersList.Sum(o => o.FinalAmount - o.ShippingFee); 
                 var totalOrders = ordersList.Count;
+                // LiveHunt uses order:{taskId}:{attempt}; the web checkout generates web:{guid}.
+                // Both manual confirmation and auto-order share the LiveHunt namespace.
+                var liveHuntOrders = ordersList.Where(o =>
+                    o.OperationId?.StartsWith("order:", StringComparison.Ordinal) == true).ToList();
 
                 // 3. ✅ Lấy danh sách sản phẩm có đơn hàng từ API
                 var productsWithOrders = await GetProductsWithOrdersFromApiAsync(ordersList);
@@ -72,6 +78,8 @@ namespace OrderService.Application.Handlers.OrderQueryHandlers
                     LivestreamId = request.LivestreamId,
                     TotalRevenue = totalRevenue,
                     TotalOrders = totalOrders,
+                    LiveHuntOrderCount = liveHuntOrders.Count,
+                    LiveHuntOrderValue = liveHuntOrders.Sum(o => o.FinalAmount - o.ShippingFee),
                     ProductsWithOrders = productsWithOrders
                 };
 

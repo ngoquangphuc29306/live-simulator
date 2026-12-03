@@ -23,6 +23,9 @@ namespace OrderService.Application.DTOs.OrderDTOs
         /// </summary>
         public int TotalOrders { get; set; }
 
+        public int LiveHuntOrderCount { get; set; }
+        public decimal LiveHuntOrderValue { get; set; }
+
         /// <summary>
         /// Danh sách sản phẩm có đơn hàng trong livestream
         /// </summary>
