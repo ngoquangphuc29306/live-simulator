@@ -76,6 +76,18 @@ async def test_third_question_same_attribute_rejected():
     assert fp.comments == []
 
 
+@pytest.mark.parametrize("same_product", [True, False])
+async def test_variant_name_collision_only_allows_same_catalog_product(same_product):
+    fp = FakePlatform()
+    target = fp.items[AF500_ID]
+    fp.items[K1_ID] = target.model_copy(update={"live_product_id": K1_ID, "variant_id": "other",
+                                                "product_id": target.product_id if same_product else "another"})
+    result, _ = await ToolGateway(fp, now=lambda: T0).ask_seller(
+        make_state(fp, make_task()), target, "capacity_liter", context_pending=lambda: False)
+    assert (result.status == "SUCCESS") == same_product
+    assert len(fp.comments) == int(same_product)
+
+
 async def test_cooldown_rejected():
     fp = FakePlatform()
     task = make_task()

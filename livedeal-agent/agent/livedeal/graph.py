@@ -78,6 +78,7 @@ BACKLOG_RECHECK_S = 1.0
 AUDIO_CATCHUP_MAX_S = 45
 
 _GATEWAY_CODES = frozenset({
+    "CONTEXT_CHANGED",
     "TASK_STOPPED",
     "PERMISSION_DENIED",
     "ITEM_NOT_PINNED",
@@ -2708,7 +2709,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                         await _log_trace(deps, task.task_id, "act", "DIALOGUE_OUTCOME", [], out, t0)
 
                         replans = int(state.get("replans_this_turn") or 0)
-                        if decision.reason_code == "PLANNED_ASK_SELLER" and replans < MAX_REPLANS_PER_TURN:
+                        if code != "CONTEXT_CHANGED" and decision.reason_code == "PLANNED_ASK_SELLER" and replans < MAX_REPLANS_PER_TURN:
                             patch.pop("item", None)  # keep item for replan turn
                             patch["needs_replan"] = True
                             patch["proposed_action"] = None

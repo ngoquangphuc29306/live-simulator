@@ -196,6 +196,11 @@ function ConnectAgentInner() {
               {s.label}
             </label>
           ))}
+          {(!scopes.includes("live.comment") || maxCommentsPerLivePerMinute === 0) && (
+            <p className="text-sm text-gray-600">
+              Để Mo:Live hỏi và trả lời người bán, chọn quyền gửi bình luận và đặt giới hạn ít nhất 1 bình luận mỗi phút.
+            </p>
+          )}
         </div>
 
         <div className="flex flex-col gap-2 text-sm">

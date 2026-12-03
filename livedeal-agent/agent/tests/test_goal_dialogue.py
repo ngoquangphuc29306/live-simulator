@@ -107,6 +107,23 @@ async def test_multiple_requests_survive_unrelated_speech_without_private_or_fab
     assert [q["id"] for q in pending_requests(state, T0)] == ["turn/1"]
 
 
+async def test_open_question_uses_reviewed_usage_when_numeric_inquiry_is_rejected():
+    platform, state, _, _ = setup_context()
+    usage = buyer_statement("Mình cần dùng cho 4 người.")
+    state["task"].buyer_facts = [usage]
+    state["seller_requests"] = []
+    action = ProposedAction(type="ask_product", live_product_id=AF500_ID, question_id=usage.fact_id,
+                            fact_ids=[usage.fact_id], inquiry="Nồi AF-500 có dùng được cho 8 người không?")
+    decision, error = validate_dialogue_action(guard(state, now=T0), action, state, now=T0)
+    assert error is None
+    reviewer = FakeLlm({"review_public_dialogue_v1": {"relevant_ids": [usage.fact_id], "inquiry_allowed": False}})
+    result, _ = await ToolGateway(platform, reviewer, now=lambda: T0).discuss_product(
+        state, AF500_ID, decision.data, context_pending=lambda: False)
+    assert result.status == "SUCCESS"
+    message = platform.comments[-1]["text"]
+    assert usage.public_text in message and message.endswith("?") and "8 người" not in message
+
+
 @pytest.mark.parametrize("change", ["revoke", "permission", "switch", "stale", "injection"])
 async def test_pending_reply_revalidates_at_gateway(change):
     fp, state, public, private = setup_context()

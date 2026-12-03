@@ -10,7 +10,7 @@ from typing import Any, Literal, get_args
 from pydantic import BaseModel, Field
 
 from livedeal.dialogue_memory import inquiry_objectives, pending_requests, permitted_clauses, public_facts, questions_remaining
-from livedeal.constraints import Evaluation
+from livedeal.constraints import Evaluation, _words
 from livedeal.models import ConfirmCard, Decision, Fact, Offer, Question, QuestionIntent, ShoppingTask, TaskState, WorldModel
 from livedeal.pricing import rank_candidates
 
@@ -354,6 +354,9 @@ def refresh_blocked(
         if not isinstance(outcome, dict):
             continue
         retry = outcome.get("retry")
+        # Earlier checkpoints counted a busy transcript as three failed platform requests.
+        if retry == "on_change" and outcome.get("code") == "CONTEXT_CHANGED" and outcome.get("source") == "platform":
+            continue
         if retry == "permanent":
             kept[ak] = outcome
         elif retry == "transient":
@@ -656,6 +659,24 @@ def _shopping_guard(state: dict[str, Any], *, now: datetime | None = None) -> De
                 [lp_id for lp_id in world.cart if _eligible_for_ask(lp_id)],
                 key=lambda lid: world.cart[lid].price,
             )
+            if not matching_unpinned and task.unresolved_requirements and not target_lp:
+                open_matches = [
+                    lp for lp, ev in eval_map.items() if lp in world.cart and ev.category == "PASS"
+                    and ev.stock == "PASS" and "FAIL" not in ev.specs.values()
+                ]
+                if pinned_id not in open_matches:
+                    matching_unpinned = sorted(open_matches, key=lambda lp: world.cart[lp].price)
+            if not matching_unpinned and not (target_lp or task.product.target_product_id) and not any(
+                ev.category == "PASS" for ev in eval_map.values()
+            ):
+                # An exact product-name prefix can suggest a choice, never authorize an order.
+                query = _words(task.product.query)
+                if len(query) >= 2:
+                    matching_unpinned = sorted(
+                        (lp for lp, ci in world.cart.items() if lp in eval_map and ci.stock >= task.quantity
+                         and _words(ci.name)[:len(query)] == query and "FAIL" not in eval_map[lp].specs.values()),
+                        key=lambda lp: world.cart[lp].price,
+                    )
             if matching_unpinned:
                 sig = ",".join(matching_unpinned)
                 if state.get("asked_pick_signature") != sig:

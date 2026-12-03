@@ -2771,11 +2771,15 @@ class ChatOrchestrator:
             ATTRIBUTES[s["key"]].label for s in draft.get("specs") or [] if s.get("key") in ATTRIBUTES
         ))
         plan = ("Nếu giỏ live thiếu thông tin, mình sẽ hỏi shop " + ", ".join(topics) + ". ") if topics else ""
+        sharing = "Mo:Live có thể chia sẻ nhu cầu dùng và sở thích sản phẩm bạn đã nêu với shop trong nhiệm vụ này."
+        if "live.comment" not in grant.scopes or grant.limits.get("maxCommentsPerLivePerMinute") == 0:
+            plan = ""
+            sharing = ("Kết nối hiện tại chưa cho phép bình luận. Để Mo:Live hỏi shop, hãy cập nhật quyền "
+                       "gửi bình luận và đặt giới hạn ít nhất 1 bình luận mỗi phút trên LiveHunt.")
         return await self.append_message(
             session_id, "assistant",
             f"{prefix} {plan}Bạn có thể nhắn thêm điều kiện trước khi bắt đầu. "
-            f"Khi bắt đầu, Mo:Live có thể chia sẻ nhu cầu dùng và sở thích sản phẩm bạn đã nêu với shop "
-            f"trong nhiệm vụ này. Ngân sách được giữ riêng. Quyền đặt đơn theo chế độ đã chọn, tối đa {money(budget)} trong 60 phút.",
+            f"{sharing} Ngân sách được giữ riêng. Quyền đặt đơn theo chế độ đã chọn, tối đa {money(budget)} trong 60 phút.",
             cards=[_draft_card(draft)],
             actions=actions,
         )

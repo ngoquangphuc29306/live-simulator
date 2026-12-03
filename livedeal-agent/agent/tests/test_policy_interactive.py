@@ -112,6 +112,16 @@ def test_targeted_unpinned_product_asks_seller_directly():
     assert dec.attribute == "capacity_liter"
 
 
+def test_mismatched_shop_category_offers_named_product_for_buyer_selection():
+    task = _task(category="may_xay_ca_phe", query="máy xay cà phê")
+    grinder = _item(AF500_ID, "Máy xay cà phê ML2", 990000, category="Dụng cụ pha cà phê")
+    accessory = _item(AF700_ID, "Cọ vệ sinh máy xay cà phê", 95000, category="Phụ kiện")
+    state = _state(task, [grinder, accessory], pinned=AF700_ID, adaptive_mission=True)
+    decision = decide(state, now=T0)
+    assert decision.reason_code == "PICK_TARGET_PRODUCT"
+    assert [c["liveProductId"] for c in decision.data["candidates"]] == [AF500_ID]
+
+
 async def test_wrong_pin_requests_matching_cart_item_and_missing_attribute():
     task = _task()
     wanted = _item(AF500_ID, "Nồi chiên không dầu AF-500", 990_000)
@@ -125,6 +135,17 @@ async def test_wrong_pin_requests_matching_cart_item_and_missing_attribute():
     comment = patch["questions"][-1].text
     assert "ghim" in comment and wanted.name in comment and "lít" in comment
     assert other.name not in comment
+
+
+def test_unpinned_open_requirement_offers_target_even_without_missing_registry_attributes():
+    task = _task(query="túi tote", specs=[])
+    task.unresolved_requirements = ["đựng vừa tập bản vẽ"]
+    bag = _item(AF500_ID, "Túi tote vải bố", 220000)
+    other = _item(AF700_ID, "Ví da", 150000, pinned=True)
+    state = _state(task, [bag, other], pinned=AF700_ID, adaptive_mission=True)
+    assert not state["evaluations"][AF500_ID]["missing"]
+    decision = decide(state, now=T0)
+    assert decision.reason_code == "PICK_TARGET_PRODUCT" and decision.live_product_id == AF500_ID
 
 
 def test_interactive_unpinned_multiple_candidates_asks_user_to_pick():

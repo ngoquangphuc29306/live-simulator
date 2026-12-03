@@ -696,6 +696,31 @@ async def test_permission_denied_is_reported_once_not_retried():
     assert s0["next_dialogue_at"] is None
 
 
+async def test_pending_transcript_retries_without_repinning():
+    clock = _Clock(T0)
+    fp = FakePlatform(now=clock)
+    fp.pin(AF500_ID)
+    ask = {"type": "ask_seller", "live_product_id": AF500_ID, "attributes": ["capacity_liter"]}
+    pending = True
+    deps = GraphDeps(client=fp, llm=FakeLlm({PLAN_DIALOGUE_PROMPT_ID: ask}), now=clock,
+                     dialogue_mode="adaptive", transcript_pending=lambda _: pending)
+    graph = build_graph(deps, checkpointer=MemorySaver(serde=make_serde()))
+    task = _task("pending_transcript")
+    cfg = {"configurable": {"thread_id": task.task_id}}
+    update = {**initial_state(task), "item": InboxItem(kind="snapshot", payload=await fp.get_snapshot(LIVE_ID), received_at=clock())}
+    for _ in range(4):
+        state = await graph.ainvoke(update, cfg)
+        outcome = state["blocked_actions"][f"ask_seller:{AF500_ID}:capacity_liter"]
+        assert (outcome["code"], outcome["source"], outcome["retry"]) == ("CONTEXT_CHANGED", "gateway", "transient")
+        assert state["next_dialogue_at"] == (clock() + timedelta(seconds=1)).isoformat()
+        assert not fp.comments
+        clock.advance(1)
+        update = {"item": InboxItem(kind="timer", payload={"type": "DIALOGUE_RETRY"}, received_at=clock())}
+    pending = False
+    await graph.ainvoke(update, cfg)
+    assert len(fp.comments) == 1
+
+
 async def test_platform_rate_limit_retries_twice_then_waits_for_change():
     clock = _Clock(T0)
     fp = FakePlatform(now=clock)

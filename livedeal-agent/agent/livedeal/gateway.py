@@ -257,6 +257,12 @@ async def compose_question(
     return fallback_question(item, attrs, intent=intent), "fallback"
 
 
+def _mentions_other_product(world: WorldModel, text: str, item: CartItem | None) -> bool:
+    # Only outbound wording is product-scoped. Speech evidence and orders stay variant-scoped.
+    return any(item is None or world.cart[lp].product_id != item.product_id
+               for lp in _named_items_in_text(world, text))
+
+
 class ToolGateway:
     """Stateless execution boundary enforcing stopped flag, permissions, limits, and idempotency keys."""
 
@@ -294,7 +300,7 @@ class ToolGateway:
         if inquiry and (not 10 <= len(inquiry) <= 150 or not inquiry.endswith("?")
                         or (item and not question_allowed(inquiry, item, [], semantic=True))
                         or (not item and extract_numbers_from_quote(inquiry))
-                        or _named_items_in_text(state["world"], inquiry) - ({item.live_product_id} if item else set())
+                        or _mentions_other_product(state["world"], inquiry, item)
                         or any(mark in inquiry for mark in ("@", ":", "/", "\n"))):
             inquiry = None
         if self.llm is None or not meter.can_spend():
@@ -405,6 +411,8 @@ class ToolGateway:
         elif kind != "acknowledge" and (inquiry or clauses):
             recorded, reviewed, patch = await self._review_public_parts(state, item, objective, clauses, inquiry)
             text = reviewed or text
+            if kind == "ask_product" and not text and ref in recorded and item:
+                text = f"Mẫu {item.name} có phù hợp với nhu cầu này không ạ?"
             if text and recorded:
                 text = " ".join([*recorded.values(), text])
         if not text:
@@ -505,6 +513,9 @@ class ToolGateway:
             if any(counts.values()) and intent == "ask":
                 intent = "clarify"
 
+        if context_pending is not None and context_pending():
+            return ActionResult(status="TRANSIENT_ERROR", code="CONTEXT_CHANGED", retry_after_s=1), {}
+
         llm_calls = int(state.get("llm_calls") or 0)
         turn_llm_calls = int(state.get("turn_llm_calls") or 0)
         budget = state.get("llm_budget")
@@ -544,7 +555,7 @@ class ToolGateway:
         if state.get("stopped"):
             return ActionResult(status="REJECTED", code="TASK_STOPPED"), {}
 
-        if context_pending is not None and _named_items_in_text(world, text) - {item.live_product_id}:
+        if context_pending is not None and _mentions_other_product(world, text, item):
             return ActionResult(status="REJECTED", code="PARAM_OUT_OF_RANGE"), llm_patch
         latest = (state.get("speech_log") or [{}])[-1]
         partial_until = None

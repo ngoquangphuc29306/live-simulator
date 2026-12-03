@@ -118,7 +118,7 @@ def adapt_state_for_console(raw: dict[str, Any] | None) -> dict[str, Any] | None
         elif reason == "SELLER_NEEDS_CONTEXT":
             text = f"Shop hỏi: {data.get('quote', '')} Bạn muốn chia sẻ câu trả lời nào?"
         elif reason == "PICK_TARGET_PRODUCT":
-            text = "Shop chưa ghim sản phẩm phù hợp. Bạn muốn săn đích danh mẫu nào trong giỏ live?"
+            text = "Bạn muốn Mo:Live theo dõi mẫu nào trong giỏ live?"
         elif reason == "CONFIRM_APPROX_FACT":
             obs = data.get("observation") or {}
             quote = obs.get("quote", "")
