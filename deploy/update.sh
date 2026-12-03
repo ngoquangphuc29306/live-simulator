@@ -25,8 +25,13 @@ if [ -n "$path" ]; then
         echo "VPS backup in $APP: $(git rev-parse --verify refs/stash)"
     fi
 fi
-# No -f: edits made by hand on the server stop the deploy instead of being thrown away.
-git checkout -B main FETCH_HEAD
+# Explicit opt-in on the deployed commit. Ordinary deployments still stop on VPS edits.
+overwrite=$(git log -1 --format='%(trailers:key=Deploy-Overwrite,valueonly)' FETCH_HEAD)
+if [ "$overwrite" = "yes" ]; then
+    git checkout -f -B main FETCH_HEAD
+else
+    git checkout -B main FETCH_HEAD
+fi
 changed=$(git diff --name-only refs/deployed HEAD)
 if echo "$changed" | grep -q '/Migrations/'; then
     echo "::warning::This change has database migrations. They are NOT applied automatically (deploy/README.md, Database)."
