@@ -77,16 +77,19 @@ class VadSegmenter:
         *,
         rms_threshold: float = 300.0,
         silence_ms: int = 600,
+        min_speech_ms: int = 250,
         max_utterance_s: float = 15.0,
     ):
         self.rms_threshold = rms_threshold
         self.silence_ms = silence_ms
+        self.min_speech_ms = min_speech_ms
         self.max_utterance_s = max_utterance_s
         self._buf = bytearray()
         self._sample_rate = 16000
         self._started_at: datetime | None = None
         self._last_speech_at: datetime | None = None
         self._silence_acc_ms: float = 0.0
+        self._voiced_ms: float = 0.0
         self._duration_ms: float = 0.0
 
     def push(self, chunk: AudioChunk) -> UtteranceSegment | None:
@@ -104,6 +107,7 @@ class VadSegmenter:
                 self._duration_ms = 0.0
             self._buf.extend(chunk.pcm)
             self._last_speech_at = chunk.timestamp + timedelta(milliseconds=frame_ms)
+            self._voiced_ms += frame_ms
             self._silence_acc_ms = 0.0
             self._duration_ms += frame_ms
             if self._duration_ms >= self.max_utterance_s * 1000.0:
@@ -125,13 +129,16 @@ class VadSegmenter:
         ended = self._last_speech_at or self._started_at
         return self._emit(ended)
 
-    def _emit(self, ended_at: datetime) -> UtteranceSegment:
-        seg = UtteranceSegment(
-            pcm=bytes(self._buf),
-            sample_rate=self._sample_rate,
-            started_at=self._started_at or ended_at,
-            ended_at=ended_at,
-        )
+    def _emit(self, ended_at: datetime) -> UtteranceSegment | None:
+        seg = None
+        if self._voiced_ms >= self.min_speech_ms:
+            seg = UtteranceSegment(
+                pcm=bytes(self._buf),
+                sample_rate=self._sample_rate,
+                started_at=self._started_at or ended_at,
+                ended_at=ended_at,
+            )
+        self._voiced_ms = 0.0
         self._buf.clear()
         self._started_at = None
         self._last_speech_at = None
@@ -276,7 +283,7 @@ class Listener:
         max_utterance_s: float = 15.0,
         rms_threshold: float = 300.0,
         segment_queue_max: int = 8,
-        stt_timeout_s: float = 10.0,
+        stt_timeout_s: float = 18.0,
         prompt_provider: Callable[[], str | None] | None = None,
         epoch: str | None = None,
         room_factory: Callable[[], Any] | None = None,
@@ -485,7 +492,8 @@ class Listener:
         cleaned = (text or "").strip() if gap_reason is None else ""
         if gap_reason is None and not any(char.isalnum() for char in cleaned):
             await self._log_trace("STT_EMPTY", {"epoch": self.epoch, "seq": item.seq})
-            gap_reason = "STT_FAILED"
+            self._pending.pop(item.seq, None)
+            return
 
         if gap_reason is not None:
             speech = SellerSpeech(

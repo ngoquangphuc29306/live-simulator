@@ -1143,7 +1143,7 @@ class Supervisor:
         speech_needs_confirm: bool | None = None,
         dialogue_mode: Literal["legacy", "shadow", "adaptive"] = "legacy",
         segment_queue_max: int = 8,
-        stt_timeout_s: float = 10.0,
+        stt_timeout_s: float | None = None,
         llm_budget_capacity: int = 30,
         llm_budget_refill_per_min: float = 4.0,
         llm_budget_reserve_p0: int = 10,

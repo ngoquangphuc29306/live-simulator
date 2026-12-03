@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     delegated_momo_demo_paid: bool = False
     dialogue_mode: Literal["legacy", "shadow", "adaptive"] = "adaptive"
     segment_queue_max: int = 8
-    stt_timeout_s: float = 10.0
+    stt_timeout_s: float = 18.0
     llm_budget_capacity: int = 30
     llm_budget_refill_per_min: float = 4.0
     llm_budget_reserve_p0: int = 10

@@ -399,7 +399,7 @@ async def test_supervisor_shares_one_listener_and_stt_per_live_id():
     from livedeal.listener import AudioChunk
     from livedeal.stt import FakeSpeechToText
 
-    loud = struct.pack("<h", 4000) * 3200  # 200ms at 16kHz
+    loud = struct.pack("<h", 4000) * 4800  # 300ms of voiced audio at 16kHz
     quiet = b"\x00\x00" * 11200  # 700ms silence (> 600ms VAD silence_ms)
 
     chunk_q: asyncio.Queue[AudioChunk | None] = asyncio.Queue()

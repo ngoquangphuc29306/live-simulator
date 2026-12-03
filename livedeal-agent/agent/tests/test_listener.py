@@ -82,7 +82,7 @@ async def test_listener_only_transcribes_host_track():
     assert len(heard) == 1 and heard[0].text == "con này năm phẩy năm lít nha"
 
 
-async def test_listener_ignores_empty_or_failed_stt():
+async def test_listener_skips_blank_transcript_between_failure_and_speech():
     fp = FakePlatform()
     host_id = (await fp.get_media_token(fp.live.live_id)).host_identity
     fp.media_token_calls = 0
@@ -116,7 +116,6 @@ async def test_listener_ignores_empty_or_failed_stt():
     assert len(stt.calls) == 3
     assert [(s.seq, s.gap, s.gap_reason, s.text) for s in heard] == [
         (1, True, "STT_FAILED", ""),
-        (2, True, "STT_FAILED", ""),
         (3, False, None, "nồi 5,5 lít"),
     ]
 
@@ -491,7 +490,7 @@ async def test_stt_timeout_becomes_gap_in_place():
     assert received[1].gap is False and received[1].seq == 2 and received[1].text == "năm lít"
 
 
-async def test_failed_or_empty_stt_keeps_each_gap_in_audio_sequence():
+async def test_punctuation_only_transcript_does_not_emit_or_leave_pending_audio():
     fp = FakePlatform()
     host_id = (await fp.get_media_token(fp.live.live_id)).host_identity
     fp.media_token_calls = 0
@@ -503,7 +502,7 @@ async def test_failed_or_empty_stt_keeps_each_gap_in_audio_sequence():
     async def on_speech(sp: SellerSpeech):
         received.append(sp)
 
-    stt = FakeSpeechToText([RuntimeError("boom"), "   "])
+    stt = FakeSpeechToText([RuntimeError("boom"), "..."])
     listener = Listener(
         fp,
         stt,
@@ -513,8 +512,21 @@ async def test_failed_or_empty_stt_keeps_each_gap_in_audio_sequence():
         sleep=lambda _: stop.set() or no_sleep(0),
     )
     await listener.run(fp.live.live_id, stop_event=stop)
-    assert [(s.seq, s.gap_reason) for s in received] == [(1, "STT_FAILED"), (2, "STT_FAILED")]
+    assert [(s.seq, s.gap_reason) for s in received] == [(1, "STT_FAILED")]
+    assert listener.progress().gaps == 1
     assert listener.progress().pending == {}
+
+
+def test_click_does_not_pass_vad_on_silence_or_flush():
+    vad = VadSegmenter()
+    click = AudioChunk(_pcm(2500, 20), 16000, T0)
+    silence = AudioChunk(_pcm(0, 700), 16000, T0 + timedelta(milliseconds=20))
+    assert vad.push(click) is None
+    assert vad.push(silence) is None
+    assert vad.push(click) is None
+    assert vad.flush() is None
+    assert vad.push(AudioChunk(_pcm(2200, 250), 16000, T0 + timedelta(seconds=1))) is None
+    assert vad.flush() is not None
 
 
 async def test_openai_stt_sends_prompt_when_given():
