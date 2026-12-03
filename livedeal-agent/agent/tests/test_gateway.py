@@ -372,3 +372,56 @@ async def test_cooldown_rejection_reports_ceil_retry_after_s():
     res, _ = await gw.ask_seller(st, fp.items[AF500_ID], "capacity_liter")
     assert res.status == "REJECTED" and res.code == "COOLDOWN_ACTIVE"
     assert res.retry_after_s == 18
+
+
+async def test_new_event_while_composing_discards_comment_and_charges_call():
+    fp = FakePlatform()
+    state = make_state(fp, make_task())
+    pending = []
+    def model_response(prompt_id, system, user, schema):
+        pending.append("PRODUCT_UNPINNED")
+        return {"question": "Mẫu AF-500 chứa vừa bao nhiêu ạ?"}
+
+    gw = ToolGateway(fp, llm=FakeLlm(model_response), now=lambda: T0)
+    result, patch = await gw.ask_seller(state, fp.items[AF500_ID], "capacity_liter",
+                                        context_pending=lambda: len(pending))
+    assert result.code == "CONTEXT_CHANGED"
+    assert patch["llm_calls"] == 1
+    assert not fp.comments and "questions" not in patch
+
+
+async def test_answer_seller_cannot_infer_household_size_from_audio():
+    fp = FakePlatform()
+    state = make_state(fp, make_task(), speech_log=[{
+        "speech_id": "speech_1", "ended_at": T0.isoformat(), "turn_state": "complete",
+        "addressee": "agent", "intents": ["question_back"], "referenced_products": [AF500_ID],
+        "seller_question": "Nhà em có bốn người à?", "requested_buyer_info": "household_size",
+    }])
+    gw = ToolGateway(fp, now=lambda: T0)
+    result, _ = await gw.answer_seller(state, AF500_ID, "speech_1", context_pending=lambda: False)
+    assert result.code == "NOT_IN_SPACE" and not fp.comments
+
+async def test_reply_without_missing_attributes_respects_cooldown_and_deduplicates():
+    from livedeal.policy import guard
+    fp = FakePlatform()
+    task = make_task().model_copy(update={"shared_household_size": 4})
+    turn = {"speech_id": "s1", "ended_at": T0.isoformat(), "turn_state": "complete",
+            "addressee": "agent", "intents": ["question_back"], "referenced_products": [AF500_ID],
+            "seller_question": "Mấy người?", "requested_buyer_info": "household_size"}
+    state = make_state(fp, task, speech_log=[turn])
+    assert any(c.type == "answer_seller" for c in guard(state, now=T0).candidates)
+    now = T0
+    gw = ToolGateway(fp, now=lambda: now)
+    async def send():
+        return await gw.answer_seller(state, AF500_ID, turn["speech_id"], context_pending=lambda: False)
+    sent, patch = await send()
+    assert sent.status == "SUCCESS" and "questions" not in patch
+    state.update(patch)
+    now += timedelta(seconds=4)
+    assert (await send())[0].status == "REJECTED"
+    turn["speech_id"] = "s2"
+    now = T0 + timedelta(seconds=2)
+    assert (await send())[0].status == "REJECTED"
+    now += timedelta(seconds=1)
+    assert (await send())[0].status == "SUCCESS"
+    assert [c["idem_key"] for c in fp.comments] == [f"reply:{task.task_id}:s1", f"reply:{task.task_id}:s2"]

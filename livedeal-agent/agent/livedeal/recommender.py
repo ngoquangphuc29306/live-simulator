@@ -186,7 +186,7 @@ def rank_lives(
                     reasons.append("Sắp lên sóng trong 2 giờ tới")
                 elif 0 <= hours_away <= 24:
                     score += 6.0
-                    reasons.append("Lịch phát trong hôm nay")
+                    reasons.append("Lịch phát trong 24 giờ tới")
                 else:
                     reasons.append("Lịch sắp phát")
 
@@ -240,12 +240,15 @@ async def recommend_products_in_lives(
     *,
     query: str | None = None,
     max_total_vnd: int | None = None,
+    max_unit_price_vnd: int | None = None,
+    quantity: int = 1,
+    hunt: bool = False,
     limit_lives: int = 6,
     limit_items: int = 8,
     now: datetime | None = None,
     preferences: BuyerPreferences | None = None,
 ) -> list[RecommendedProduct]:
-    """Fetches live carts in parallel for top ranked lives and recommends personalized matching products."""
+    """Screen listed prices for discovery. Only a later platform quote can authorize checkout."""
     ranked_lives = rank_lives(lives, favorites, query=None, now=now, preferences=preferences)[:limit_lives]
     if not ranked_lives:
         return []
@@ -259,6 +262,10 @@ async def recommend_products_in_lives(
 
     fetched = await asyncio.gather(*(_fetch(rl) for rl in ranked_lives))
     recommendations: list[RecommendedProduct] = []
+    # Convert the merchandise budget to an integer per-item ceiling before ranking.
+    limits = [v for v in (max_unit_price_vnd, max_total_vnd // quantity if max_total_vnd is not None else None)
+              if v is not None]
+    listed_price_limit = min(limits, default=None)
     q_words = [w for w in _words(query or "") if len(w) >= 2]
     pref_cats = list(preferences.preferred_categories) if preferences else []
     pref_budget = preferences.default_max_total_vnd if preferences else None
@@ -322,13 +329,17 @@ async def recommend_products_in_lives(
                     score += min(15.0, pct * 0.5)
                     reasons.append(f"Giảm {pct}% giá live")
 
-            eff_budget = max_total_vnd if max_total_vnd is not None else pref_budget
+            if listed_price_limit is not None and item.price > listed_price_limit:
+                if not hunt:
+                    continue
+                reasons.insert(0, "Giá hiện tại vượt mức yêu cầu · chờ deal đủ điều kiện")
+            eff_budget = listed_price_limit if listed_price_limit is not None else pref_budget
             if eff_budget is not None:
-                is_profile_budget = max_total_vnd is None
+                is_profile_budget = listed_price_limit is None
                 if item.price <= eff_budget:
                     score += 18.0 if is_profile_budget else 25.0
-                    reasons.append("Trong tầm giá quen thuộc" if is_profile_budget else "Trong ngân sách")
-                elif item.price <= int(eff_budget * 1.15):
+                    reasons.append("Trong tầm giá quen thuộc" if is_profile_budget else "Giá niêm yết trong mức yêu cầu")
+                elif is_profile_budget and item.price <= eff_budget * 115 // 100:
                     score += 5.0
                     reasons.append("Gần ngân sách (chờ mã giảm giá)")
                 else:
@@ -348,5 +359,6 @@ async def recommend_products_in_lives(
                 )
             )
 
-    recommendations.sort(key=lambda r: (-r.score, r.item.price, r.item.name))
+    recommendations.sort(key=lambda r: (listed_price_limit is not None and r.item.price > listed_price_limit,
+                                        -r.score, r.item.price, r.item.name))
     return recommendations[:limit_items]

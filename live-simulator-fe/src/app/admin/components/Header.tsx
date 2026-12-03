@@ -39,8 +39,8 @@ function Header() {
       <div className="flex w-64 h-full items-center justify-between pl-5">
         <div className=" flex justify-center items-center ">
           <Image
-            src="/logo2 .png"
-            alt="Stream Card Logo"
+            src="/livehunt-icon.svg"
+            alt="LiveHunt"
             width={96}
             height={96}
             priority

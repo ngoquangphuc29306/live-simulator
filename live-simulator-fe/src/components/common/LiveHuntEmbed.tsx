@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
+
+import { useAuth } from "@/lib/AuthContext";
 
 interface LiveHuntContext {
   liveId?: string;
@@ -15,6 +17,7 @@ interface LiveHuntWidgetHandle {
   close: () => void;
   toggle: () => void;
   setContext: (ctx: LiveHuntContext) => void;
+  logout?: () => Promise<void>;
   destroy: () => void;
 }
 
@@ -24,6 +27,8 @@ declare global {
       version: string;
       mount: (opts: {
         agentUrl: string;
+        accountId: string;
+        onLogout: () => void;
         context?: LiveHuntContext;
         onNavigate?: (path: string) => void;
       }) => LiveHuntWidgetHandle;
@@ -47,9 +52,15 @@ function extractContext(pathname: string): LiveHuntContext {
  * Contains zero agent logic, prompts, or credentials — loads /sdk/livehunt.js from the LiveHunt server.
  */
 export default function LiveHuntEmbed() {
+  const { user, loading, logout } = useAuth();
+  const accountId = !loading && Number(user?.role) === 1 ? user?.id : undefined;
+  const logoutRef = useRef(logout);
+  logoutRef.current = logout;
   const pathname = usePathname() || "/";
   const router = useRouter();
   const handleRef = useRef<LiveHuntWidgetHandle | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const routerRef = useRef(router);
   routerRef.current = router;
 
@@ -57,19 +68,32 @@ export default function LiveHuntEmbed() {
   const isConnectPopup = pathname.startsWith("/connect-agent");
 
   useEffect(() => {
-    if (!agentUrl || isConnectPopup) return;
+    if (!agentUrl || isConnectPopup || loading) return;
+    if (!accountId) {
+      const signIn = () => routerRef.current.push("/authentication/login?redirect=" + encodeURIComponent(window.location.pathname));
+      window.addEventListener("livehunt:open", signIn);
+      return () => window.removeEventListener("livehunt:open", signIn);
+    }
     let cancelled = false;
     let scriptEl: HTMLScriptElement | null = null;
 
+    let openRequested = false;
+    const loadFailed = () => { if (!cancelled) setFailed(true); };
     const mountWidget = () => {
-      if (cancelled || handleRef.current || !window.LiveHunt) return;
-      handleRef.current = window.LiveHunt.mount({
-        agentUrl,
-        context: extractContext(window.location.pathname),
-        onNavigate: (path) => {
-          if (path.startsWith("/")) routerRef.current.push(path);
-        },
-      });
+      if (cancelled || handleRef.current) return;
+      if (!window.LiveHunt) return loadFailed();
+      try {
+        handleRef.current = window.LiveHunt.mount({
+          agentUrl, accountId,
+          onLogout: () => logoutRef.current(),
+          context: extractContext(window.location.pathname),
+          onNavigate: (path) => {
+            if (path.startsWith("/") && !path.startsWith("//")) routerRef.current.push(path);
+          },
+        });
+        setFailed(false);
+        if (openRequested) handleRef.current.open();
+      } catch { loadFailed(); }
     };
 
     const existing = document.querySelector<HTMLScriptElement>(`script[data-livehunt-sdk="${agentUrl}"]`);
@@ -88,21 +112,32 @@ export default function LiveHuntEmbed() {
       scriptEl = script;
     }
 
-    const onOpenRequest = () => handleRef.current?.open();
+    scriptEl?.addEventListener("error", loadFailed);
+    const onOpenRequest = () => { openRequested = true; handleRef.current?.open(); };
+    const onPlatformLogout = (event: Event) => {
+      const ending = handleRef.current?.logout?.();
+      if (ending) (event as CustomEvent<Promise<void>[]>).detail.push(ending);
+    };
+    window.addEventListener("livehunt:platform-logout", onPlatformLogout);
     window.addEventListener("livehunt:open", onOpenRequest);
 
     return () => {
       cancelled = true;
+      scriptEl?.removeEventListener("error", loadFailed);
+      if (!window.LiveHunt) scriptEl?.remove();
       scriptEl?.removeEventListener("load", mountWidget);
+      window.removeEventListener("livehunt:platform-logout", onPlatformLogout);
       window.removeEventListener("livehunt:open", onOpenRequest);
       handleRef.current?.destroy();
       handleRef.current = null;
     };
-  }, [agentUrl, isConnectPopup]);
+  }, [agentUrl, accountId, isConnectPopup, loading, retry]);
 
   useEffect(() => {
     handleRef.current?.setContext(extractContext(pathname));
   }, [pathname]);
 
-  return null;
+  return failed && !isConnectPopup ? <div role="alert" className="fixed bottom-4 right-4 z-50 rounded-lg border bg-white p-3 text-sm shadow">
+    Chưa kết nối được Mo:Live. <button className="font-semibold text-momo" onClick={() => { setFailed(false); setRetry(n => n+1); }}>Thử lại</button>
+  </div> : null;
 }

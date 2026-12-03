@@ -492,6 +492,37 @@ def _catalog_capacity(fp: FakePlatform, capacity: float) -> None:
 
 
 @pytest.mark.parametrize("close_mode", ["confirm_first", "auto_order"])
+async def test_fresh_quote_exceeds_unit_ceiling_at_same_total(close_mode):
+    clock = MutableClock()
+    fp = FakePlatform(now=clock)
+    fp.vouchers.clear()
+    fp.items[AF500_ID] = fp.items[AF500_ID].model_copy(update={"attributes": {"capacity_liter": 5}, "price": 1_300_000})
+    fp.pin(AF500_ID)
+    original_quote = fp.quote
+
+    async def repriced_quote(live_id, items, voucher_code=None):
+        quote = await original_quote(live_id, items, voucher_code=voucher_code)
+        if len(fp.quote_calls) > 1:
+            quote.lines[0].unit_price += 1
+            quote.subtotal += 1
+            quote.shipping_fee -= 1
+        return quote
+
+    fp.quote = repriced_quote
+    task = make_task(close_mode=close_mode)
+    task.hard.max_unit_price_vnd = 1_300_000
+    graph = build_graph(GraphDeps(client=fp, now=clock))
+    snap = await fp.get_snapshot(LIVE_ID)
+    state = await graph.ainvoke({**initial_state(task), "item": InboxItem(kind="snapshot", payload=snap, received_at=clock())})
+    if close_mode == "confirm_first":
+        confirm = {"type": "USER_CONFIRMED", "card_id": state["card"].card_id}
+        state = await graph.ainvoke({**state, "item": InboxItem(kind="user", payload=confirm, received_at=clock())})
+    assert len(fp.quote_calls) >= 2
+    assert not fp.order_requests and not state["pending_order"]
+    assert {"AUTO_QUOTE_CHANGED", "CONFIRM_TOTAL_CHANGED"}.intersection(state["reasons"])
+
+
+@pytest.mark.parametrize("close_mode", ["confirm_first", "auto_order"])
 async def test_catalog_change_before_ordering_stops_the_order(close_mode: str):
     clock = MutableClock(T0)
     fp = FakePlatform(now=clock)

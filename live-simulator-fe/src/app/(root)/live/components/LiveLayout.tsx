@@ -5,8 +5,9 @@ import Link from "next/link";
 import { StartAudio } from "@livekit/components-react";
 import { Heart, Megaphone, Package, Pin, Send, Share2, ShoppingBag, ShoppingCart, X } from "lucide-react";
 import type { Livestream } from "@/types/livestream/livestream";
-import { chatHubService, LivestreamMessagePayload } from "@/services/signalr/chatHub";
-import { getChatLiveStream } from "@/services/api/livestream/chatsignalR";
+import { chatHubService } from "@/services/signalr/chatHub";
+import { useLiveMessages } from "@/services/signalr/useLiveMessages";
+import rootApi from "@/services/rootApi";
 import { useLivestreamProducts } from "@/services/signalr/useLivestreamProducts";
 import { useLivestreamCart } from "@/services/signalr/useLivestreamCart";
 import LiveSheet, { SheetView } from "./LiveSheet";
@@ -15,37 +16,37 @@ import { discountPercent, formatVnd } from "./liveFormat";
 const QUICK_QUESTIONS = ["Có khuyến mãi không shop?", "Giá bao nhiêu ạ?", "Còn hàng không shop?"];
 
 function useLiveChat(livestreamId: string) {
-  const [messages, setMessages] = useState<LivestreamMessagePayload[]>([]);
+  const { messages, error } = useLiveMessages(livestreamId);
+  const [vouchers, setVouchers] = useState<{id: string; code: string}[]>([]);
   const [viewers, setViewers] = useState(0);
 
   useEffect(() => {
     let mounted = true;
-    (async () => {
-      try {
-        const history = await getChatLiveStream(livestreamId).catch(() => null);
-        if (mounted && Array.isArray(history?.items))
-          setMessages(history.items.map((m: LivestreamMessagePayload) => ({ ...m, isAgent: m.isAgent || m.senderType === "Agent" })));
-        await chatHubService.ensureStarted();
-        chatHubService.onViewerStats((s) => {
-          const total = (s as unknown as { totalViewers?: number }).totalViewers;
-          if (mounted && typeof total === "number") setViewers(total);
-        });
-        chatHubService.onReceiveLivestreamMessage((m) => mounted && setMessages((prev) => [...prev, m]));
-        chatHubService.onLiveVoucher((event, voucher) => console.log(`Live voucher ${event}`, voucher));
-        await chatHubService.startViewingLivestream(livestreamId);
-        await chatHubService.joinLivestream(livestreamId);
-      } catch (e) {
-        console.error("Chat init error", e);
-      }
-    })();
-    return () => {
-      mounted = false;
-      chatHubService.stopViewingLivestream(livestreamId).catch(() => {});
-      chatHubService.leaveLivestream(livestreamId).catch(() => {});
+    let off: (() => void) | undefined;
+    let generation = 0;
+    const refresh = async () => {
+      const seq = ++generation;
+      const res = await rootApi.get(`/vouchers/livestream/${livestreamId}`);
+      if (mounted && seq === generation) setVouchers(res.data.data || []);
     };
+    const read = () => { void refresh().catch(() => mounted && setVouchers([])); };
+    const restore = chatHubService.onRestored(read);
+    setVouchers([]);
+    void (async () => {
+      await chatHubService.ensureStarted();
+      if (!mounted) return;
+      const conn = await chatHubService.getConnection();
+      if (!mounted) return;
+      conn.on("LivestreamVoucherStarted", read);
+      conn.on("LivestreamVoucherEnded", read);
+      const stats = chatHubService.onViewerStats(s => { if (mounted && s.livestreamId === livestreamId) setViewers(s.totalViewers); });
+      off = () => { conn.off("LivestreamVoucherStarted", read); conn.off("LivestreamVoucherEnded", read); stats?.(); };
+      read();
+    })().catch(() => {});
+    return () => { mounted = false; restore(); off?.(); };
   }, [livestreamId]);
 
-  return { messages, viewers };
+  return { messages, viewers, vouchers, error };
 }
 
 interface LiveLayoutProps {
@@ -55,7 +56,7 @@ interface LiveLayoutProps {
 }
 
 export default function LiveLayout({ livestream, video, notice }: LiveLayoutProps) {
-  const { messages, viewers } = useLiveChat(livestream.id);
+  const { messages, viewers, vouchers, error } = useLiveChat(livestream.id);
   const { products } = useLivestreamProducts(livestream.id);
   const cart = useLivestreamCart(livestream.id);
   const [sheet, setSheet] = useState<SheetView>("products");
@@ -110,9 +111,11 @@ export default function LiveLayout({ livestream, video, notice }: LiveLayoutProp
       <div className="relative order-1 h-[60vh] min-w-0 overflow-hidden bg-black text-white lg:order-2 lg:h-full lg:flex-1">
         <div className="absolute inset-0 [&_img]:h-full [&_img]:w-full [&_video]:h-full [&_video]:w-full [&_video]:object-contain">{video}</div>
 
+        {vouchers.length > 0 && <div aria-live="polite" className="absolute left-3 top-20 rounded bg-white px-3 py-1 text-sm font-semibold text-momo">Mã đang áp dụng: {vouchers.map(v => v.code).join(", ")}</div>}
         {/* top: shop */}
         <div className="absolute inset-x-0 top-0 z-10 bg-gradient-to-b from-black/55 to-transparent p-3">
           <div className="flex items-center gap-2">
+            <button className="rounded-full bg-white px-3 py-2 text-sm font-semibold text-momo" onClick={() => window.dispatchEvent(new Event("livehunt:open"))}>Giao việc cho Mo:Live</button>
             <div className="flex min-w-0 items-center gap-2 rounded-full bg-black/35 py-1 pl-1 pr-1.5">
               <span aria-hidden className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white font-bold text-momo">
                 {livestream.shopName?.charAt(0)}
@@ -170,6 +173,7 @@ export default function LiveLayout({ livestream, video, notice }: LiveLayoutProp
               <Megaphone aria-hidden className="mr-1 inline h-3.5 w-3.5 text-momo" />
               Chào mừng đến phòng live. Chúc bạn săn được deal hời!
             </li>
+            {error && <li role="alert">{error}</li>}
             {messages.map((m, i) => {
               const isShop = m.senderType === "Seller" || m.senderId === livestream.sellerId;
               return (

@@ -8,15 +8,24 @@ import { Input } from "@/components/ui/input";
 import { ImageIcon, Pin, Search } from "lucide-react";
 import PriceTag from "@/components/common/PriceTag";
 import { Button } from "@/components/ui/button";
-import { useLivestreamProducts } from "@/services/signalr/useLivestreamProducts";
+import { setLivePin, type UseLivestreamProductsReturn } from "@/services/signalr/useLivestreamProducts";
 
 type ProductsProps = {
   livestreamId: string;
+  catalog: UseLivestreamProductsReturn;
 };
 
-function ProductsLiveStream({ livestreamId }: ProductsProps) {
+function ProductsLiveStream({ livestreamId, catalog }: ProductsProps) {
   const [search, setSearch] = React.useState("");
-  const { products, loading, error } = useLivestreamProducts(livestreamId);
+  const { products, setProducts, loading, error } = catalog;
+  const [busy, setBusy] = React.useState(false);
+  const [pinError, setPinError] = React.useState("");
+  async function pin(id: string, next: boolean) {
+    setBusy(true); setPinError("");
+    try { setProducts(await setLivePin(livestreamId, id, next)); }
+    catch { setPinError("Chưa cập nhật ghim. Kiểm tra quyền và kết nối rồi thử lại."); }
+    finally { setBusy(false); }
+  }
 
   // Lọc sản phẩm theo tên
   const filteredProducts = products.filter((p) =>
@@ -42,6 +51,7 @@ function ProductsLiveStream({ livestreamId }: ProductsProps) {
 
       {/* Danh sách sản phẩm */}
       <CardContent className="overflow-y-auto flex-1 mt-5 px-2 space-y-3">
+        {pinError && <p role="alert">{pinError}</p>}
         {loading && (
           <p className="text-center text-gray-500 text-sm mt-4">
             Đang tải sản phẩm…
@@ -57,11 +67,10 @@ function ProductsLiveStream({ livestreamId }: ProductsProps) {
                 <div className="text-sm flex items-center text-gray-500">
                   Số lượng: {product.stock}
                 </div>
-                {product.isPin && (
-                  <Button variant="outline" size="icon">
-                    <Pin className="w-4 h-4" />
-                  </Button>
-                )}
+                <Button variant="outline" size="sm" disabled={busy} aria-pressed={product.isPin}
+                  onClick={() => pin(product.id, !product.isPin)}>
+                  <Pin className="w-4 h-4" />{product.isPin ? "Bỏ ghim" : "Ghim"}
+                </Button>
               </div>
               <div className="flex gap-3">
                 {product.productImageUrl ? (

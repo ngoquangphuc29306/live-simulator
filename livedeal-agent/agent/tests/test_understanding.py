@@ -484,10 +484,10 @@ def test_extra_rejection_codes_unknown_item_named_other_question_not_open_and_no
 
 # --- Task 4.5 ---
 
-def test_small_talk_is_not_sent():
-    sp = _speech("cảm ơn cả nhà đã thả tim nha")
+def test_unfamiliar_phrasing_is_admitted_at_bounded_priority():
+    sp = _speech("chị lật mặt sau cho em xem nhé")
     cls = should_understand(sp, world=_world(), questions=[], facts=[], speech_log=[], has_card_or_candidate=False, now=sp.ended_at, reply_timeout_s=60)
-    assert cls is None
+    assert cls == "P1"
 
 
 def test_correction_while_evidence_exists_is_p0():
@@ -526,3 +526,33 @@ def test_continuation_inherits_previous_class():
         reply_timeout_s=60,
     )
     assert cls == "P0"
+
+def test_partial_answer_remembers_only_requested_slots():
+    q = Question(question_id="q", live_product_id=AF500, attribute="capacity_liter",
+                 attributes=["capacity_liter", "power_w"], text="?", asked_at=T0)
+    partial = q.record_answers({"capacity_liter", "weight_kg"})
+    assert partial.status == "waiting"
+    assert partial.answered_attributes == ["capacity_liter"]
+    assert partial.record_answers({"power_w"}).status == "answered"
+
+
+def test_another_viewers_answer_cannot_fill_a_slot():
+    sp = _speech("5 lít nha em")
+    act = SpeechAct(kind="assert", live_product_id=AF500, attribute="capacity_liter",
+                    value=5, unit="lít", quote="5 lít", speech_ids=["s1"])
+    result = verify_understanding(
+        SpeechUnderstanding(acts=[act], addressee="other_viewer"), current=sp, world=_world(),
+        speech_log=[], questions=[], facts=[], observations=[], now=sp.ended_at,
+        reply_timeout_s=60, speech_needs_confirm=False,
+    )
+    assert result.rejected == [(0, "UNRESOLVED_DIALOGUE")]
+    assert not result.facts and not result.answered
+
+def test_seller_commitment_grounding_requires_current_segment():
+    from livedeal.perception import dialogue_quote_sources
+    segments = [{"speech_id": "a", "text": "Chị sẽ xem lại"},
+                {"speech_id": "b", "text": "trên hộp rồi báo em."}]
+    assert dialogue_quote_sources(segments, "Chị sẽ xem lại trên hộp rồi báo em.") == ["a", "b"]
+    assert dialogue_quote_sources(segments, "báo em.") == ["b"]
+    assert not dialogue_quote_sources(segments, "Chị sẽ xem lại")
+    assert not dialogue_quote_sources(segments, "Chị sẽ gửi hàng")

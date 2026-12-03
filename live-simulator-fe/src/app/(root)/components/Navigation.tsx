@@ -76,8 +76,8 @@ export function Navigation() {
               px-2 py-1 rounded-md"
         >
           <Image
-            src="/logo2 .png"
-            alt="Stream Card Logo"
+            src="/livehunt-icon.svg"
+            alt="LiveHunt"
             width={96}
             height={96}
             priority

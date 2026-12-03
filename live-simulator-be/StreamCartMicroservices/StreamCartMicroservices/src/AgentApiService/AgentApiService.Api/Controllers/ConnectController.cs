@@ -1,3 +1,4 @@
+using System.Net.Http.Headers;
 using AgentApiService.Application;
 using AgentApiService.Infrastructure;
 using AgentApiService.Infrastructure.Events;
@@ -71,17 +72,44 @@ public sealed class ConnectController(AgentApiContext db, SqliteWriteGate writes
                 throw InvalidCode();
 
             var token = $"gt_{Credentials.NewSecret()}";
-            var grant = new AgentGrant
+            var tokenHash = Credentials.Hash(token);
+            AgentGrant grant;
+            var rotating = Request.Headers.ContainsKey("Authorization");
+            if (rotating)
             {
-                Id = Guid.NewGuid(), AccountId = code.AccountId, AppId = appId, TokenHash = Credentials.Hash(token),
-                Scopes = code.Scopes, MaxOrderTotalVnd = code.Limits.MaxOrderTotalVnd,
-                MaxOrdersPerDay = code.Limits.MaxOrdersPerDay, AllowedPaymentMethods = code.Limits.AllowedPaymentMethods,
-                MaxCommentsPerLivePerMinute = code.Limits.MaxCommentsPerLivePerMinute,
-                CreatedAt = now, ExpiresAt = now.AddDays(7)
-            };
-            db.Grants.Add(grant);
+                if (!AuthenticationHeaderValue.TryParse(Request.Headers.Authorization, out var auth) ||
+                    !auth.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) ||
+                    string.IsNullOrEmpty(auth.Parameter) || auth.Parameter.Length > 256)
+                    throw InvalidCode();
+                var previousHash = Credentials.Hash(auth.Parameter);
+                var owned = db.Grants.Where(g => g.AppId == appId && g.AccountId == code.AccountId &&
+                    g.TokenHash == previousHash && g.RevokedAt == null && g.ExpiresAt > now);
+                grant = await owned.SingleOrDefaultAsync(ct) ?? throw InvalidCode();
+                if (!Credentials.Matches(previousHash, grant.TokenHash))
+                    throw InvalidCode();
+                // Compare-and-swap also locks the grant against a concurrent exchange or revocation.
+                if (await owned.ExecuteUpdateAsync(s => s.SetProperty(g => g.TokenHash, tokenHash), ct) != 1)
+                    throw InvalidCode();
+            }
+            else
+            {
+                grant = new AgentGrant { Id = Guid.NewGuid(), AccountId = code.AccountId, AppId = appId, CreatedAt = now };
+                db.Grants.Add(grant);
+            }
+            grant.TokenHash = tokenHash;
+            grant.Scopes = code.Scopes;
+            grant.MaxOrderTotalVnd = code.Limits.MaxOrderTotalVnd;
+            grant.MaxOrdersPerDay = code.Limits.MaxOrdersPerDay;
+            grant.AllowedPaymentMethods = code.Limits.AllowedPaymentMethods;
+            grant.MaxCommentsPerLivePerMinute = code.Limits.MaxCommentsPerLivePerMinute;
+            grant.ExpiresAt = now.AddDays(7);
             await db.SaveChangesAsync(ct);
+            // Keep the previous credentials usable for a retry if the media service is unavailable.
+            if (rotating)
+                await livestream.Kick(grant.AccountId, $"agent-{grant.Id}", ct);
             await transaction.CommitAsync(ct);
+            if (rotating)
+                channels.Revoke(grant.Id, now);
             return Result(new { grantToken = token, grant.AccountId, grant.Scopes, code.Limits, grant.ExpiresAt });
         }, ct);
     }

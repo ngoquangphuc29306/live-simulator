@@ -19,7 +19,7 @@ import {
 import type { ProductLiveStream } from "@/types/livestream/productLivestream";
 import { useLivestreamRealtime } from "@/services/signalr/useLivestreamRealtime";
 import { livestreamProductsClient } from "@/services/signalr/livestreamProductsClient";
-import { updatePinProductLiveStream } from "@/services/api/livestream/productLivestream";
+import { setLivePin } from "@/services/signalr/useLivestreamProducts";
 import {
   Dialog,
   DialogContent,
@@ -125,22 +125,11 @@ function ManageProductLive({
     const newIsPin = !product.isPin;
     try {
       setPinLoadingId(product.id);
-      // broadcast via realtime; fallback to REST
-      await Promise.race([
-        realtime.pinById(product.id, newIsPin),
-        updatePinProductLiveStream(product.id, newIsPin),
-      ]);
-      // Update local list: only one item should be pinned at a time
-      setProducts((prev) =>
-        prev.map((p) =>
-          p.id === product.id
-            ? { ...p, isPin: newIsPin }
-            : newIsPin
-            ? { ...p, isPin: false }
-            : p
-        )
-      );
-      onPinnedChange?.(newIsPin ? { ...product, isPin: true } : null);
+      const rows = await setLivePin(livestreamId, product.id, newIsPin);
+      setProducts(rows);
+      onPinnedChange?.(rows.find(p => p.isPin) ?? null);
+    } catch {
+      toast.error("Không thể cập nhật ghim. Kiểm tra quyền chủ phiên và thử lại.");
     } finally {
       setPinLoadingId(null);
     }
@@ -280,7 +269,7 @@ function ManageProductLive({
               <div className=" flex col-span-2 justify-end items-center">
                 <Button
                   onClick={() => handleTogglePin(product)}
-                  disabled={pinLoadingId === product.id}
+                  disabled={pinLoadingId !== null}
                   className=" text-momo bg-white rounded-none cursor-pointer shadow-none hover:bg-white hover:text-momo-accent"
                 >
                   {product.isPin ? (

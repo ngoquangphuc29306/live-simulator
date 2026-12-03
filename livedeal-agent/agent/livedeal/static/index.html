@@ -3,12 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LiveHunt Console</title>
+  <title>Mo:Live, Nhiệm vụ mua sắm</title>
+  <link rel="icon" href="/static/mo-live-mark.svg" type="image/svg+xml">
   <style>
     :root { --momo: #a50064; --soft: #fdf0f7; }
     * { box-sizing: border-box; }
     body { margin: 0; font: 15px/1.5 system-ui, sans-serif; color: #1f1f1f; background: #f7f7f8; }
-    header { background: var(--momo); color: #fff; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    header { background: white; border-bottom: 1px solid #e5dfe4; color: #241f24; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
     main { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; gap: 16px; padding: 16px; max-width: 1100px; margin: 0 auto; }
     @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
     section { background: #fff; border-radius: 12px; padding: 16px; }
@@ -34,14 +35,14 @@
 </head>
 <body>
   <header>
-    <strong>LiveHunt — Agent săn deal trong live</strong>
+    <strong><img src="/static/mo-live.svg" width="106" height="32" alt="Mo:Live" style="vertical-align:middle"></strong>
     <span id="account">Chưa kết nối</span>
   </header>
 
   <main id="connect" hidden>
     <section style="grid-column: 1 / -1">
       <h2>Kết nối với nền tảng livestream</h2>
-      <p>Cho phép LiveHunt xem live, hỏi shop và đặt đơn COD trong giới hạn bạn chọn. Bạn thu hồi được bất cứ lúc nào.</p>
+      <p>Cho phép Mo:Live xem live, hỏi shop và đặt đơn COD trong giới hạn bạn chọn. Bạn thu hồi được bất cứ lúc nào.</p>
       <p id="connect-error" class="notice" role="alert" hidden>Kết nối chưa thành công. Bấm kết nối để thử lại.</p>
       <a class="button" href="/api/connect/start">Kết nối tài khoản</a>
     </section>
@@ -49,11 +50,12 @@
 
   <main id="app" hidden>
     <section>
-      <h2>Tạo task</h2>
+      <h2>Tạo nhiệm vụ</h2>
+      <p id="mission-help">Mỗi nhiệm vụ theo dõi một mục tiêu mua sắm. Bạn có thể đặt nhiều điều kiện cho cùng một món. Muốn săn món khác, hãy tạo nhiệm vụ riêng.</p>
       <p id="address" class="notice" hidden>Tài khoản chưa có địa chỉ mặc định. Thêm địa chỉ trên nền tảng thì Agent mới đặt được đơn.</p>
       <form id="form">
         <label for="text">Yêu cầu</label>
-        <textarea id="text" rows="3" maxlength="500" required placeholder="Nồi chiên không dầu ít nhất 5 lít, ưu tiên bảo hành 12 tháng"></textarea>
+        <textarea id="text" aria-describedby="mission-help" rows="3" maxlength="500" required placeholder="Nồi chiên không dầu ít nhất 5 lít, ưu tiên bảo hành 12 tháng"></textarea>
         <label for="live_url">Link live</label>
         <input id="live_url" type="url" required>
         <label for="shop_url">Link shop (không bắt buộc)</label>
@@ -62,33 +64,36 @@
         <input id="quantity" type="number" min="1" max="99" value="1" required>
         <label for="max_total_vnd">Giá tối đa, gồm phí ship (đ)</label>
         <input id="max_total_vnd" type="number" min="1000" step="1000" value="1700000" required>
+        <label for="public_statement">Câu bạn cho phép Agent chia sẻ với shop (tuỳ chọn)</label>
+        <input id="public_statement" maxlength="150" autocomplete="off">
         <label for="close_mode">Cách chốt</label>
         <select id="close_mode">
           <option value="confirm_first">Hỏi tôi trước khi đặt</option>
           <option value="auto_order">Tự đặt khi đạt điều kiện</option>
         </select>
         <fieldset>
-          <legend>Quyền cho task này</legend>
+          <legend>Quyền cho nhiệm vụ này</legend>
           <label><input type="checkbox" name="askSeller" data-scope="live.comment" checked>Hỏi shop trong chat</label>
           <label><input type="checkbox" name="addToCart" data-scope="cart.write" checked>Thêm vào giỏ</label>
           <label><input type="checkbox" name="placeOrder" data-scope="order" checked>Đặt đơn</label>
           <label><input type="checkbox" name="claimVoucher" data-scope="voucher.claim">Lưu voucher</label>
         </fieldset>
-        <button type="submit">Xem lại task</button>
+        <button type="submit">Xem lại nhiệm vụ</button>
       </form>
     </section>
 
     <section>
-      <h2>Task <span id="status"></span></h2>
+      <h2>Nhiệm vụ <span id="status"></span></h2>
       <p id="error" class="notice" role="alert" hidden></p>
-      <p id="empty">Chưa có task nào. Điền bên trái rồi bấm “Xem lại task”.</p>
+      <p id="empty">Chưa có nhiệm vụ nào. Điền yêu cầu rồi bấm “Xem lại nhiệm vụ”.</p>
       <details id="history" open hidden>
-        <summary>Các task của bạn</summary>
+        <summary>Các nhiệm vụ của bạn</summary>
         <ul id="tasks"></ul>
       </details>
       <div id="task" hidden>
         <p id="summary"></p>
         <ul id="clarifications"></ul>
+        <details id="disclosures" hidden><summary>Thông tin được chia sẻ với shop</summary><ul id="fact-list"></ul></details>
         <div class="row">
           <button id="start">Bắt đầu</button>
           <a id="open-live" target="_blank" rel="noopener noreferrer">Mở live</a>
@@ -108,6 +113,7 @@
         </div>
         <div id="question" class="notice" hidden>
           <p id="question-text"></p>
+          <label id="public-reply-label" hidden>Câu trả lời cho phép gửi đến shop<input id="public-reply" maxlength="150" autocomplete="off"></label>
           <div class="row">
             <button id="allow">Cho phép</button>
             <button id="deny" class="ghost">Không</button>
@@ -119,6 +125,7 @@
       </div>
     </section>
   </main>
+  <script src="/static/buyer-format.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

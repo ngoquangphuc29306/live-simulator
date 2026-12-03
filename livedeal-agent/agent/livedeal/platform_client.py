@@ -64,11 +64,15 @@ class AgentApiClient:
         await self._http.aclose()
 
     @staticmethod
-    async def exchange_code(base_url: str, client_id: str, client_secret: str, code: str) -> GrantInfo:
+    async def exchange_code(base_url: str, client_id: str, client_secret: str, code: str,
+                            *, previous_token: str | None = None) -> GrantInfo:
+        headers = {"X-Agent-Client": client_id}
+        if previous_token is not None:
+            headers["Authorization"] = f"Bearer {previous_token}"
         async with httpx.AsyncClient(timeout=15.0) as http:
             response = await http.post(
                 f"{base_url.rstrip('/')}/agent-api/v1/grants/exchange",
-                headers={"X-Agent-Client": client_id},
+                headers=headers,
                 json={"code": code, "clientSecret": client_secret},
             )
         return GrantInfo.model_validate(_unwrap(response))
@@ -246,7 +250,14 @@ class AgentApiClient:
             retry=False,
             json=body,
         )
-        return Order.model_validate(data)
+        return self._receipt(data)
+
+    @staticmethod
+    def _receipt(data: dict) -> Order:
+        try:
+            return Order.model_validate(data)
+        except ValueError as exc:
+            raise PlatformError("ORDER_RECEIPT_UNVERIFIED", 502) from exc
 
     async def get_order_by_operation(self, operation_id: str) -> Order | None:
         try:
@@ -256,7 +267,7 @@ class AgentApiClient:
             if e.status == 404 and e.code == "NOT_FOUND":
                 return None
             raise
-        return Order.model_validate(data)
+        return self._receipt(data)
 
     async def get_order(self, order_id: str) -> Order:
         return Order.model_validate(await self._request("GET", f"/orders/{order_id}"))
@@ -265,7 +276,7 @@ class AgentApiClient:
         self,
         order_id: str,
         idem_key: str,
-        reason: str = "Người dùng huỷ trên LiveHunt Console",
+        reason: str = "Người dùng huỷ trên Mo:Live",
     ) -> dict:
         return await self._request(
             "POST",

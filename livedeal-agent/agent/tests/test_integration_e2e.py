@@ -188,6 +188,7 @@ async def test_console_api_and_live_runtime_end_to_end_demo_flow():
         token_enc_key=Fernet.generate_key().decode(),
         platform_base_url="https://shop.test",
         agent_public_url="https://agent.test",
+        dialogue_mode="legacy",  # This fixture supplies the legacy extraction prompt.
         speech_needs_confirm=False,
         allow_speech_injection=True,
     )

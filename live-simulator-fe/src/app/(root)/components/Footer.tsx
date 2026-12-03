@@ -20,7 +20,7 @@ export function Footer() {
           <div className="lg:col-span-1">
             <div className="flex items-center space-x-3 mb-5">
               <Image
-                src="/logo2 .png"
+                src="/livehunt-icon.svg"
                 alt="LiveHunt Logo"
                 width={96}
                 height={96}

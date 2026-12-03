@@ -1,12 +1,12 @@
 "use client";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { loginSchema, LoginSchema } from "@/components/schema/auth_schema";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
-import { TriangleAlert, Eye, EyeOff } from "lucide-react";
+import { TriangleAlert, Eye, EyeOff, Store, UserRound } from "lucide-react";
 import { loginApi } from "@/services/api/auth/authentication";
 import { toast } from "sonner";
 import axios from "axios";
@@ -20,6 +20,13 @@ export default function LoginForm() {
   const { setUser } = useAuth();
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [quickLogin, setQuickLogin] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/authentication/quick-login", { signal: controller.signal })
+      .then(res => res.json()).then(data => setQuickLogin(data.enabled === true)).catch(() => {});
+    return () => controller.abort();
+  }, []);
   const searchParams = useSearchParams();
   const redirect = searchParams.get("redirect") || "/";
   const { refreshCart } = useCart();
@@ -32,7 +39,7 @@ export default function LoginForm() {
     resolver: zodResolver(loginSchema),
   });
 
-  const onSubmit = async (data: LoginSchema) => {
+  const onSubmit = async (data: LoginSchema | "boutique" | "buyer") => {
     setLoading(true);
     try {
       const response = await loginApi(data);
@@ -104,13 +111,22 @@ export default function LoginForm() {
   };
 
   return (
-    <div className="flex w-full  my-20 px-5 py-8  flex-col rounded-md">
-      <div className="text-4xl font-bold text-center py-0 text-white ">
-        ĐĂNG NHẬP
-      </div>
-      <div className="text-lg font-medium text-center p-0 mb-14 mt-4 text-slate-200">
-        Chào mừng bạn trở lại với <strong>LiveHunt</strong>
-      </div>
+    <div className="mx-auto flex w-full flex-col gap-5">
+      <h1 className="text-3xl font-bold text-white">Đăng nhập LiveHunt</h1>
+      {quickLogin && <section aria-label="Đăng nhập nhanh" className="space-y-2">
+        <h2 className="text-sm font-semibold text-white">Đăng nhập nhanh</h2>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {([{ id: "boutique", name: "Nàng thơ Boutique", role: "Cửa hàng", Icon: Store },
+            { id: "buyer", name: "LiinhNguyen", role: "Người mua", Icon: UserRound }] as const)
+            .map(({ id, name, role, Icon }) => <button key={id} type="button" disabled={loading}
+              onClick={() => onSubmit(id)}
+              className="flex items-center gap-3 rounded-lg bg-white p-3 text-left text-slate-900 hover:bg-pink-50 focus-visible:outline-2 disabled:opacity-60">
+              <Icon size={18} aria-hidden="true" className="shrink-0 text-momo" />
+              <span><span className="block text-xs text-slate-600">{role}</span>
+                <strong className="text-sm">{name}</strong></span>
+            </button>)}
+        </div>
+      </section>}
       <form onSubmit={handleSubmit(onSubmit)} className="w-full mx-auto">
         <div className="grid gap-6">
           <div className="grid gap-1.5">

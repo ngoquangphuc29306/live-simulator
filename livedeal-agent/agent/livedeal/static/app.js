@@ -15,9 +15,9 @@ let source = null
 let poll = null
 let listTimer = null
 
-async function api(path, body) {
+async function api(path, body, method = "POST") {
   const response = await fetch(`/api${path}`, body === undefined ? undefined : {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) throw Object.assign(new Error(data.message || 'Có lỗi, thử lại sau'), { status: response.status })
@@ -51,8 +51,9 @@ function render() {
   $('empty').hidden = true
   $('task').hidden = false
   $('status').textContent = `· ${STATUS[status] || status}`
+  const specs = (view.spec_labels || []).map(LiveHuntFormat.condition).filter(Boolean)
   $('summary').textContent = `“${task.text}” — tối đa ${money(task.hard.maxTotalVnd)}, số lượng ${task.quantity}` +
-    (view.spec_labels?.length ? ` · ${view.spec_labels.join(', ')}` : '')
+    (specs.length ? ` · ${specs.join(', ')}` : '')
   $('clarifications').replaceChildren(...task.clarifications.map(listItem))
   $('open-live').href = /^https?:\/\//.test(task.liveUrl) ? task.liveUrl : '#'
   $('start').hidden = status !== 'DRAFT'
@@ -60,9 +61,28 @@ function render() {
   $('stop').hidden = status === 'DRAFT' || FINISHED.includes(status)
   $('cancel-order').hidden = status !== 'ORDERED' || !view.order?.order_id
 
-  const conditions = Object.entries(view.evaluation || {}).map(([key, verdict]) => `${key} ${VERDICT[verdict] || verdict}`)
+  const conditions = Object.entries(view.evaluation || {}).flatMap(([key, verdict]) => {
+    const label = LiveHuntFormat.condition(key)
+    return label ? [`${label} ${VERDICT[verdict] || '⏳'}`] : []
+  })
   $('conditions').textContent = [view.candidate && `Ứng viên: ${view.candidate}`, conditions.join(' · ')].filter(Boolean).join(' — ')
 
+  const facts = view.task?.buyerFacts || []
+  $('disclosures').hidden = !facts.length || FINISHED.includes(view.status)
+  $('fact-list').replaceChildren(...facts.map(fact => {
+    const shared = fact.publicText
+    const row = listItem(shared || fact.content)
+    const button = Object.assign(document.createElement('button'), {
+      type: 'button', className: 'ghost', textContent: shared ? 'Thu hồi chia sẻ' : 'Duyệt câu chia sẻ',
+    })
+    button.onclick = () => {
+      const text = shared ? null : window.prompt('Shop sẽ nhận đúng nội dung bạn duyệt', fact.content)
+      if (!shared && !text?.trim()) return
+      run(button, () => api(`/tasks/${taskId}/buyer-facts/${encodeURIComponent(fact.factId)}`, {public_text: text}, 'PUT'))
+    }
+    row.append(button)
+    return row
+  }))
   $('notes').replaceChildren(...(view.notes || []).map(listItem))
   $('card').hidden = !view.card
   if (view.card) {
@@ -72,6 +92,12 @@ function render() {
     $('confirm').textContent = `Xác nhận ${money(view.card.total)}`
   }
   $('question').hidden = !view.question_for_user
+  const needsPublicReply = view.question_for_user?.reason_code === 'SELLER_NEEDS_CONTEXT'
+  $('public-reply-label').hidden = !needsPublicReply
+  if ($('public-reply').dataset.question !== view.question_for_user?.question_id) {
+    $('public-reply').value = ''
+    $('public-reply').dataset.question = view.question_for_user?.question_id || ''
+  }
   if (view.question_for_user) $('question-text').textContent = view.question_for_user.text
   $('order').hidden = !view.order
   if (view.order) $('order').textContent = `Đơn ${view.order.order_code || ''}: ${money(view.order.total)}`
@@ -126,7 +152,7 @@ function listen() {
   source.onmessage = (message) => {
     const entry = JSON.parse(message.data)
     const time = new Date(entry.at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-    const item = listItem(entry.text)
+    const item = listItem(LiveHuntFormat.timeline(entry.text))
     item.prepend(Object.assign(document.createElement('time'), { textContent: `${time} `, dateTime: entry.at }))
     $('timeline').append(item)
     item.scrollIntoView({ block: 'nearest' })
@@ -152,8 +178,10 @@ $('form').addEventListener('submit', (event) => {
     const created = await api('/tasks/draft', {
       text: $('text').value.trim(), live_url: $('live_url').value.trim(), shop_url: $('shop_url').value.trim() || null,
       quantity: Number($('quantity').value), max_total_vnd: Number($('max_total_vnd').value),
+      public_statements: [$('public_statement').value.trim()].filter(Boolean),
       close_mode: $('close_mode').value, permissions,
     })
+    $('public_statement').value = ''
     follow(created.task.taskId)
   })
 })
@@ -172,6 +200,7 @@ const reply = (button, allowed) => {
   run(button, () => api(`/tasks/${taskId}/answer`, {
     question_id: question.question_id,
     answer: allowed ? 'yes' : 'no',
+    public_reply: allowed && question.reason_code === 'SELLER_NEEDS_CONTEXT' ? $('public-reply').value.trim() || null : null,
     grant_permission: allowed ? question.permission : null,
   }))
 }

@@ -88,6 +88,9 @@ def adapt_state_for_console(raw: dict[str, Any] | None) -> dict[str, Any] | None
         "status": status,
         "reasons": list(raw.get("reasons") or []),
     }
+    if task is not None:
+        from livedeal.buyer_context import task_facts
+        view["buyer_facts"] = [f.model_dump(by_alias=True) for f in task_facts(task).values()]
     if candidate_name:
         view["candidate"] = candidate_name
     if eval_view:
@@ -112,6 +115,8 @@ def adapt_state_for_console(raw: dict[str, Any] | None) -> dict[str, Any] | None
         data = user_question.get("data") or {}
         if perm:
             text = _PERMISSION_PROMPT.get(perm, reason or "Cần bạn xác nhận")
+        elif reason == "SELLER_NEEDS_CONTEXT":
+            text = f"Shop hỏi: {data.get('quote', '')} Bạn muốn chia sẻ câu trả lời nào?"
         elif reason == "PICK_TARGET_PRODUCT":
             text = "Shop chưa ghim sản phẩm phù hợp. Bạn muốn săn đích danh mẫu nào trong giỏ live?"
         elif reason == "CONFIRM_APPROX_FACT":
@@ -255,7 +260,7 @@ class LiveConsoleRuntime:
         self._momo_provider: MoMoDemoPaymentProvider | None = (
             momo_provider
             if momo_provider is not None
-            else (MoMoDemoPaymentProvider(now=self._now, auto_outcome="pending") if momo_demo_enabled else None)
+            else (MoMoDemoPaymentProvider(now=self._now, db=self.db, delegated_demo_paid=settings.delegated_momo_demo_paid) if momo_demo_enabled else None)
         )
         self._exit_stack = AsyncExitStack()
         self._supervisor: Supervisor | None = None
@@ -264,13 +269,13 @@ class LiveConsoleRuntime:
     def supported_payment_methods(self, grant_limits: dict[str, Any] | None) -> list[str]:
         """Returns payment methods BOTH permitted by the buyer's grant AND actually supported by the demo backend."""
         raw_allowed = (grant_limits or {}).get("allowedPaymentMethods")
-        allowed = list(raw_allowed) if isinstance(raw_allowed, list) and raw_allowed else ["COD"]
+        allowed = list(raw_allowed) if isinstance(raw_allowed, list) else ["COD"]
         methods: list[str] = []
         if "COD" in allowed:
             methods.append("COD")
         if "MoMo" in allowed and self._momo_provider is not None:
             methods.append("MoMo")
-        return methods or ["COD"]
+        return methods
 
     def _get_llm(self) -> LlmProtocol:
         if self._llm is None:
@@ -393,6 +398,7 @@ class LiveConsoleRuntime:
             product_query=draft.product_query,
             category=draft.category,
             specs=draft.specs,
+            buyer_facts=draft.buyer_facts, unresolved_requirements=draft.unresolved_requirements,
             soft=draft.soft,
             clarifications=draft.clarifications,
         )
@@ -407,6 +413,9 @@ class LiveConsoleRuntime:
     ) -> None:
         async with self.db.session() as s:
             grant = await s.get(Grant, grant_id)
+            owner = await s.get(Task, task.task_id)
+            if owner and owner.grant_id != grant_id:
+                raise ApiError(404, "TASK_NOT_FOUND")
         if grant is None:
             raise ApiError(401, "NOT_CONNECTED", "Không tìm thấy kết nối hợp lệ")
 
@@ -479,12 +488,14 @@ class LiveConsoleRuntime:
                 "PAYMENT_NOT_PENDING",
                 "Không có giao dịch Ví MoMo đang chờ khớp với mã thao tác này",
             )
-        pay = await self._momo_provider.complete(operation_id, outcome)
-        await self.submit_user_action(
-            task_id,
-            {"type": "USER_PAYMENT_RESULT", "operation_id": operation_id, "payment": pay},
-        )
+        if await self._momo_provider.get_status(operation_id) is None:
+            raise ApiError(409, "PAYMENT_RESULT_UNKNOWN")
+        await self.submit_user_action(task_id, {
+            "type": "USER_PAYMENT_RESULT", "operation_id": operation_id, "demo_outcome": outcome})
+        pay = await self._momo_provider.get_status(operation_id)
         updated = await self.get_state(task_id)
+        if not pay or (outcome == "paid" and pay.get("status") == "PENDING"):
+            raise ApiError(409, "PAYMENT_NOT_AUTHORIZED")
         return {"payment": pay, "state": updated}
 
     async def submit_speech(

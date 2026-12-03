@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      backup_path:
+        description: 'Optional: stash the VPS edits to this single tracked file before deploying'
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -24,6 +29,8 @@ jobs:
           fetch-depth: 0
 
       - name: Update the running app
+        env:
+          DEPLOY_BACKUP_PATH: ${{ inputs.backup_path }}
         run: sh deploy/update.sh "$GITHUB_WORKSPACE"
 
       - name: Check the site answers
