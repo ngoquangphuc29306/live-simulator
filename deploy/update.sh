@@ -9,6 +9,22 @@ cd "$APP"
 # refs/deployed is the last commit that went all the way through: a retry still warns about its migrations.
 git rev-parse -q --verify refs/deployed >/dev/null || git update-ref refs/deployed HEAD
 git fetch --quiet "$1" HEAD
+path=${DEPLOY_BACKUP_PATH:-}
+if [ -n "$path" ]; then
+    # The literal path comes from a manual dispatch. Leave all other files and .env alone.
+    case "$path" in /*|../*|*/../*|.env|*/.env) echo "Use a tracked source file relative to the repository." >&2; exit 1;; esac
+    if [ "$(git cat-file -t "HEAD:$path" 2>/dev/null)" != blob ]; then
+        echo "Backup path must name one tracked file." >&2; exit 1
+    fi
+    if ! git --literal-pathspecs diff --quiet HEAD -- "$path" || ! git --literal-pathspecs diff --cached --quiet -- "$path"; then
+        # A stash can include unrelated index entries. Preserve their staging by stopping here.
+        if ! git diff --cached --quiet -- . ":(exclude,literal)$path"; then
+            echo "Other changes are staged on the VPS. Resolve them before backing up this file." >&2; exit 1
+        fi
+        git --literal-pathspecs stash push -m "LiveHunt pre-deploy $(git rev-parse --short FETCH_HEAD): $path" -- "$path"
+        echo "VPS backup in $APP: $(git rev-parse --verify refs/stash)"
+    fi
+fi
 # No -f: edits made by hand on the server stop the deploy instead of being thrown away.
 git checkout -B main FETCH_HEAD
 changed=$(git diff --name-only refs/deployed HEAD)

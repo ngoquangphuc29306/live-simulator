@@ -76,6 +76,7 @@ Lưu ý:
 - Ai push được vào repo thì chạy được lệnh trên máy chủ. Giữ repo private.
 - Migration database **không** tự áp (workflow chỉ cảnh báo).
 - Sửa tay file trong `~/apps/livehunt` thì lần deploy sau dừng lại, không ghi đè.
+- Khi muốn dùng bản trên `main` và giữ lại bản sửa trên VPS, chọn **Actions → Deploy → Run workflow**, chọn `main` và nhập đúng đường dẫn file vào `backup_path`. Bỏ trống để giữ cách deploy thông thường. Job lưu thay đổi của file vào Git stash trong `~/apps/livehunt` và in mã backup trước khi checkout. Xem lại trên VPS bằng `git stash show -p <mã-backup>`.
 - Máy tắt thì job chờ trên GitHub tới khi máy bật (tối đa 24 giờ).
 - Caddy và LiveKit được tạo lại khi file cấu hình khác với lúc container được tạo (kể cả khi rollback). Chạy tay `docker compose up -d` cũng tạo lại hai container này một lần.
 - `.env` không bị đụng. Thêm biến mới thì tự thêm vào `.env` trên máy chủ trước khi merge.
