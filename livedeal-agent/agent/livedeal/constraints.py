@@ -230,8 +230,8 @@ def evaluate(task: ShoppingTask, item: CartItem, facts: list[Fact], quote: Quote
         specs[constraint.key] = max(verdict, specs.get(constraint.key, "PASS"), key=WORST.__getitem__)
     reasons += [f"SPEC_{v}:{k}" for k, v in specs.items() if v != "PASS"]
 
+    # Not a spec: an unverifiable requirement must not stop quoting, only autonomous checkout (policy).
     if task.unresolved_requirements:
-        specs["unverified_requirement"] = "UNKNOWN"
         reasons.append("UNVERIFIED_REQUIREMENT")
 
     stock: Verdict = "PASS" if item.stock >= task.quantity else "FAIL"
@@ -251,4 +251,4 @@ def evaluate(task: ShoppingTask, item: CartItem, facts: list[Fact], quote: Quote
         soft_met += value is not None and _check(constraint, value) == "PASS"
 
     return Evaluation(category=category, specs=specs, stock=stock, budget=budget, soft_met=soft_met,
-                      missing=[k for k, v in specs.items() if v == "UNKNOWN" and k != "unverified_requirement"], reasons=reasons)
+                      missing=[k for k, v in specs.items() if v == "UNKNOWN"], reasons=reasons)

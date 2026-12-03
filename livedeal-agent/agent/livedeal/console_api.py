@@ -171,6 +171,8 @@ def condition_label(spec: dict) -> str:
 def evidence_line(item: str) -> str:
     """`seller_speech:key=value (quote)` or `catalog:key=value`, as the graph writes them."""
     source, _, rest = item.partition(":")
+    if source == "buyer_check":
+        return f"Bạn cần tự kiểm: {rest}"
     if source == "seller_speech" and "(" in rest:
         return f"Người bán nói: “{rest.split('(', 1)[1].removesuffix(')')}”"
     if source == "catalog" and "=" in rest:

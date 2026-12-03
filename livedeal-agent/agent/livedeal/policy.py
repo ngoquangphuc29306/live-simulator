@@ -577,7 +577,8 @@ def _shopping_guard(state: dict[str, Any], *, now: datetime | None = None) -> De
     # 4. Passing candidate exists -> close BEFORE asking about any other item
     if ranked:
         best_item, _, best_offer = ranked[0]
-        if task.close_mode == "auto_order":
+        # A requirement code cannot verify is never waived: the buyer checks it on the card instead.
+        if task.close_mode == "auto_order" and not task.unresolved_requirements:
             if task.permissions.place_order:
                 return Decision(
                     action="PLACE_ORDER",

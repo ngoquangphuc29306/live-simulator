@@ -37,7 +37,7 @@ _SCOPE = re.compile(rf"\b(?P<unit>{_UNIT_LABEL})\b|\b{_TOTAL_LABEL}\b", re.I)
 _PER_ITEM = re.compile(rf"\s*(?:/\s*(?:1\s*)?{_ITEM}\b|(?:cho\s+)?moi\s+{_ITEM}\b)", re.I)
 _OTHER = re.compile(r"\b(?:ship|van chuyen|voucher|giam gia|giam|tiet kiem|dat coc|gia cu|gia goc|gia niem yet)\b")
 _UNCERTAIN = re.compile(r"(?:\b(?:khoang|tam|xap xi|it nhat|toi thieu|tren|tu|hon|hoac|den|toi|khong duoi|khong nho hon)|[>≥~–-])\s*$")
-_CLARIFY = "Bạn xác nhận giúp mức giá tối đa cho mỗi món hoặc tổng đơn (gồm phí ship) nhé."
+_CLARIFY = PRICE_CLARIFICATION = "Bạn xác nhận giúp mức giá tối đa cho mỗi món hoặc tổng đơn (gồm phí ship) nhé."
 
 
 def _value(m: re.Match) -> int | None:

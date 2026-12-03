@@ -32,9 +32,10 @@ from livedeal.console_api import (
 from livedeal.attribute_registry import ATTRIBUTES
 from livedeal.constraints import _words
 from livedeal.db import BuyerPreference, ChatMessage, ChatSession, Database, Grant, LearnedOrder, Task, account_task
-from livedeal.llm import KNOWN_SPEC_KEYS, LlmProtocol, _format_categories_hint, parse_request_flexible
-from livedeal.money import clean_price_artifacts, extract_money_amounts_vnd, parse_price_bounds, price_limits
-from livedeal.buyer_context import authorize_context, grounded_candidates
+from livedeal.llm import KNOWN_SPEC_KEYS, LlmProtocol, _REQUIREMENT_RULE, _format_categories_hint, parse_request_flexible
+from livedeal.money import (PRICE_CLARIFICATION, clean_price_artifacts, extract_money_amounts_vnd, parse_price_bounds,
+                            price_limits)
+from livedeal.buyer_context import authorize_context, grounded_candidates, product_requirements, spec_grounded
 from livedeal.models import (
     CandidateBuyerFact,
     BuyerPreferences,
@@ -81,6 +82,7 @@ Các hành động (intent) hợp lệ:
 Quy tắc:
 - product_objectives: liệt kê các loại món khác nhau người mua muốn mua đồng thời, không tách số lượng hay các mẫu thay thế. new_mission=true khi đổi sang mục tiêu mua mới, không phải chỉnh yêu cầu của cùng món. Giá và ngân sách không phải thông số sản phẩm.
 - Với discover_products / configure_or_hunt: trích buyer_facts có quote nguyên văn, phân biệt explicit/inferred, điều kiện cứng chưa hỗ trợ vào unresolved_requirements. Trích query (tên món ngắn gọn, giữ mã model nếu có), category (mở, chấp nhận mọi loại sản phẩm), specs/soft (chỉ dùng key thuộc {", ".join(sorted(KNOWN_SPEC_KEYS))} với op thuộc ">=", "<=", ">", "<", "==", "in"), custom_notes (yêu cầu ngoài các key trên), quantity, budget_vnd (số nguyên VND), close_mode.
+- close_mode="auto_order" khi người mua nhờ tự đặt / tự chốt đơn; "confirm_first" khi muốn được hỏi trước. preferred_payment_method theo phương thức người mua nêu. {_REQUIREMENT_RULE}
 - Đặt favorite_only=true nếu người dùng chỉ hỏi về KOL/KOC yêu thích / đang theo dõi của họ.
 - Đặt status_filter="scheduled" nếu chỉ hỏi lịch sắp tới; "live" nếu chỉ hỏi đang phát; "live,scheduled" nếu hỏi cả hai; "live" nếu hỏi chung."""
 
@@ -209,9 +211,12 @@ def validate_chat_action(
                                                         proposal.unresolved_requirements, total, unit)
         for s in specs:
             if s.key in KNOWN_SPEC_KEYS:
-                valid_specs.append(s)
+                if not text or spec_grounded(s, text):
+                    valid_specs.append(s)
             else:
                 notes.append(f"{s.key} {s.op} {s.value}")
+        notes = product_requirements(notes, text, proposal.query or "")
+        unresolved = product_requirements(unresolved, text, proposal.query or "")
         valid_soft = [s for s in proposal.soft if s.key in KNOWN_SPEC_KEYS]
         qty = proposal.quantity if (proposal.quantity and proposal.quantity >= 1) else None
         sanitized = proposal.model_copy(
@@ -219,7 +224,7 @@ def validate_chat_action(
                 "category": (proposal.category or "").strip() or None,
                 "specs": valid_specs,
                 "soft": valid_soft,
-                "unresolved_requirements": [*bounds.clarifications, *unresolved, *(s.key for s in specs if s.key not in KNOWN_SPEC_KEYS)],
+                "unresolved_requirements": [*bounds.clarifications, *unresolved],
                 "custom_notes": list(dict.fromkeys(notes)),
                 "quantity": qty,
                 "budget_vnd": total,
@@ -428,6 +433,17 @@ def _extract_preference_patch(text: str) -> dict[str, Any]:
         patch["preferred_specs"] = specs
 
     return patch
+
+
+def _requested_close_mode(text: str) -> str | None:
+    """How the buyer asked this mission to close; a negated request ("đừng tự đặt") names neither."""
+    words = " ".join(_words(text))
+    found = {mode for mode, pattern in (
+        ("auto_order", r"(?:tu dong|tu)\s+(?:dat|chot|mua)|auto order"),
+        ("confirm_first", r"(?:hoi|xac nhan)\s+(?:minh |toi |em |lai )?truoc|confirm first"),
+    ) for m in re.finditer(pattern, words)
+        if not re.search(r"\b(?:khong|dung|chua|chang|dung co)\s+(?:\w+\s+)?$", words[:m.start()])}
+    return found.pop() if len(found) == 1 else None
 
 
 def _needs_choice_confirmation(text: str, extracted: dict[str, Any], intent: ChatTurnIntent) -> bool:
@@ -2600,26 +2616,33 @@ class ChatOrchestrator:
         if intent.new_mission:
             draft = {k: draft[k] for k in ("liveId", "shopId", "liveTitle", "liveStatus") if k in draft}
         _clean_draft_prices(draft)
+        # Everything the buyer said for this mission; hard specs must be grounded in it.
+        mission_texts = draft.get("requestTexts") or ([draft["text"]] if draft.get("text") else [])
+        draft["requestTexts"] = [*mission_texts, text][-12:]
         facts = {f["fact_id"]: f for f in draft.get("buyerFacts", [])}
         facts.update({f.fact_id: f.model_dump() for f in buyer_facts})
         draft["buyerFacts"] = list(facts.values())[-32:]
-        draft["unresolvedRequirements"] = list(dict.fromkeys([*draft.get("unresolvedRequirements", []), *unresolved]))
+        # New entries were grounded in this message; drafts saved before that check get the content filter.
+        earlier = draft.get("unresolvedRequirements", [])
+        earlier = [r for r in earlier if r == PRICE_CLARIFICATION] + product_requirements(earlier, "", draft.get("productQuery") or "")
+        draft["unresolvedRequirements"] = list(dict.fromkeys([*earlier, *unresolved]))
         # Merge new info into ongoing draft
         if parsed_query and not draft.get("targetLiveProductId"):
             draft["productQuery"] = parsed_query
         if parsed_category and not draft.get("targetLiveProductId"):
             draft["category"] = parsed_category
-        if parsed_specs:
-            merged = list(draft.get("specs") or [])
-            for spec in parsed_specs:
-                clause = spec.model_dump(mode="json", by_alias=True)
-                if clause not in merged:
-                    merged.append(clause)
-            draft["specs"] = merged
+        merged = list(draft.get("specs") or [])
+        for spec in parsed_specs:
+            clause = spec.model_dump(mode="json", by_alias=True)
+            if clause not in merged:
+                merged.append(clause)
+        said = "\n".join(draft["requestTexts"])
+        draft["specs"] = [s for s in merged if spec_grounded(SpecConstraint.model_validate(s), said)]
         if parsed_soft:
             draft["soft"] = [s.model_dump(mode="json", by_alias=True) for s in parsed_soft]
-        if parsed_notes:
-            draft["customNotes"] = list(dict.fromkeys([*(draft.get("customNotes") or []), *parsed_notes]))
+        notes = product_requirements([*(draft.get("customNotes") or []), *parsed_notes], "", draft.get("productQuery") or "")
+        if notes != (draft.get("customNotes") or []):
+            draft["customNotes"] = notes
             draft["customNotesAcknowledged"] = False
         total, unit = price_limits(text, parsed_budget)
         if total is not None or unit is not None:
@@ -2630,8 +2653,8 @@ class ChatOrchestrator:
             draft["maxUnitPriceVnd"] = unit
         if parsed_qty:
             draft["quantity"] = parsed_qty
-        if intent.close_mode:
-            draft["closeMode"] = intent.close_mode
+        if intent.close_mode or (mode := _requested_close_mode(text)):
+            draft["closeMode"] = intent.close_mode or mode
         if not draft.get("liveId") and (session_row.context or {}).get("liveId"):
             draft["liveId"] = session_row.context["liveId"]
 
