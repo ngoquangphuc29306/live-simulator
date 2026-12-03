@@ -183,7 +183,7 @@ function ProductsLivestream({ onChange }: Props) {
                   <tr key={`${row.productId}-${row.variantId ?? "no-variant"}`}>
                     <td className="border px-3 py-2 flex items-center gap-2">
                       <Image
-                        src={row.productImage}
+                        src={row.productImage || "/assets/emptyData.png"}
                         alt={row.productName}
                         width={40}
                         height={40}

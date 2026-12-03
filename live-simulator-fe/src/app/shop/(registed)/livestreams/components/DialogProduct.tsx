@@ -8,6 +8,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import Image from "next/image";
 import { getProductHasFilter } from "@/services/api/product/product";
 import { useAuth } from "@/lib/AuthContext";
@@ -28,23 +29,48 @@ function DialogProduct({ open, onClose, onConfirm }: Props) {
   );
   const [loading, setLoading] = useState(false);
 
+  const [query, setQuery] = useState("");
+  const [loadFailed, setLoadFailed] = useState(false);
+  const shopId = user?.shopId;
+
   useEffect(() => {
-    const fetchData = async () => {
-      setLoading(true);
-      if (!user?.shopId) return;
+    setProducts([]);
+    setSelectedProducts(new Set());
+    setQuery("");
+    setLoadFailed(false);
+    setLoading(Boolean(open && shopId));
+    if (!open || !shopId) return;
+    let cancelled = false;
 
+    async function fetchProducts(id: string) {
+      const catalog = new Map<string, Product>();
       try {
-        const res = await getProductHasFilter({ shopId: user.shopId });
-        setProducts(res?.data?.items ?? []);
+        let totalPages = 1;
+        for (let pageNumber = 1; pageNumber <= totalPages; pageNumber++) {
+          const res = await getProductHasFilter({ shopId: id, pageNumber, pageSize: 100 });
+          if (cancelled) return;
+          const page = res.data;
+          for (const product of page.items as Product[]) {
+            catalog.set(product.id, product);
+          }
+          totalPages = page.totalPages;
+        }
+        setProducts(Array.from(catalog.values()));
       } catch {
-        setProducts([]);
+        if (!cancelled) setLoadFailed(true);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
-    };
+    }
 
-    fetchData();
-  }, [user?.shopId]);
+    void fetchProducts(shopId);
+    return () => { cancelled = true; };
+  }, [open, shopId]);
+
+  const term = query.trim().toLocaleLowerCase("vi");
+  const filteredProducts = products.filter((product) =>
+    [product.productName, product.sku].some(value => value?.toLocaleLowerCase("vi").includes(term))
+  );
 
   const toggleProduct = (productId: string) => {
     setSelectedProducts((prev) => {
@@ -66,16 +92,27 @@ function DialogProduct({ open, onClose, onConfirm }: Props) {
 
   return (
     <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent className=" overflow-hidden">
+      <DialogContent className="flex max-h-[90dvh] flex-col overflow-hidden sm:w-[90vw] sm:max-w-3xl md:w-[90vw] lg:w-[90vw] xl:w-[90vw]">
         <DialogHeader>
           <DialogTitle>Chọn sản phẩm</DialogTitle>
         </DialogHeader>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input type="search" aria-label="Tìm theo tên hoặc SKU" placeholder="Tìm theo tên hoặc SKU"
+            className="min-w-40 flex-1" value={query} onChange={(e) => setQuery(e.target.value)} />
+          {!loading && !loadFailed && <span className="text-sm text-muted-foreground" aria-live="polite">
+            {filteredProducts.length} / {products.length} sản phẩm
+          </span>}
+        </div>
         {loading ? (
           <p>Đang tải sản phẩm...</p>
+        ) : loadFailed ? (
+          <p role="alert">Chưa tải được danh sách sản phẩm. Hãy mở lại để thử lại.</p>
+        ) : !filteredProducts.length ? (
+          <p>{term ? "Không có sản phẩm khớp với tìm kiếm." : "Chưa có sản phẩm để chọn."}</p>
         ) : (
-          <div className=" overflow-y-auto pr-1 overflow-x-hidden">
-            <div className=" max-h-[70vh] grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4  gap-4">
-              {products.map((product) => (
+          <div className="min-h-0 max-h-[65vh] overflow-y-auto overflow-x-hidden pr-1">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4  gap-4">
+              {filteredProducts.map((product) => (
                 <div
                   key={product.id}
                   className="border relative rounded-none mb-2 flex flex-col items-center shadow hover:shadow-md"
@@ -83,14 +120,15 @@ function DialogProduct({ open, onClose, onConfirm }: Props) {
                 >
                   <div className="relative w-full aspect-square">
                     <Image
-                      src={product.primaryImageUrl}
+                      src={product.primaryImageUrl || "/assets/emptyData.png"}
                       alt={product.productName}
                       fill
                       className="rounded-none object-cover"
                     />
-                    <div className="absolute top-2 left-2 ">
+                    <div className="absolute top-2 left-2" onClick={(e) => e.stopPropagation()}>
                       <Checkbox
                         className="bg-white w-6 h-6 rounded-none"
+                        aria-label={product.productName}
                         checked={selectedProducts.has(product.id)}
                         onCheckedChange={() => toggleProduct(product.id)}
                       />
@@ -114,7 +152,7 @@ function DialogProduct({ open, onClose, onConfirm }: Props) {
           <Button variant="outline" onClick={onClose}>
             Hủy
           </Button>
-          <Button onClick={handleConfirm}>Xác nhận</Button>
+          <Button disabled={loading || !selectedProducts.size} onClick={handleConfirm}>Xác nhận</Button>
         </div>
       </DialogContent>
     </Dialog>
