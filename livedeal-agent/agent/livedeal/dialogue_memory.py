@@ -70,7 +70,10 @@ def render_disclosure(clauses: dict[str, str], selected: list[str], proposed_tex
     ids = selected or list(clauses)
     if not ids or any(key not in clauses for key in ids):
         return None
-    grounded = " ".join(clauses[key] for key in dict.fromkeys(ids))
+    texts = list(dict.fromkeys(clauses[key].strip() for key in dict.fromkeys(ids)))
+    # Overlapping quotes ("để đi làm", "đi làm") are said once.
+    texts = [t for t in texts if not any(t != other and t.casefold() in other.casefold() for other in texts)]
+    grounded = " ".join(texts)
     if len(grounded) > 150:
         return None
     # Bound the model's composition to buyer-approved clauses and non-disclosing courtesy text.
