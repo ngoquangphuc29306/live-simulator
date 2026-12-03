@@ -124,7 +124,7 @@ namespace LivestreamService.Api.Controllers
         [ProducesResponseType(typeof(ApiResponse<LivestreamDTO>), 200)]
         [ProducesResponseType(typeof(ApiResponse<object>), 400)]
         [ProducesResponseType(typeof(ApiResponse<object>), 404)]
-        public async Task<IActionResult> JoinLivestream(Guid id)
+        public async Task<IActionResult> JoinLivestream(Guid id, [FromQuery] bool studio = false)
         {
             try
             {
@@ -139,6 +139,9 @@ namespace LivestreamService.Api.Controllers
 
                 // 2) Tính vai trò
                 var isHost = livestream.LivestreamHostId == userId;
+                if (studio && !isHost) return Forbid();
+                if (studio && (!livestream.Status || livestream.ActualEndTime.HasValue))
+                    return Conflict(ApiResponse<object>.ErrorResult("Livestream is not running"));
 
                 // Kiểm tra thuộc shop để cho phép support
                 var hasShopAccess = false;
@@ -162,7 +165,8 @@ namespace LivestreamService.Api.Controllers
                 // 4) Identity theo vai trò để tránh đụng độ participant
                 var ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 var rolePrefix = isHost ? "host" : isSupport ? "support" : "viewer";
-                var participantIdentity = $"{rolePrefix}-{userId}-{ts}";
+                // A listener can join before the studio publishes its first track.
+                var participantIdentity = studio ? userId.ToString() : $"{rolePrefix}-{userId}-{ts}";
 
                 // 5) Tạo token
                 var token = await _livekitService.GenerateJoinTokenAsync(

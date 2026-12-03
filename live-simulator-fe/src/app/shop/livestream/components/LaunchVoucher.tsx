@@ -17,8 +17,11 @@ import { Voucher } from "@/types/voucher/voucher";
 export function LaunchVoucher({ shopId, livestreamId }: { shopId: string; livestreamId: string }) {
   const [vouchers, setVouchers] = useState<Voucher[] | null>(null);
 
+  const [launching, setLaunching] = useState(false);
+
   const load = async (open: boolean) => {
     if (!open) return;
+    setVouchers(null);
     try {
       const page = await getVouchersByShop(shopId, { isExpired: false, pageNumber: 1, pageSize: 20 });
       setVouchers(page.items);
@@ -29,20 +32,22 @@ export function LaunchVoucher({ shopId, livestreamId }: { shopId: string; livest
   };
 
   const launch = async (voucher: Voucher) => {
+    if (launching) return;
+    setLaunching(true);
     try {
       await launchVoucher(voucher.id, livestreamId);
       toast.success(`Đã tung mã ${voucher.code}`);
     } catch {
-      toast.error(`Không tung được mã ${voucher.code}`);
-    }
+      toast.error(`Không tung được mã ${voucher.code}. Kiểm tra hạn dùng và trạng thái phiên.`);
+    } finally { setLaunching(false); }
   };
 
   return (
     <DropdownMenu onOpenChange={load}>
       <DropdownMenuTrigger asChild>
-        <Button variant="secondary" className="cursor-pointer">
+        <Button disabled={launching} variant="secondary" className="cursor-pointer">
           <Ticket className="h-4 w-4" />
-          Tung mã
+          {launching ? "Đang tung mã…" : "Tung mã"}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">

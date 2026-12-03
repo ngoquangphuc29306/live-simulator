@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 
 interface LiveHuntContext {
@@ -50,6 +50,8 @@ export default function LiveHuntEmbed() {
   const pathname = usePathname() || "/";
   const router = useRouter();
   const handleRef = useRef<LiveHuntWidgetHandle | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const routerRef = useRef(router);
   routerRef.current = router;
 
@@ -61,15 +63,22 @@ export default function LiveHuntEmbed() {
     let cancelled = false;
     let scriptEl: HTMLScriptElement | null = null;
 
+    let openRequested = false;
+    const loadFailed = () => { if (!cancelled) setFailed(true); };
     const mountWidget = () => {
-      if (cancelled || handleRef.current || !window.LiveHunt) return;
-      handleRef.current = window.LiveHunt.mount({
-        agentUrl,
-        context: extractContext(window.location.pathname),
-        onNavigate: (path) => {
-          if (path.startsWith("/")) routerRef.current.push(path);
-        },
-      });
+      if (cancelled || handleRef.current) return;
+      if (!window.LiveHunt) return loadFailed();
+      try {
+        handleRef.current = window.LiveHunt.mount({
+          agentUrl,
+          context: extractContext(window.location.pathname),
+          onNavigate: (path) => {
+            if (path.startsWith("/") && !path.startsWith("//")) routerRef.current.push(path);
+          },
+        });
+        setFailed(false);
+        if (openRequested) handleRef.current.open();
+      } catch { loadFailed(); }
     };
 
     const existing = document.querySelector<HTMLScriptElement>(`script[data-livehunt-sdk="${agentUrl}"]`);
@@ -88,21 +97,26 @@ export default function LiveHuntEmbed() {
       scriptEl = script;
     }
 
-    const onOpenRequest = () => handleRef.current?.open();
+    scriptEl?.addEventListener("error", loadFailed);
+    const onOpenRequest = () => { openRequested = true; handleRef.current?.open(); };
     window.addEventListener("livehunt:open", onOpenRequest);
 
     return () => {
       cancelled = true;
+      scriptEl?.removeEventListener("error", loadFailed);
+      if (!window.LiveHunt) scriptEl?.remove();
       scriptEl?.removeEventListener("load", mountWidget);
       window.removeEventListener("livehunt:open", onOpenRequest);
       handleRef.current?.destroy();
       handleRef.current = null;
     };
-  }, [agentUrl, isConnectPopup]);
+  }, [agentUrl, isConnectPopup, retry]);
 
   useEffect(() => {
     handleRef.current?.setContext(extractContext(pathname));
   }, [pathname]);
 
-  return null;
+  return failed && !isConnectPopup ? <div role="alert" className="fixed bottom-4 right-4 z-50 rounded-lg border bg-white p-3 text-sm shadow">
+    Chưa kết nối được LiveHunt. <button className="font-semibold text-momo" onClick={() => { setFailed(false); setRetry(n => n+1); }}>Thử lại</button>
+  </div> : null;
 }
