@@ -2300,6 +2300,8 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     or any(v != "PASS" for v in check.specs.values())
                 ):
                     fail_reason = "CONSTRAINT_NO_LONGER_MET"
+        if fail_reason is None and decision.reason_code == "AUTO_ORDER_MATCH" and task.unresolved_requirements:
+            fail_reason = "UNVERIFIED_REQUIREMENT"
         if fail_reason is None and decision.reason_code == "AUTO_ORDER_MATCH":
             offer = decision.offer
             try:
@@ -2750,7 +2752,7 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     offer=decision.offer,
                     total=decision.offer.quote.total,
                     expires_at=expires,
-                    evidence=_collect_evidence(ci, facts),
+                    evidence=[*_collect_evidence(ci, facts), *(f"buyer_check:{r}" for r in task.unresolved_requirements)],
                 )
                 patch["card"] = card
                 patch["status"] = TaskState.AWAITING_CONFIRMATION

@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from livedeal.money import clean_price_artifacts, extract_money_amounts_vnd, parse_price_bounds, price_limits
 from livedeal.config import Settings
 from livedeal.attribute_registry import ATTRIBUTES, KNOWN_SPEC_KEYS
-from livedeal.buyer_context import grounded_candidates
+from livedeal.buyer_context import grounded_candidates, product_requirements, spec_grounded
 from livedeal.models import BuyerFact, CandidateBuyerFact, SpecConstraint, Wire
 
 log = logging.getLogger(__name__)
@@ -28,6 +28,14 @@ PARSE_FLEXIBLE_PROMPT_ID = "parse_flexible_request_v1"
 _SPEC_GUIDE = "Thông số được hỗ trợ:\n" + "\n".join(
     f"* {d.label} → {key} ({d.value_type}, {d.unit or 'catalog'})" for key, d in ATTRIBUTES.items()
 ) + '\nToán tử hợp lệ: ">=", "<=", ">", "<", "==", "in".'
+
+
+_REQUIREMENT_RULE = (
+    "unresolved_requirements chỉ chứa thuộc tính bắt buộc của chính sản phẩm mà người mua nói rõ. "
+    "KHÔNG đưa vào: mục đích sử dụng thông thường (vd \"để đi làm\", ghi vào buyer_facts), cách thanh toán, "
+    "chế độ tự đặt hay hỏi trước, quyền trao đổi với người bán, giá hay ngân sách, tên sản phẩm đã có trong query. "
+    "Chỉ đặt specs khi chính tin nhắn này nêu cả thông số lẫn giá trị; không suy ra từ loại sản phẩm, bản nháp cũ hay hồ sơ."
+)
 
 
 def _format_categories_hint(available_categories: list[Any] | None) -> str:
@@ -72,7 +80,8 @@ def _build_parse_system(available_categories: list[Any] | None, *, include_budge
         "Phân biệt explicit với inferred. Không đưa giá, tài khoản, liên hệ hay địa chỉ vào fact. "
         "Đánh dấu shopping_context cho cụm nguyên văn ngắn về cách dùng, sở thích hoặc yêu cầu mua sắm "
         "không nhạy cảm mà người mua nói rõ. Giữ từ phủ định. Không chép toàn bộ yêu cầu. "
-        "Đưa điều kiện bắt buộc chưa thể kiểm tra bằng spec chuẩn vào unresolved_requirements."
+        "Đưa điều kiện bắt buộc chưa thể kiểm tra bằng spec chuẩn vào unresolved_requirements. "
+        + _REQUIREMENT_RULE
     )
     cat_rule += (
         "\nproduct_objectives: liệt kê từng loại sản phẩm người mua muốn mua đồng thời trong nhiệm vụ này. "
@@ -300,7 +309,8 @@ async def parse_request(
     valid_specs: list[SpecConstraint] = []
     for spec in parsed.specs:
         if spec.key in KNOWN_SPEC_KEYS:
-            valid_specs.append(spec)
+            if spec_grounded(spec, text):
+                valid_specs.append(spec)
         else:
             clarifications.append(f"Thông số '{spec.key}' chưa nằm trong danh sách hỗ trợ, vui lòng làm rõ.")
 
@@ -318,8 +328,10 @@ async def parse_request(
 
     return RequestDraft(
         buyer_facts=grounded_candidates(text, parsed.buyer_facts),
-        unresolved_requirements=list(dict.fromkeys([*bounds.clarifications, *parsed.unresolved_requirements,
-                                                  *parsed.custom_notes, *(s.key for s in parsed.specs if s.key not in KNOWN_SPEC_KEYS)])),
+        unresolved_requirements=list(dict.fromkeys([*bounds.clarifications, *product_requirements(
+            [*parsed.unresolved_requirements, *parsed.custom_notes,
+             *(f"{s.key} {s.op} {s.value}" for s in parsed.specs if s.key not in KNOWN_SPEC_KEYS)],
+            text, parsed.product_query)])),
         product_query=parsed.product_query.strip(),
         category=category,
         specs=valid_specs,
@@ -353,10 +365,11 @@ async def parse_request_flexible(
     parsed.specs, parsed.custom_notes, parsed.unresolved_requirements = clean_price_artifacts(
         parsed.specs, parsed.custom_notes, parsed.unresolved_requirements, bounds.total, bounds.unit)
     valid_specs: list[SpecConstraint] = []
-    custom_notes = list(parsed.custom_notes)
+    custom_notes = product_requirements(list(parsed.custom_notes), text, parsed.product_query)
     for spec in parsed.specs:
         if spec.key in KNOWN_SPEC_KEYS:
-            valid_specs.append(spec)
+            if spec_grounded(spec, text):
+                valid_specs.append(spec)
         else:
             custom_notes.append(f"{spec.key} {spec.op} {spec.value}")
 
@@ -369,7 +382,8 @@ async def parse_request_flexible(
     return FlexibleRequestDraft(
         product_objectives=_product_objectives(parsed),
         buyer_facts=grounded_candidates(text, parsed.buyer_facts),
-        unresolved_requirements=[*bounds.clarifications, *parsed.unresolved_requirements, *(s.key for s in parsed.specs if s.key not in KNOWN_SPEC_KEYS)],
+        unresolved_requirements=[*bounds.clarifications, *product_requirements(
+            parsed.unresolved_requirements, text, parsed.product_query)],
         product_query=parsed.product_query.strip() or text.strip(),
         category=category,
         specs=valid_specs,
