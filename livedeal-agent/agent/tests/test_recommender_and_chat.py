@@ -372,6 +372,8 @@ def test_format_chat_trace_and_live_activity_visibility():
     assert "Shop đã trả lời" in (format_chat_trace("perceive", "SPEECH_FACTS_EXTRACTED", ["s1:5,5 lít"], {"speech_text": "5,5 lít", "answered_question": "mấy lít?"}) or "")
     assert "Đang nghe live" in (format_chat_trace("perceive", "SPEECH_NO_FACTS", ["s2:đợi chị chút"], {"speech_text": "đợi chị chút"}) or "")
     assert "Hết thời gian chờ" in (format_chat_trace("perceive", "TIMER_QUESTION_TIMEOUT", [], {}) or "")
+    assert format_chat_trace("act", "ANSWER_SELLER_SUCCESS", [], {"comment_id": "c1", "text": "Để đi làm ạ."}) == "Đã trả lời shop: “Để đi làm ạ.”"
+    assert format_chat_trace("act", "ANSWER_SELLER_REJECTED", [], {}) is None
 
     # 2. Verify adapt_state_for_console exposes live_activity with pending_question countdown & recent speech
     now = datetime.now(UTC)

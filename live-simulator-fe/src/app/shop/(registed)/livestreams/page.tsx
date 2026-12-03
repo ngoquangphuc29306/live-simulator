@@ -41,6 +41,7 @@ import { formatFullDateTimeVN } from "@/components/common/formatFullDateTimeVN";
 import AlertDelete from "./components/AlertDeleteLive";
 import { toast } from "sonner";
 import { AxiosError } from "axios";
+import { createDemoLive, demoTitle } from "./components/createDemoLive";
 function LiveStreamPage() {
   const { user } = useAuth();
   const [loading, setLoading] = useState<boolean>(true);
@@ -49,6 +50,7 @@ function LiveStreamPage() {
   const [confirmDeleteLivestream, setConfirmDeleteLivestream] =
     useState<Livestream | null>(null);
   const [loadingDelete, setLoadingDelete] = useState(false);
+  const [creatingDemo, setCreatingDemo] = useState(false);
   const router = useRouter();
   // Determine the correct label based on host and livestream state
   const getActionLabel = React.useCallback(
@@ -77,6 +79,29 @@ function LiveStreamPage() {
   useEffect(() => {
     fetchLivestreams();
   }, [user?.shopId, fetchLivestreams]);
+  const handleCreateDemo = async () => {
+    if (!user?.shopId || creatingDemo) return;
+    setCreatingDemo(true);
+    try {
+      const current: Livestream[] = await getLivestreamByShopId(user.shopId);
+      if (current.some(live => live.title === demoTitle && live.livestreamHostId === user.id && !live.actualEndTime)) {
+        setLivestreams(current);
+        setSearchTerm(demoTitle);
+        toast.info("Đã có phiên demo. Chọn phiên bên dưới để vào Studio.");
+        return;
+      }
+      const complete = await createDemoLive(user.shopId, user.id);
+      await fetchLivestreams();
+      setSearchTerm(demoTitle);
+      if (complete) toast.success("Đã tạo phiên demo với ba sản phẩm và ghim khăn lụa.");
+      else toast.warning("Phiên đã tạo nhưng giỏ chưa đủ ba sản phẩm. Kiểm tra giỏ trước khi phát.");
+    } catch (error) {
+      const detail = error instanceof AxiosError ? error.response?.data?.message : undefined;
+      toast.error(detail || (error instanceof Error ? error.message : "Chưa tạo được phiên demo."));
+    } finally {
+      setCreatingDemo(false);
+    }
+  };
   const handleStartLivestream = async (id: string) => {
     try {
       const ls = livestreams.find((l) => l.id === id);
@@ -149,12 +174,17 @@ function LiveStreamPage() {
       <div className="bg-white sticky top-0 z-10 h-fit w-full py-4 px-8 shadow flex justify-between items-center">
         <h2 className="text-xl font-bold">LiveStream</h2>
         {user?.role == 2 && (
-          <Link href="/shop/livestreams/new-livestream">
-            <Button className="bg-momo text-white shadow flex gap-2 py-2 px-4 text-base cursor-pointer hover:bg-momo-accent hover:text-white">
-              <CirclePlus />
-              Tạo Livestream
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" disabled={!user.shopId || creatingDemo} onClick={handleCreateDemo}>
+              {creatingDemo ? "Đang chuẩn bị phiên…" : "Tạo nhanh live demo"}
             </Button>
-          </Link>
+            <Link href="/shop/livestreams/new-livestream">
+              <Button className="bg-momo text-white shadow flex gap-2 py-2 px-4 text-base cursor-pointer hover:bg-momo-accent hover:text-white">
+                <CirclePlus />
+                Tạo Livestream
+              </Button>
+            </Link>
+          </div>
         )}
       </div>
       <div className="mx-5 mb-10">

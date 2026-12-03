@@ -2635,8 +2635,12 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                                        now=now, retry_after_s=result.retry_after_s)
                 patch["blocked_actions"] = {**(working_state.get("blocked_actions") or {}), key: outcome}
                 patch["last_outcomes"] = _append_outcome(list(working_state.get("last_outcomes") or []), outcome)
+            trace_data = {"code": result.code}
+            if decision.action == "ANSWER_SELLER" and result.status == "SUCCESS" and reply_patch.get("agent_comments"):
+                sent = reply_patch["agent_comments"][-1]
+                trace_data.update(comment_id=sent.get("comment_id"), text=sent["text"])
             await _log_trace(deps, task.task_id, "act", f"{decision.action}_{result.status}",
-                             [ref], {"code": result.code}, t0)
+                             [ref], trace_data, t0)
             patch.update(_post_dialogue_meta({**working_state, **patch}))
             return patch
 

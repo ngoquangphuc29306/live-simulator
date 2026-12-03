@@ -9,6 +9,7 @@ from livedeal.models import (
     CartItem,
     InboxItem,
     Offer,
+    PaymentDelegation,
     Question,
     Quote,
     QuoteLine,
@@ -18,6 +19,7 @@ from livedeal.models import (
     WorldModel,
 )
 from livedeal.perception import EXTRACT_FACTS_PROMPT_ID
+from livedeal.payment_demo import MoMoDemoPaymentProvider
 from livedeal.policy import decide
 from livedeal.runtime import TaskWorker
 from tests.fakes import FakeLlm, FakePlatform
@@ -260,6 +262,35 @@ async def test_approx_speech_triggers_confirm_loop_and_user_accept_proposes():
     assert s3["status"] == TaskState.AWAITING_CONFIRMATION
     assert s3["card"] is not None
     assert s3["card"].live_product_id == AF500_ID
+
+
+async def test_delegated_mission_waits_for_live_voucher_then_pays_once():
+    platform = FakePlatform(now=lambda: T0)
+    platform.allowed_payment_methods.add("MoMo")
+    voucher = next(iter(platform.vouchers.values())).model_copy(update={
+        "code": "LIVE30K", "type": "FixedAmount", "value": 30_000, "min_order_amount": 200_000,
+        "starts_at": T0 - timedelta(minutes=1), "ends_at": T0 + timedelta(hours=1),
+    })
+    platform.vouchers.clear()
+    platform.update_item(AF500_ID, name="Túi tote đeo vai dáng rộng", price=319_000)
+    task = _task(target_lp_id=AF500_ID, query="túi tote đeo vai dáng rộng", specs=[], max_total=310_000)
+    task.close_mode = "auto_order"
+    task.payment_delegation = PaymentDelegation(method="MoMo", max_amount_vnd=310_000, expires_at=T0 + timedelta(hours=1))
+    graph = build_graph(GraphDeps(
+        client=platform, llm=FakeLlm(), now=lambda: T0, dialogue_mode="adaptive",
+        allowed_payment_methods={"MoMo"}, momo_provider=MoMoDemoPaymentProvider(now=lambda: T0, delegated_demo_paid=True),
+    ))
+    snapshot = await platform.get_snapshot(LIVE_ID)
+    state = await graph.ainvoke({**initial_state(task), "item": InboxItem(kind="snapshot", payload=snapshot, received_at=T0)})
+    assert not state.get("user_question") and not platform.order_requests
+    assert state["offers"][AF500_ID].quote.total == 339_000
+    event = platform.start_voucher(voucher)
+    state = await graph.ainvoke({**state, "item": InboxItem(kind="event", payload=event, received_at=T0)})
+    assert state["status"] == TaskState.ORDERED
+    order, = platform.orders_by_op.values()
+    assert order.payment_status == "Paid" and order.payment_method == "MoMo"
+    request, = platform.order_requests
+    assert request["expected_total"] == 309_000 and request["voucher_code"] == "LIVE30K"
 
 
 async def test_user_update_task_budget_mid_run_unlocks_card():

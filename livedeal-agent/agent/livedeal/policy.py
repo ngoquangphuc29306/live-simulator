@@ -713,7 +713,7 @@ def _shopping_guard(state: dict[str, Any], *, now: datetime | None = None) -> De
             and not {"OVER_UNIT_PRICE", "UNIT_PRICE_UNVERIFIED"}.intersection(ev.reasons)
         ]
         if over_budget_items:
-            if task.interactive_mode:
+            if task.interactive_mode and not (task.close_mode == "auto_order" and task.payment_delegation):
                 best_lp, best_off = min(over_budget_items, key=lambda pair: pair[1].quote.total)
                 asked_ob: dict[str, int] = dict(state.get("asked_over_budget") or {})
                 if asked_ob.get(best_lp) != best_off.quote.total:

@@ -97,6 +97,8 @@ def format_chat_trace(node: str, reason_code: str, evidence: list[str], data: di
         return f"📌 Giỏ live vừa cập nhật (shop đang ghim: {pinned})" if pinned else "📌 Giỏ live vừa cập nhật giá/tồn/món ghim"
     if (node, reason_code) == ("gateway", "ASK_SELLER_SENT") and data.get("text"):
         return f"💬 Đã bình luận hỏi shop: “{data['text']}” — đang nghe và chờ shop trả lời..."
+    if (node, reason_code) == ("act", "ANSWER_SELLER_SUCCESS") and data.get("comment_id") and data.get("text"):
+        return f"Đã trả lời shop: “{data['text']}”"
     if (node, reason_code) == ("perceive", "SPEECH_FACTS_EXTRACTED") and quote:
         if data.get("answered_question"):
             return f"✅ Shop đã trả lời! Nghe người bán nói: “{quote}”"
