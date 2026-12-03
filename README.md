@@ -1,15 +1,24 @@
 # Mo:Live
 
-Mo:Live là trợ lý AI mua sắm trên nền tảng livestream **LiveHunt**. Người mua giao việc bằng tiếng Việt, chẳng hạn “Tìm nồi chiên ít nhất 5 lít, tổng tiền dưới 1,5 triệu đồng”. Mo:Live theo dõi sản phẩm được ghim, giá và voucher trong phiên live. Nếu giỏ hàng thiếu thông số, trợ lý có thể hỏi người bán và nghe câu trả lời. Khi tìm được món phù hợp, Mo:Live trình thông tin sản phẩm và tổng tiền để người mua quyết định.
+**Mo:Live là trợ lý AI săn deal thay người mua trong livestream.** Người mua có thể giao việc ngay trong chatbot của nền tảng livestream khi đối tác tích hợp SDK/API, hoặc mở trực tiếp [nền tảng AI Agent Mo:Live](https://livehunt-agent.duckdns.org/) và kết nối tài khoản LiveHunt.
+
+Ví dụ, bạn giao việc “Tìm nồi chiên ít nhất 5 lít, tổng tiền cả phí giao dưới 1,5 triệu đồng”. Mo:Live tìm món phù hợp trong giỏ live, kể cả món chưa ghim. Nếu thiếu thông số dung tích, trợ lý có thể bình luận hỏi shop và nghe câu trả lời. Khi có đủ bằng chứng, Mo:Live so sánh các báo giá hợp lệ và đưa ra phương án có tổng tiền thấp nhất trong số phương án đã kiểm tra.
+
+## Từ sở thích đến quyết định mua
+
+1. **Tìm đúng phiên, đúng món.** Người mua có thể theo dõi KOL/KOC và cửa hàng yêu thích, lưu ngành hàng, kích cỡ, màu sắc, thông số và ngân sách. Mo:Live dùng hồ sơ này để ưu tiên phiên live, lịch sắp phát và sản phẩm hợp gu. Khi đã thấy món ưng ý, chọn **Săn đích danh** để giao đúng sản phẩm cho trợ lý, kể cả khi shop đang ghim món khác.
+2. **Theo dõi cả giỏ live.** Khi gợi ý, Mo:Live xét các món còn hàng trong giỏ của những phiên được khảo sát. Trạng thái ghim là một tín hiệu xếp hạng. Khi săn theo nhiệm vụ, trợ lý có thể xử lý món đang ghim, món người mua chọn đích danh hoặc món chưa ghim đã được người mua cho phép. Nếu có nhiều món chưa ghim có thể phù hợp, trợ lý có thể hỏi người mua chọn món cần theo dõi.
+3. **So sánh số tiền thực trả.** Mo:Live kiểm tra điều kiện bắt buộc, đối chiếu giá, phí giao hàng và voucher bằng báo giá của nền tảng. Trong các phương án đã kiểm tra đạt đủ điều kiện, trợ lý ưu tiên tổng tiền thấp nhất. Khi tổng tiền bằng nhau, món đáp ứng nhiều sở thích hơn được ưu tiên.
+4. **Chọn cách chốt đơn.** Với chế độ **Hỏi trước khi đặt**, người mua xem lại món, voucher và tổng tiền rồi chọn COD hoặc xác nhận **thanh toán MoMo một chạm trong môi trường mô phỏng**. Với chế độ tự động, Mo:Live chỉ chốt khi đủ bằng chứng và trong phạm vi quyền, phương thức thanh toán và hạn mức đã cấp. Bản demo hỗ trợ mô phỏng tự động thanh toán MoMo cho nhiệm vụ đã ủy quyền khi bật `DELEGATED_MOMO_DEMO_PAID=true`. Các giao dịch ví trong bản trình diễn dùng tiền mô phỏng.
 
 ## Dùng thử trực tuyến
 
-1. Mở [nền tảng LiveHunt](https://livehunt-platform.duckdns.org/) và đăng nhập bằng tài khoản khách hàng. Nếu chưa có tài khoản, chọn đăng ký trên nền tảng.
-2. Mở [trợ lý Mo:Live](https://livehunt-agent.duckdns.org/), chọn **Kết nối tài khoản nền tảng**, xem các quyền và đặt hạn mức mua. Khi đang xem một phiên live trên LiveHunt, bạn cũng có thể chọn **Giao việc cho Mo:Live**.
-3. Chọn **Live đang phát** để xem các phiên LiveHunt đang phát tại thời điểm truy vấn. Nếu chưa có phiên nào, trợ lý báo danh sách trống. Muốn xem lịch sắp tới, hãy hỏi riêng về lịch phát.
-4. Mở một live, nhập món cần tìm, thông số và ngân sách. Chọn **Hỏi trước khi đặt** để xem lại sản phẩm và tổng tiền trước khi xác nhận. Theo dõi kết quả trong **Giỏ & Đơn**.
+1. Đăng nhập bằng tài khoản khách hàng trên [LiveHunt](https://livehunt-platform.duckdns.org/). Nếu chưa có tài khoản, chọn đăng ký.
+2. Từ phòng live, chọn **Giao việc cho Mo:Live** để mở trợ lý ngay trong ngữ cảnh phiên đang xem. Bạn cũng có thể mở [Mo:Live](https://livehunt-agent.duckdns.org/) ở trang riêng. Chọn **Kết nối tài khoản nền tảng**, xem quyền truy cập và đặt hạn mức mua.
+3. Chọn kênh yêu thích ở tab **KOL/KOC**, rồi lưu gu mua sắm ở tab **Cá nhân hóa**. Chọn **Live đang phát** để xem các phiên đang phát tại thời điểm truy vấn. Nếu danh sách trống, bạn có thể hỏi riêng về lịch sắp tới.
+4. Nhập nhu cầu bằng tiếng Việt hoặc chọn một món trong giỏ live. Khi trợ lý đề xuất deal, xem lại tổng tiền và chọn cách thanh toán. Theo dõi kết quả trong **Giỏ & Đơn**.
 
-Để tự kiểm tra luồng nghe người bán, dùng một hồ sơ trình duyệt khác cho tài khoản seller, mở live có micro và ghim sản phẩm. Tài khoản người mua cần địa chỉ giao hàng mặc định để thử đặt đơn COD.
+Để thử luồng hỏi đáp, mở studio của người bán bằng một hồ sơ trình duyệt khác, bật micro và thêm sản phẩm vào giỏ live. Từ tài khoản người mua, chọn đích danh món chưa ghim và hỏi một thông số còn thiếu. Để thử đặt đơn COD, tài khoản người mua cần có địa chỉ giao hàng mặc định.
 
 ## Chạy trên máy
 
@@ -76,14 +85,14 @@ uv run --directory livedeal-agent/agent pytest -q tests/test_contract.py tests/t
 
 ## Tài sản có sẵn và phần nhóm phát triển
 
-1. Giao diện LiveHunt kế thừa [Stream Cart Frontend](https://github.com/Dacoband/stream-cart-fe) tại commit `eacdd36`, theo [giấy phép MIT](live-simulator-fe/LICENSE).
-2. Backend LiveHunt kế thừa [Stream Cart Backend](https://github.com/Dacoband/stream-cart-be) tại commit `8fe3c4a`, theo [giấy phép MIT](live-simulator-be/LICENSE).
-3. Phần phát triển cho bài dự thi gồm trợ lý Mo:Live, giao diện giao nhiệm vụ, SDK nhúng và lớp Agent API cấp quyền cho trợ lý. Mo:Live đọc dữ liệu phiên và giỏ hàng qua [hợp đồng Agent API](docs/contract/agent-api-examples.json). Bộ kiểm thử dùng dữ liệu mô phỏng để tái lập từng trường hợp.
+**Nền tảng kế thừa.** Nhóm dùng Stream Cart làm nền tảng livestream ban đầu. Giao diện kế thừa [Stream Cart Frontend](https://github.com/Dacoband/stream-cart-fe) tại commit `eacdd36` theo [giấy phép MIT](live-simulator-fe/LICENSE). Backend kế thừa [Stream Cart Backend](https://github.com/Dacoband/stream-cart-be) tại commit `8fe3c4a` theo [giấy phép MIT](live-simulator-be/LICENSE).
 
-4. Logo LiveHunt, logo Mo:Live và chân dung gấu trúc được triển khai từ bộ nhận diện và ảnh đại diện do nhóm cung cấp.
+**Phần nhóm chỉnh sửa trên LiveHunt.** Nhóm sửa luồng khởi tạo cơ sở dữ liệu để chạy được từ một máy mới, cải thiện điều khiển camera và micro trong studio, đồng bộ sản phẩm ghim với giỏ live và bổ sung bảng theo dõi đơn cho người bán. Ở luồng đặt hàng, nhóm bổ sung kiểm tra tổng tiền trước khi tạo đơn, xử lý yêu cầu gửi lại để tránh tạo đơn trùng và kiểm tra quyền chủ đơn khi hủy.
+
+**Phần nhóm phát triển cho Mo:Live.** Nhóm xây dựng trợ lý hội thoại, luồng nghe và hỏi người bán, bộ chọn deal theo điều kiện mua, hồ sơ cá nhân hóa và thanh toán MoMo mô phỏng. SDK cho phép đối tác nhúng widget hoặc dùng client để nối chatbot và mini-app sẵn có. Lớp Agent API cho phép người mua cấp và thu hồi quyền truy cập tài khoản trên LiveHunt. [Hướng dẫn tích hợp](livedeal-agent/agent/livedeal/static/integration.html) và [hợp đồng Agent API](docs/contract/agent-api-examples.json).
+
+Logo LiveHunt, logo Mo:Live và chân dung gấu trúc sử dụng bộ nhận diện và ảnh đại diện do nhóm cung cấp.
 
 ## Công cụ AI đã sử dụng
 
-**Trong sản phẩm.** Mo:Live dùng OpenAI qua SDK OpenAI và LangChain để hiểu yêu cầu, soạn câu hỏi cho người bán và trích thông tin từ lời nói. Cấu hình mặc định chọn `gpt-5.4-mini` cho xử lý ngôn ngữ và `gpt-transcribe` cho chuyển giọng nói thành văn bản. Có thể cấu hình qua `LLM_MODEL` và `STT_MODEL`. Mã ứng dụng kiểm tra quyền, hạn mức và điều kiện đặt hàng trước khi gửi yêu cầu sang LiveHunt.
-
-**Trong phát triển.** Nhóm sử dụng OpenAI Codex để hỗ trợ chỉnh sửa mã nguồn, viết và chạy kiểm thử, rà soát giao diện và biên soạn tài liệu.
+Mo:Live dùng OpenAI qua SDK OpenAI và LangChain để hiểu yêu cầu, soạn câu hỏi cho người bán và trích thông tin từ lời nói. Cấu hình mặc định chọn `gpt-5.4-mini` cho xử lý ngôn ngữ và `gpt-transcribe` cho chuyển giọng nói thành văn bản. Có thể cấu hình qua `LLM_MODEL` và `STT_MODEL`. Mã ứng dụng kiểm tra quyền, hạn mức và điều kiện đặt hàng trước khi gửi yêu cầu sang LiveHunt.
