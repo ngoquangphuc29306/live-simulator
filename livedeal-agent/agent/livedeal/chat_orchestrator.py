@@ -2621,7 +2621,12 @@ class ChatOrchestrator:
         draft["requestTexts"] = [*mission_texts, text][-12:]
         facts = {f["fact_id"]: f for f in draft.get("buyerFacts", [])}
         facts.update({f.fact_id: f.model_dump() for f in buyer_facts})
-        draft["buyerFacts"] = list(facts.values())[-32:]
+        # One fact per quote, and none whose quote is inside another ("đi làm" in "để đi làm").
+        by_quote: dict[str, dict] = {}
+        for f in facts.values():
+            by_quote.setdefault(" ".join(_words(f.get("quote") or "")), f)
+        draft["buyerFacts"] = [f for q, f in by_quote.items()
+                               if not any(q != o and f" {q} " in f" {o} " for o in by_quote)][-32:]
         # New entries were grounded in this message; drafts saved before that check get the content filter.
         earlier = draft.get("unresolvedRequirements", [])
         earlier = [r for r in earlier if r == PRICE_CLARIFICATION] + product_requirements(earlier, "", draft.get("productQuery") or "")
@@ -2916,7 +2921,8 @@ class ChatOrchestrator:
                 target_live_product_id=target_lp,
                 target_product_id=draft.get("targetProductId"),
             ),
-            limits=Limits(max_mission_questions=6),
+            # A chat mission talks with the seller throughout the live; comment rate is still capped by the grant.
+            limits=Limits(max_questions=6, max_mission_questions=8),
             payment_delegation=delegation,
             deadline_at=delegation.expires_at if delegation else max(datetime.now(UTC), live.scheduled_start_time or datetime.now(UTC)) + timedelta(minutes=60),
             buyer_facts=draft.get("buyerFacts", []),
