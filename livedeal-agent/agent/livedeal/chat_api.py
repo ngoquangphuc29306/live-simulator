@@ -109,6 +109,7 @@ def format_chat_trace(node: str, reason_code: str, evidence: list[str], data: di
         return "⏰ Hết thời gian chờ shop trả lời câu hỏi, Agent tiếp tục theo dõi live"
     if reason_code in (
         "LIVE_VOUCHER_STARTED",
+        "SPEECH_GAP",
         "LIVE_STARTED",
         "LIVE_ENDED",
         "ORDER_REJECTED",

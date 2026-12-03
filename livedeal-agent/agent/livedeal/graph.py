@@ -2211,6 +2211,21 @@ def build_graph(deps: GraphDeps, checkpointer=None):
             return patch
 
         planned = await _call_planner(space, "plan")
+        # On first contact a wrong pin is actionable even when the planner elects to wait.
+        if (planned is None or planned.type in ("wait", "ignore")) and not (
+            working.get("questions") or working.get("agent_comments") or working.get("speech_log")
+        ):
+            first_ask = next(((c, attr) for c in space.candidates if c.status == "available" and
+                              c.type == "ask_seller" and c.live_product_id != space.pinned
+                              for attr in c.attributes_allowed if c.action_key == action_key("ask_seller", c.live_product_id, [attr])), None)
+            discovery = next((c for c in space.candidates if c.status == "available" and
+                              c.type == "request_recommendation" and c.live_product_id is None), None)
+            if first_ask:
+                candidate, attribute = first_ask
+                planned = ProposedAction(type="ask_seller", live_product_id=candidate.live_product_id,
+                                         attributes=[attribute])
+            elif discovery:
+                planned = ProposedAction(type="request_recommendation", question_id=discovery.question_id)
         if planned is None:
             dec = legacy_dialogue(space, working, now=now)
         else:
@@ -2608,7 +2623,9 @@ def build_graph(deps: GraphDeps, checkpointer=None):
             else:
                 result, reply_patch = await gateway.discuss_product(
                     working_state, decision.live_product_id, decision.data,
-                    context_pending=lambda: bool(deps.inbox_pending() or deps.audio_pending(working_state)),
+                    context_pending=lambda: bool(deps.inbox_pending() or (
+                        deps.transcript_pending(working_state) if decision.live_product_id is None else deps.audio_pending(working_state)
+                    )),
                 )
             patch.update(reply_patch)
             if result.status != "SUCCESS":
@@ -2635,7 +2652,9 @@ def build_graph(deps: GraphDeps, checkpointer=None):
                     intent=intent,
                     source_observation_id=src_obs_id,
                     budget_cls="P1",
-                    context_pending=(lambda: deps.inbox_pending() or deps.audio_pending(working_state))
+                    context_pending=(lambda: deps.inbox_pending() or (
+                        deps.transcript_pending(working_state) if intent == "ask" else deps.audio_pending(working_state)
+                    ))
                     if deps.dialogue_mode == "adaptive" else None,
                 )
                 patch.update(apatch)

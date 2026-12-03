@@ -29,6 +29,7 @@ from livedeal.console_api import (
     money,
     note,
 )
+from livedeal.attribute_registry import ATTRIBUTES
 from livedeal.constraints import _words
 from livedeal.db import BuyerPreference, ChatMessage, ChatSession, Database, Grant, LearnedOrder, Task, account_task
 from livedeal.llm import KNOWN_SPEC_KEYS, LlmProtocol, _format_categories_hint, parse_request_flexible
@@ -2754,9 +2755,14 @@ class ChatOrchestrator:
             actions.append({"label": f"Săn rẻ hơn ≤ {money(lower)}", "style": "ghost", "actionType": "set_budget", "payload": {"maxTotalVnd": lower}})
         actions.append({"label": "Chọn món khác", "style": "ghost", "actionType": "reset_draft", "payload": {}})
 
+        topics = list(dict.fromkeys(
+            ATTRIBUTES[s["key"]].label for s in draft.get("specs") or [] if s.get("key") in ATTRIBUTES
+        ))
+        plan = ("Nếu giỏ live thiếu thông tin, mình sẽ hỏi shop " + ", ".join(topics) + ". ") if topics else ""
         return await self.append_message(
             session_id, "assistant",
-            f"{prefix} Khi bắt đầu, bạn cho phép Agent hỏi shop và đặt đơn theo chế độ đã chọn, tối đa {money(budget)} trong 60 phút.",
+            f"{prefix} {plan}Bạn có thể nhắn thêm điều kiện trước khi bắt đầu. "
+            f"Khi bắt đầu, bạn cho phép Agent hỏi shop và đặt đơn theo chế độ đã chọn, tối đa {money(budget)} trong 60 phút.",
             cards=[_draft_card(draft)],
             actions=actions,
         )

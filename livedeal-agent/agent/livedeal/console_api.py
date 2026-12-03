@@ -193,6 +193,14 @@ def note(reason: str) -> str | None:
 
 def describe(node: str, reason_code: str, evidence: list[str], data: dict) -> str | None:
     """The timeline sentence for one trace row; None keeps an internal step off the screen."""
+    if (node, reason_code) == ("perceive", "SPEECH_GAP"):
+        return {
+            "STT_FAILED": "Chưa nhận diện được lời người bán trong đoạn vừa nghe",
+            "STT_TIMEOUT": "Chuyển giọng nói thành chữ quá thời gian chờ",
+            "OVERFLOW": "Một đoạn lời nói chưa được xử lý kịp",
+            "RESTART": "Đã bật lại bộ nghe sau khi khôi phục nhiệm vụ",
+            "DISCONNECTED": "Đã nối lại âm thanh sau khi mất kết nối",
+        }.get(data.get("gap_reason"), "Một đoạn lời nói cần được xác minh lại")
     if (node, reason_code) == ("gateway", "ASK_SELLER_SENT") and data.get("text"):
         return f"Đã hỏi shop: “{data['text']}”"
     if node == "gateway" and reason_code.startswith("ASK_SELLER_"):

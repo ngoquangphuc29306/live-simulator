@@ -58,6 +58,26 @@ async def test_yaml_scenarios_s01_to_s08_pass_in_adaptive_mode(scenario_id: str)
     assert res.passed, f"{scenario_id} failed in adaptive mode: {res.notes}, violations={res.violations}"
 
 
+async def test_initial_wrong_pin_triggers_shop_comment_even_when_planner_waits():
+    clock = _Clock()
+    platform = FakePlatform(now=clock)
+    platform.pin(next(lp for lp in platform.items if lp != AF500_ID))
+    llm = FakeLlm({PLAN_DIALOGUE_PROMPT_ID: {"type": "wait"}})
+    supervisor = Supervisor(checkpointer=MemorySaver(serde=make_serde()), llm=llm, now=clock, dialogue_mode="adaptive")
+    task = _task("e2e_wrong_pin", interactive=True)
+    task.product.target_live_product_id = AF500_ID
+    try:
+        worker = await supervisor.start(task, account_id="buyer", client=platform)
+        await worker.wait_idle()
+        state = await supervisor.get_state(task.task_id)
+        assert len(platform.comments) == 1
+        question = state["questions"][0]
+        assert question.live_product_id == AF500_ID and "ghim" in question.text
+        assert not platform.orders_by_op
+    finally:
+        await supervisor.stop_all()
+
+
 async def test_e2e_wait_request_extends_deadline_and_accepts_late_reply():
     """Ask -> seller says 'đợi chị xem' (+30s extension) -> answers after 75s (>60s default, <90s extended) -> card."""
     clock = _Clock(T0)

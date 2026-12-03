@@ -11,13 +11,12 @@ from pydantic import BaseModel, Field
 
 from livedeal.constraints import _words, unit_price_failure
 from livedeal.attribute_registry import ATTRIBUTES
-from livedeal.context import build_dialogue_context
 from livedeal.llm import LlmCallMeter, LlmProtocol, call_llm_json
 from livedeal.models import CartItem, Offer, Question, QuestionIntent, ShoppingTask, TaskState, WorldModel
 from livedeal.perception import JOIN_GAP_S, _item_model_codes, _named_items_in_text, _norm_plain, extract_numbers_from_quote
 from livedeal.platform_client import PlatformError
 from livedeal.dialogue_memory import inquiry_objectives, outgoing, permitted_clauses, public_facts, questions_remaining, render_disclosure
-from livedeal.policy import ActionSpace, guard, reply_request
+from livedeal.policy import ActionSpace, guard, reply_request, sole_cart_inquiry
 
 ASK_SELLER_PROMPT_ID = "ask_seller_v1"
 MAX_LLM_CALLS_PER_TURN = 4
@@ -385,7 +384,7 @@ class ToolGateway:
         name = item.name if item else None
         questions = {
             "request_recommendation": (f"Shop tư vấn giúp mình mẫu {name} phù hợp với nhu cầu nào ạ?"
-                                       if item else "Shop có thể giới thiệu các mẫu có sẵn trong phiên này không ạ?"),
+                                       if item else "Shop có thể giới thiệu và ghim mẫu đang có trong giỏ live giúp mình không ạ?"),
             "clarify_reference": f"Shop đang nói về mẫu {name} đúng không ạ?",
             "acknowledge": "Cảm ơn shop, mình sẽ chờ ạ.",
         }
@@ -461,7 +460,8 @@ class ToolGateway:
             task.product.target_live_product_id == item.live_product_id
             or item.live_product_id in allowed_unpinned
         )
-        if world.pinned != item.live_product_id and not is_targeted:
+        unpinned = world.pinned != item.live_product_id
+        if unpinned and not is_targeted and sole_cart_inquiry(state) != item.live_product_id:
             return ActionResult(status="REJECTED", code="ITEM_NOT_PINNED"), {}
 
         attrs = _normalize_attrs(attribute)
@@ -526,10 +526,11 @@ class ToolGateway:
                 llm_calls=llm_calls,
                 max_llm_calls=task.limits.max_llm_calls,
                 before_request=meter.try_spend,
-                dialogue_context=build_dialogue_context(state, space=None, now=now).render() if context_pending is not None else None,
             )
         else:
             text, source = fallback_question(item, attrs, intent=intent), "fallback"
+        if unpinned and not any(q.live_product_id == item.live_product_id for q in questions):
+            text = f"{text} Shop ghim giúp mình mẫu này nhé."
         llm_patch: dict[str, Any] = {
             "llm_calls": meter.llm_calls,
             "turn_llm_calls": meter.turn_llm_calls,

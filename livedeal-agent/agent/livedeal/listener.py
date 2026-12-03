@@ -169,27 +169,30 @@ class _LiveKitHostRoom:
         self._room = room
         host_id = token_info.host_identity
         host_key = _host_key(host_id)
-        pumps: list[tuple[str, asyncio.Task]] = []
+        active_identity = ""
+        active_track = None
+        active_task: asyncio.Task | None = None
 
         def _is_host(participant: Any) -> bool:
             return _host_key(participant.identity) == host_key
 
         def _start_pump(track: Any, identity: str) -> None:
+            nonlocal active_identity, active_track, active_task
             # The host rejoining (or a second device) replaces the earlier one, so speech is never mixed.
             # Tracks arrive in any order, so an earlier session still in the room is ignored.
             joined = _joined_at(identity)
-            if joined and any(_joined_at(other) > joined for other, _ in pumps):
+            if active_track is track or (joined and _joined_at(active_identity) > joined):
                 return
-            for other, task in pumps:
-                if other != identity:
-                    task.cancel()
-            task = asyncio.create_task(_pump_track(track))
-            pumps.append((identity, task))
-            self._stream_tasks.append(task)
+            if active_task is not None:
+                active_task.cancel()
+            active_identity, active_track = identity, track
+            active_task = asyncio.create_task(_pump_track(track))
+            self._stream_tasks.append(active_task)
 
         async def _pump_track(track: Any) -> None:
-            stream = rtc.AudioStream(track, sample_rate=16000, num_channels=1)
+            stream = None
             try:
+                stream = rtc.AudioStream(track, sample_rate=16000, num_channels=1)
                 async for event in stream:
                     frame = event.frame
                     await self._audio_queue.put(
@@ -201,9 +204,14 @@ class _LiveKitHostRoom:
                         )
                     )
             except asyncio.CancelledError:
-                pass
+                return
+            except Exception as exc:
+                log.warning("Host audio stream ended (%s)", type(exc).__name__)
             finally:
-                await stream.aclose()
+                if active_track is track and not self._closed:
+                    self._audio_queue.put_nowait(None)
+                if stream is not None:
+                    await stream.aclose()
 
         @room.on("track_published")
         def _on_published(publication: Any, participant: Any) -> None:

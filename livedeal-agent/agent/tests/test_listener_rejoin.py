@@ -99,6 +99,23 @@ async def test_listener_keeps_hearing_the_host_across_rejoins(monkeypatch, token
     task.cancel()
 
 
+async def test_broken_microphone_stream_wakes_room_reader(monkeypatch):
+    room = _RtcRoom()
+    monkeypatch.setattr(rtc, "Room", lambda: room)
+
+    def failed_stream(*args, **kwargs):
+        raise ConnectionError("audio track closed")
+
+    monkeypatch.setattr(rtc, "AudioStream", failed_stream)
+    host_room = _LiveKitHostRoom(now=lambda: T0)
+    token = SimpleNamespace(url="ws://x", token="t", host_identity=HOST)
+    reader = asyncio.create_task(anext(host_room.connect_and_stream(token)))
+    await asyncio.wait_for(room.connected.wait(), 1)
+    _publish(room, HOST)
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(reader, 1)
+
+
 async def test_reconnect_emits_disconnected_gap_before_new_speech():
     import array
     from datetime import timedelta

@@ -112,6 +112,21 @@ def test_targeted_unpinned_product_asks_seller_directly():
     assert dec.attribute == "capacity_liter"
 
 
+async def test_wrong_pin_requests_matching_cart_item_and_missing_attribute():
+    task = _task()
+    wanted = _item(AF500_ID, "Nồi chiên không dầu AF-500", 990_000)
+    other = _item(AF700_ID, "Bình thủy tinh", 150_000, pinned=True)
+    state = _state(task, [other, wanted], pinned=AF700_ID, adaptive_mission=True)
+    decision = decide(state, now=T0)
+    assert (decision.action, decision.live_product_id) == ("ASK_SELLER", AF500_ID)
+    platform = FakePlatform()
+    result, patch = await ToolGateway(platform, now=lambda: T0).ask_seller(state, wanted, decision.attribute)
+    assert result.status == "SUCCESS"
+    comment = patch["questions"][-1].text
+    assert "ghim" in comment and wanted.name in comment and "lít" in comment
+    assert other.name not in comment
+
+
 def test_interactive_unpinned_multiple_candidates_asks_user_to_pick():
     task = _task(interactive=True, category=None, query="nồi chiên")
     af500 = _item(AF500_ID, "Nồi chiên không dầu AF-500", 1_390_000, pinned=False)

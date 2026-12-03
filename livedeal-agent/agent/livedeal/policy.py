@@ -379,6 +379,19 @@ def refresh_blocked(
     return kept
 
 
+def sole_cart_inquiry(state: dict[str, Any]) -> str | None:
+    """An interactive mission may ask about an unambiguous match even before it is pinned."""
+    if not state["task"].interactive_mode:
+        return None
+    cart = state["world"].cart
+    matches = [
+        lp for lp, ev in (state.get("evaluations") or {}).items()
+        if lp in cart and ev["category"] == "PASS" and ev["stock"] == "PASS"
+        and "FAIL" not in ev["specs"].values() and ev["missing"]
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
 def guard(state: dict[str, Any], *, now: datetime | None = None) -> Decision | ActionSpace:
     ts = _ensure_utc(now or datetime.now(UTC))
     result = _shopping_guard(state, now=ts)
@@ -615,6 +628,10 @@ def _shopping_guard(state: dict[str, Any], *, now: datetime | None = None) -> De
     target_lp = task.product.target_live_product_id
     pinned_id = world.pinned
     allowed_unpinned = list(state.get("allowed_unpinned_ids") or [])
+    if not allowed_unpinned:
+        inferred = sole_cart_inquiry(state)
+        if inferred:
+            allowed_unpinned.append(inferred)
 
     eligible_entries: list[tuple[str, Literal["target", "pinned", "allowed_unpinned"]]] = []
     seen_lps: set[str] = set()
@@ -634,7 +651,7 @@ def _shopping_guard(state: dict[str, Any], *, now: datetime | None = None) -> De
     # If no eligible products and no interactive observations:
     if not eligible_entries and not (task.interactive_mode and valid_obs):
         # Interactive mode: ask buyer to pick target among matching unpinned items
-        if task.interactive_mode and not state.get("adaptive_mission"):
+        if task.interactive_mode:
             matching_unpinned = sorted(
                 [lp_id for lp_id in world.cart if _eligible_for_ask(lp_id)],
                 key=lambda lid: world.cart[lid].price,
